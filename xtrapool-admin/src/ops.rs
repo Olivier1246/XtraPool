@@ -65,6 +65,17 @@ pub struct Settings {
     /// `nodes.json` next to the state file. Contains RPC passwords.
     #[serde(default)]
     pub nodes_file: Option<String>,
+    /// Where the pools of the coins added from the administration page are kept. Defaults
+    /// to `pools.json` next to the state file.
+    #[serde(default)]
+    pub pools_file: Option<String>,
+    /// Miningcore's list of coin definitions.
+    #[serde(default = "default_coins_file")]
+    pub coins_file: String,
+}
+
+fn default_coins_file() -> String {
+    "/opt/miningcore/coins.json".into()
 }
 
 /// PostgreSQL account used for the read-only queries of this service.
@@ -102,14 +113,20 @@ impl Settings {
         Ok(settings)
     }
 
-    pub fn label(&self, coin: &str) -> String {
-        self.coin_labels.get(coin).cloned().unwrap_or_else(|| {
-            let mut chars = coin.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                None => String::new(),
-            }
-        })
+    /// Display name of a coin: the one set in the settings, else the one recorded when
+    /// the coin was added from the page, else its identifier with a capital.
+    pub fn label(&self, model: &Model, coin: &str) -> String {
+        self.coin_labels
+            .get(coin)
+            .or_else(|| model.labels.get(coin))
+            .cloned()
+            .unwrap_or_else(|| {
+                let mut chars = coin.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => String::new(),
+                }
+            })
     }
 }
 
@@ -125,9 +142,13 @@ pub struct State {
 pub fn load_base(settings: &Settings) -> Result<(Value, Model), String> {
     let path = &settings.miningcore_base_config;
     let text = std::fs::read_to_string(path).map_err(|e| format!("lecture de {path} : {e}"))?;
-    let base: Value = serde_json::from_str(&crate::rules::strip_json_comments(&text))
+    let mut base: Value = serde_json::from_str(&crate::rules::strip_json_comments(&text))
         .map_err(|e| format!("{path} n'est pas un JSON valide : {e}"))?;
-    let model = Model::from_base(&base)?;
+    // Coins added from the administration page come after those of the reference file.
+    let added = crate::coins::load_added(settings)?;
+    crate::coins::merge_added(&mut base, &added.pools)?;
+    let mut model = Model::from_base(&base)?;
+    model.labels = added.labels;
     Ok((base, model))
 }
 
@@ -204,7 +225,7 @@ pub fn site_json(settings: &Settings, model: &Model, state: &State) -> String {
                 .collect();
             json!({
                 "coin": coin,
-                "label": settings.label(coin),
+                "label": settings.label(model, coin),
                 "state": state.coins[coin],
                 "pools": pools,
             })
@@ -517,6 +538,20 @@ pub struct Outcome {
     pub steps: Vec<String>,
 }
 
+/// Waits until Miningcore's API no longer answers, once its configuration was removed.
+async fn wait_stopped(settings: &Settings) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if api_pools(settings).await.is_err() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("Miningcore répond encore après 30 s".into());
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 /// Applies a new state.
 ///
 /// 1. generate the configuration; if the file on disk is already identical, only the
@@ -532,12 +567,106 @@ pub async fn apply(
     previous: &State,
     wanted: &State,
 ) -> Outcome {
+    let before = Target {
+        base,
+        model,
+        state: previous,
+    };
+    let after = Target {
+        base,
+        model,
+        state: wanted,
+    };
+    apply_change(settings, &before, &after).await
+}
+
+/// A reference configuration, the pools it declares and the state of its coins.
+pub struct Target<'a> {
+    pub base: &'a Value,
+    pub model: &'a Model,
+    pub state: &'a State,
+}
+
+/// Same as `apply`, for a change that also alters the reference configuration (a coin
+/// added from the page): going back means returning to `before`, pools included.
+pub async fn apply_change(settings: &Settings, before: &Target<'_>, after: &Target<'_>) -> Outcome {
     let started = Instant::now();
     let mut out = Outcome::default();
     let finish = |mut out: Outcome| {
         out.seconds = started.elapsed().as_secs_f64();
         out
     };
+    let (base, model, wanted) = (after.base, after.model, after.state);
+
+    if model.pools.is_empty() {
+        // No coin declared (new installation, or the last coin was just removed): there
+        // is nothing for Miningcore to run. If it still has a configuration, take it away
+        // and stop it; then keep the name of the pool and the website file.
+        if let Ok(text) = std::fs::read_to_string(&settings.miningcore_config) {
+            let previous_path = format!("{}.previous", settings.miningcore_config);
+            let removed = write_atomic(&previous_path, &text).and_then(|_| {
+                std::fs::remove_file(&settings.miningcore_config).map_err(|e| e.to_string())
+            });
+            if let Err(e) = removed {
+                out.steps.push(format!(
+                    "Retrait de la configuration de Miningcore impossible : {e}. Rien n'a été changé."
+                ));
+                return finish(out);
+            }
+            out.steps
+                .push("Configuration de Miningcore retirée : plus aucune monnaie.".into());
+            out.restarted = true;
+            let stopped = match restart(settings).await {
+                Ok(()) => wait_stopped(settings).await,
+                Err(e) => Err(e),
+            };
+            match stopped {
+                Ok(()) => out.steps.push("Miningcore est à l'arrêt.".into()),
+                Err(e) => {
+                    out.steps
+                        .push(format!("Arrêt de Miningcore non constaté : {e}."));
+                    out.rolled_back = true;
+                    match write_atomic(&settings.miningcore_config, &text) {
+                        Ok(()) => {
+                            out.steps.push("Configuration précédente rétablie.".into());
+                            let back =
+                                match generate(before.base, before.model, &before.state.coins) {
+                                    Ok((_, expected)) => match restart(settings).await {
+                                        Ok(()) => wait_healthy(settings, &expected).await,
+                                        Err(e) => Err(e),
+                                    },
+                                    Err(e) => Err(e),
+                                };
+                            match back {
+                                Ok(()) => out.steps.push("Miningcore est revenu à l'état précédent.".into()),
+                                Err(e) => out.steps.push(format!(
+                                    "Miningcore n'est PAS revenu à l'état précédent : {e}. Intervention manuelle nécessaire."
+                                )),
+                            }
+                        }
+                        Err(e) => out.steps.push(format!(
+                            "Retour arrière impossible : {e}. Intervention manuelle nécessaire."
+                        )),
+                    }
+                    return finish(out);
+                }
+            }
+        }
+        let state_text = serde_json::to_string_pretty(wanted).unwrap_or_default() + "\n";
+        match write_atomic(&settings.state_file, &state_text)
+            .and_then(|_| write_atomic(&settings.site_file, &site_json(settings, model, wanted)))
+        {
+            Ok(()) => {
+                out.steps
+                    .push("État et réglages du site enregistrés.".into());
+                out.ok = true;
+            }
+            Err(e) => out
+                .steps
+                .push(format!("Enregistrement de l'état impossible : {e}.")),
+        }
+        return finish(out);
+    }
 
     let (config, expected) = match generate(base, model, &wanted.coins) {
         Ok(v) => v,
@@ -609,8 +738,21 @@ pub async fn apply(
             out.steps.push(format!("Échec après redémarrage : {e}."));
             out.rolled_back = true;
             let Some(text) = current_text else {
-                out.steps
-                    .push("Aucune configuration précédente à rétablir.".into());
+                // Miningcore had no configuration before (first coin of a new
+                // installation): take the refused one away, so that it is not left
+                // running pools this service does not know about.
+                match std::fs::remove_file(&settings.miningcore_config) {
+                    Ok(()) => {
+                        out.steps.push("Configuration refusée retirée (il n'y en avait aucune avant).".into());
+                        match restart(settings).await {
+                            Ok(()) => out.steps.push("Miningcore relancé sans configuration : il reste à l'arrêt, comme avant.".into()),
+                            Err(e) => out.steps.push(format!("Relance de Miningcore : {e}. Sans configuration, il ne mine rien.")),
+                        }
+                    }
+                    Err(e) => out.steps.push(format!(
+                        "Retrait de la configuration refusée impossible : {e}. Intervention manuelle nécessaire."
+                    )),
+                }
                 return finish(out);
             };
             if let Err(e) = write_atomic(&settings.miningcore_config, &text) {
@@ -620,7 +762,7 @@ pub async fn apply(
                 return finish(out);
             }
             out.steps.push("Configuration précédente rétablie.".into());
-            let back = match generate(base, model, &previous.coins) {
+            let back = match generate(before.base, before.model, &before.state.coins) {
                 Ok((_, expected_before)) => match restart(settings).await {
                     Ok(()) => wait_healthy(settings, &expected_before).await,
                     Err(e) => Err(e),

@@ -4,8 +4,9 @@
 #
 # It also installs what they need: system packages (nginx, PostgreSQL, .NET, build tools),
 # the Rust toolchain (rustup), the Miningcore database and Miningcore itself, built from
-# the NINJAK1DD fork. It does NOT install the coin nodes: they may run on another machine
-# and are declared afterwards in the administration page.
+# the NINJAK1DD fork. It writes a starting reference configuration for Miningcore with no
+# coin in it. It does NOT install the coin nodes: they may run on another machine, and the
+# coins are added afterwards in the administration page ("Ajouter une monnaie").
 # It can be run again: what is already there is kept, settings files are never overwritten.
 #
 # Usage (as root, from a copy of the repository):
@@ -165,7 +166,6 @@ else
     ln -s "$GENERATED" "$LIVE"
     info "lien créé : $LIVE -> $GENERATED"
 fi
-[ -e "$REFERENCE" ] || info "À FAIRE : placer la configuration de référence dans $REFERENCE (root:xtrapool-admin, 0640)"
 
 if [ "$SKIP_MININGCORE" -eq 1 ]; then
     say "Miningcore"
@@ -239,6 +239,78 @@ else
     else
         info "unité miningcore.service installée (systemd inactif sur cette machine)"
     fi
+fi
+
+say "Configuration de référence de Miningcore"
+# The starting point of a new installation: Miningcore's general settings and no pool.
+# Coins are then added from the administration page, which never rewrites this file.
+if [ -e "$REFERENCE" ]; then
+    info "déjà présente : $REFERENCE (non modifiée)"
+elif [ ! -r /etc/miningcore/postgres-password ]; then
+    info "À FAIRE : le mot de passe PostgreSQL de Miningcore n'a pas été créé par ce script ;"
+    info "          écrire $REFERENCE à la main (root:xtrapool-admin, 0640)"
+else
+    install -m 0640 -o root -g xtrapool-admin /dev/null "$REFERENCE"
+    XP_DB_NAME="$DB_NAME" python3 - "$REFERENCE" <<'PY'
+import json, os, sys
+
+# Values of the fork's config.example.json, except where a comment says otherwise.
+config = {
+    "clusterName": "xtrapool",
+    "logging": {
+        "level": "info",
+        "enableConsoleLog": True,
+        "enableConsoleColors": False,                 # read through the systemd journal
+        "logFile": "miningcore.log",
+        "logBaseDirectory": "/var/log/miningcore",    # LogsDirectory of the unit
+        "perPoolLogFile": False,
+    },
+    "api": {
+        "enabled": True,
+        "listenAddress": "127.0.0.1",
+        "port": 4000,
+        "adminPort": 4001,
+        "metricsPort": 4002,
+        "adminIpWhitelist": ["127.0.0.1"],
+        "metricsIpWhitelist": ["127.0.0.1"],
+        "rateLimiting": {
+            "disabled": False,
+            "ipWhitelist": ["127.0.0.1"],
+            "rules": [{"endpoint": "*", "period": "1s", "limit": 20}],
+        },
+    },
+    "banning": {
+        "manager": "Integrated",
+        "banOnJunkReceive": True,
+        "banOnInvalidShares": True,
+        "banOnLoginFailure": True,
+    },
+    "persistence": {
+        "postgres": {
+            "host": "127.0.0.1",
+            "port": 5432,
+            "user": "miningcore",
+            "password": open("/etc/miningcore/postgres-password").read().strip(),
+            "database": os.environ["XP_DB_NAME"],
+            "commandTimeout": 60,
+        }
+    },
+    "paymentProcessing": {
+        "paused": False,
+        "enabled": True,
+        "interval": 600,
+        "shareAccountingPruneBatchSize": 50000,
+        "shareAccountingRetentionDays": 30,
+    },
+    "shareRecoveryFile": "/var/lib/miningcore/recovered-shares.txt",  # StateDirectory of the unit
+    "pools": [],
+}
+with open(sys.argv[1], "w") as out:
+    json.dump(config, out, indent=2)
+    out.write("\n")
+PY
+    info "créée sans aucune monnaie : $REFERENCE"
+    info "les monnaies s'ajoutent depuis la page d'administration"
 fi
 
 say "Programme xtrapool-admin"
@@ -396,8 +468,6 @@ if [ ${#ADMIN_ALLOW[@]} -eq 0 ]; then
     info "                 joignable seulement depuis ce serveur (aucun --admin-allow donné)"
 fi
 info "Reste à faire :"
-[ -e "$REFERENCE" ] || info " - placer la configuration de référence de Miningcore dans $REFERENCE"
-[ -e /etc/miningcore/postgres-password ] && info " - reporter le mot de passe de /etc/miningcore/postgres-password dans la configuration de référence (persistence.postgres.password)"
-info " - installer les nœuds des monnaies, sur cette machine ou une autre"
-info " - ports de minage : mettre l'adresse de ce serveur dans « listenAddress » de la configuration de référence"
-info " - ouvrir l'administration, vérifier l'accès aux nœuds, puis appliquer une première fois"
+[ -e "$REFERENCE" ] || info " - écrire la configuration de référence de Miningcore dans $REFERENCE"
+info " - installer le nœud de chaque monnaie, sur cette machine ou une autre"
+info " - ouvrir l'administration et utiliser « Ajouter une monnaie » : aucun fichier à modifier"

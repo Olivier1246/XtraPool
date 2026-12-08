@@ -65,6 +65,8 @@ pub struct PoolInfo {
 pub struct Model {
     pub pools: Vec<PoolInfo>,
     pub coins: Vec<String>,
+    /// Display names of the coins added from the administration page.
+    pub labels: BTreeMap<String, String>,
 }
 
 /// What Miningcore must expose once a generated configuration is running.
@@ -158,9 +160,6 @@ impl Model {
                 min_payment,
             });
         }
-        if out.is_empty() {
-            return Err("la configuration de base n'a aucune pool activée".into());
-        }
         for pool in &out {
             if let Some(aux) = &pool.merged_aux {
                 if !out.iter().any(|p| &p.id == aux) {
@@ -171,7 +170,11 @@ impl Model {
                 }
             }
         }
-        Ok(Model { pools: out, coins })
+        Ok(Model {
+            pools: out,
+            coins,
+            labels: BTreeMap::new(),
+        })
     }
 
     pub fn pools_of<'a>(&'a self, coin: &'a str) -> impl Iterator<Item = &'a PoolInfo> + 'a {

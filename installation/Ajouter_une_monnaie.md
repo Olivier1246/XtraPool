@@ -40,9 +40,9 @@ Dans la configuration de référence, `/etc/xtrapool-admin/config.base.json`, bl
 | `zmqBlockNotifySocket` | Facultatif : annonce immédiate des nouveaux blocs. Sans lui, Miningcore interroge le nœud à intervalle régulier (`blockRefreshInterval`) |
 | `category` | Sert aux monnaies qui ont un service de portefeuille séparé (voir plus bas) |
 
-**Depuis le 08/12/2026, ces réglages se saisissent dans la page d'administration**, écran « Accès aux nœuds » : adresse, port, identifiant, mot de passe, chiffrement, ZMQ, pour chaque monnaie déjà déclarée. Le service interroge le nœud avant d'appliquer ; s'il ne répond pas, rien n'est changé. Il n'y a plus de fichier à modifier pour cela. Détail et essais : `Service_administration_xtrapool-admin.md`.
+**Depuis le 08/12/2026, ces réglages se saisissent dans la page d'administration** : à la création de la monnaie (écran « Ajouter une monnaie »), puis à tout moment dans l'écran « Accès aux nœuds » — adresse, port, identifiant, mot de passe, chiffrement, ZMQ. Le service interroge le nœud avant d'appliquer, y compris à travers une connexion chiffrée ; s'il ne répond pas, rien n'est changé. Il n'y a plus de fichier à modifier pour cela. Détail et essais : `Service_administration_xtrapool-admin.md`.
 
-Appliquer un accès redémarre Miningcore : environ une minute de coupure quand des mineurs sont connectés.
+Appliquer un accès redémarre Miningcore : de quelques secondes à une minute environ de coupure pour les mineurs.
 
 ## Où se règle le portefeuille
 
@@ -68,19 +68,29 @@ Appliquer un accès redémarre Miningcore : environ une minute de coupure quand 
 
 ## Étapes pour ajouter une monnaie
 
-1. Vérifier que la monnaie figure dans `coins.json` du fork (225 définitions). Sinon sa définition est à écrire et à tester d'abord.
-2. Installer son nœud et son portefeuille, créer l'adresse de la pool.
-3. Ajouter ses pools (solo, PPLNS) dans `/etc/xtrapool-admin/config.base.json` : `id`, `coin`, `address`, `daemons`, `ports`, `paymentProcessing`. Le plus simple est de copier les pools d'une monnaie existante de la même famille. **Cette étape reste un fichier à modifier à la main** : la page d'administration ne crée pas encore une monnaie nouvelle, elle règle l'accès au nœud des monnaies déclarées.
-4. Ajouter son nom d'affichage dans `/etc/xtrapool-admin/admin.json` (`coin_labels`) et redémarrer `xtrapool-admin`.
-5. Ouvrir la page d'administration : la monnaie apparaît avec sa case à cocher. Appliquer. Le service écrit la configuration, redémarre Miningcore et vérifie qu'il répond ; en cas d'échec il remet la configuration précédente.
+**Depuis la page d'administration (ajouté le 08/12/2026), sans fichier à modifier** — pour les monnaies de la famille « bitcoin » de Miningcore (Bitcoin, Litecoin, Dogecoin et leurs dérivés : 149 des 225 définitions de `coins.json`), minées séparément :
 
-Les étapes 4 et 5 découlent du fonctionnement du service (il lit la liste des monnaies dans la configuration de référence) mais **n'ont pas été jouées avec une quatrième monnaie**.
+1. Installer le nœud de la monnaie et son portefeuille.
+2. Créer dans ce portefeuille l'adresse de la pool : une adresse classique d'une clé (P2PKH) ou une adresse bech32 d'une clé (P2WPKH). Sur Bitcoin Core : `getnewaddress "" legacy` ou `getnewaddress "" bech32`. Les adresses de script (P2SH) et taproot sont refusées par la page, parce que Miningcore ne les décode pas correctement.
+3. Ouvrir la page d'administration, « Ajouter une monnaie », remplir le formulaire : monnaie, accès au nœud, adresse de la pool, frais et adresse des frais, puis pour chaque mode (solo, PPLNS) le port de minage, les difficultés et le paiement minimum.
+4. « Vérifier et ajouter » : le service interroge le nœud et lui fait contrôler les adresses, écrit la configuration, redémarre Miningcore et vérifie qu'il répond. Au moindre refus, rien n'est changé ; en cas d'échec après redémarrage, l'état précédent est rétabli.
+
+Joué sur le laboratoire sur une installation neuve : Bitcoin, Litecoin puis Dogecoin ajoutés ainsi, blocs minés sur chaque port, récompenses arrivées aux bonnes adresses. Essais et limites : `Service_administration_xtrapool-admin.md`, sections « Ajouter une monnaie » et « Retirer une monnaie ».
+
+**À la main, dans la configuration de référence** — seule voie pour le minage fusionné (Litecoin + Dogecoin) et pour les autres familles de monnaies :
+
+1. Vérifier que la monnaie figure dans `coins.json` du fork. Sinon sa définition est à écrire et à tester d'abord.
+2. Ajouter ses pools dans `/etc/xtrapool-admin/config.base.json` : `id`, `coin`, `address`, `daemons`, `ports`, `paymentProcessing`.
+3. Ajouter son nom d'affichage dans `/etc/xtrapool-admin/admin.json` (`coin_labels`) et redémarrer `xtrapool-admin`.
+4. Ouvrir la page d'administration : la monnaie apparaît avec sa case à cocher. Appliquer.
+
+Cette voie manuelle découle du fonctionnement du service mais **n'a pas été jouée avec une monnaie nouvelle** ; les six pools du laboratoire (dont le minage fusionné) ont été déclarées ainsi.
 
 ## Pour une installation sur le réseau local
 
-Trois réglages actuels du laboratoire sont à adapter, sinon rien n'est joignable depuis une autre machine :
+Trois réglages sont à regarder, sinon rien n'est joignable depuis une autre machine :
 
-- **Ports de minage** : `"listenAddress": "127.0.0.1"` dans `ports` de chaque pool. À remplacer par l'adresse du serveur sur le réseau local.
+- **Ports de minage** : le champ « Adresse d'écoute » du formulaire d'ajout. « * » (valeur proposée) écoute sur toutes les adresses du serveur ; `127.0.0.1` ne serait joignable que du serveur lui-même.
 - **Site et administration** : nginx demande un certificat. Sans nom de domaine public, il faudra un certificat privé (le navigateur affichera un avertissement tant que son autorité n'est pas installée). Les lignes `allow` de `/admin/` sont à ouvrir à votre réseau local.
 - **`stratum_host`** dans `admin.json` : l'adresse ou le nom que les mineurs utiliseront.
 
@@ -88,5 +98,5 @@ Trois réglages actuels du laboratoire sont à adapter, sinon rien n'est joignab
 
 - Une vraie seconde machine, un vrai lien Internet, un VPN.
 - Un nœud distant pour Litecoin et Dogecoin (même code côté Miningcore que Bitcoin, mais non joué), et le minage fusionné avec des nœuds sur deux machines différentes.
-- L'ajout réel d'une quatrième monnaie.
+- L'ajout par la page d'une monnaie autre que Bitcoin, Litecoin et Dogecoin, et l'ajout sur un vrai réseau (les essais sont sur regtest).
 - PostgreSQL sur une autre machine (le fork le prévoit, avec chiffrement : `docs/postgres-tls.md`).
