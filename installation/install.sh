@@ -1,0 +1,403 @@
+#!/usr/bin/env bash
+# XtraPool installer: administration service, public website, nginx site, systemd unit,
+# polkit rule and read-only PostgreSQL account.
+#
+# It also installs what they need: system packages (nginx, PostgreSQL, .NET, build tools),
+# the Rust toolchain (rustup), the Miningcore database and Miningcore itself, built from
+# the NINJAK1DD fork. It does NOT install the coin nodes: they may run on another machine
+# and are declared afterwards in the administration page.
+# It can be run again: what is already there is kept, settings files are never overwritten.
+#
+# Usage (as root, from a copy of the repository):
+#   sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168.1.0/24
+#
+# Tested on Ubuntu 24.04. Starting the services through systemd could not be tested in the lab.
+
+set -euo pipefail
+
+HOST=""
+SELF_SIGNED=0
+ADOPT_CONFIG=0
+BINARY=""
+ADMIN_ALLOW=()
+DB_NAME="miningcore"
+SKIP_PACKAGES=0
+SKIP_MININGCORE=0
+MININGCORE_TAG="v0.4.0-rc.3"
+MININGCORE_REPO="https://github.com/NINJAK1DD/miningcore"
+# Rust installed by a previous run of this script lives in /opt/rust.
+use_own_rust() { export RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo PATH="/opt/rust/cargo/bin:$PATH"; }
+if [ -x /opt/rust/cargo/bin/cargo ]; then use_own_rust; fi
+
+usage() {
+    cat <<'EOF'
+Usage: install.sh --host NAME [options]
+
+  --host NAME          Name or IP address users and miners will type (required)
+  --self-signed        Create a private certificate for NAME (local network)
+                       Without it, the Let's Encrypt files for NAME must already exist
+  --admin-allow CIDR   Address or range allowed to open /admin/ (can be repeated)
+                       Without it, /admin/ answers only on the server itself
+  --binary PATH        xtrapool-admin binary to install (default: the one built in
+                       xtrapool-admin/target/release, built with cargo if missing)
+  --adopt-config       If /etc/miningcore/config.json is a regular file, keep its content
+                       as the reference configuration and hand the file over to the
+                       administration service
+  --db NAME            Miningcore database name (default: miningcore)
+  --skip-packages      Do not install system packages (they must already be there)
+  --skip-miningcore    Do not install the Miningcore database nor Miningcore
+  --miningcore-tag TAG Version of the NINJAK1DD fork to build (default: v0.4.0-rc.3)
+  -h, --help           This help
+
+The administrator password is asked on the terminal (12 characters minimum), or read
+from the XTRAPOOL_ADMIN_PASSWORD environment variable.
+EOF
+}
+
+say()  { printf '\n== %s\n' "$*"; }
+info() { printf '   %s\n' "$*"; }
+die()  { printf '\nERREUR : %s\n' "$*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --host)         HOST="${2:-}"; shift 2 ;;
+        --self-signed)  SELF_SIGNED=1; shift ;;
+        --admin-allow)  ADMIN_ALLOW+=("${2:-}"); shift 2 ;;
+        --binary)       BINARY="${2:-}"; shift 2 ;;
+        --adopt-config) ADOPT_CONFIG=1; shift ;;
+        --db)           DB_NAME="${2:-}"; shift 2 ;;
+        --skip-packages)   SKIP_PACKAGES=1; shift ;;
+        --skip-miningcore) SKIP_MININGCORE=1; shift ;;
+        --miningcore-tag)  MININGCORE_TAG="${2:-}"; shift 2 ;;
+        -h|--help)      usage; exit 0 ;;
+        *)              usage >&2; die "option inconnue : $1" ;;
+    esac
+done
+
+[ "$(id -u)" -eq 0 ] || die "à lancer en root (sudo)."
+[ -n "$HOST" ] || { usage >&2; die "--host est obligatoire."; }
+[[ "$HOST" =~ ^[A-Za-z0-9.-]+$ ]] || die "--host : un nom ou une adresse IPv4, sans espace ni « : »."
+[[ "$DB_NAME" =~ ^[A-Za-z0-9_]+$ ]] || die "--db : nom de base invalide."
+[[ "$MININGCORE_TAG" =~ ^[A-Za-z0-9._-]+$ ]] || die "--miningcore-tag : version invalide."
+for range in "${ADMIN_ALLOW[@]}"; do
+    [[ "$range" =~ ^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$ ]] || die "--admin-allow : adresse ou plage invalide : $range"
+done
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/.." && pwd)"
+for needed in "$HERE/nginx/xtrapool.conf" "$HERE/systemd/xtrapool-admin.service" \
+              "$HERE/polkit/50-xtrapool-admin.rules" "$HERE/postgres/admin_readonly_role.sql" \
+              "$REPO/site-public/index.html" "$REPO/xtrapool-admin/admin.example.json"; do
+    [ -f "$needed" ] || die "fichier manquant : $needed (lancer le script depuis une copie complète du dépôt)."
+done
+
+say "Paquets du système"
+if [ "$SKIP_PACKAGES" -eq 1 ]; then
+    info "étape sautée (--skip-packages)"
+else
+    command -v apt-get >/dev/null || die "apt-get introuvable : ce script installe les paquets sur Ubuntu ou Debian seulement (sinon --skip-packages)."
+    PACKAGES=(nginx openssl python3 curl ca-certificates git build-essential pkg-config)
+    if [ "$SKIP_MININGCORE" -eq 0 ]; then
+        # List used for the lab build of the fork (test-regtest/Procedure_test_regtest.md).
+        PACKAGES+=(dotnet-sdk-10.0 cmake ninja-build libssl-dev libboost-all-dev libsodium-dev
+                   libzmq5 libzmq3-dev libgmp-dev file postgresql postgresql-contrib jq)
+    fi
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y -qq "${PACKAGES[@]}" >/dev/null
+    info "installés ou déjà présents : ${PACKAGES[*]}"
+fi
+
+say "Vérifications"
+missing=()
+for tool in nginx openssl python3; do command -v "$tool" >/dev/null || missing+=("$tool"); done
+[ ${#missing[@]} -eq 0 ] || die "programmes absents : ${missing[*]}. Sur Ubuntu : apt install ${missing[*]}"
+id www-data >/dev/null 2>&1 || die "compte www-data absent (nginx est-il installé par le paquet Ubuntu ?)."
+[ -d /etc/nginx/conf.d ] || die "/etc/nginx/conf.d absent."
+HAVE_SYSTEMD=0; [ -d /run/systemd/system ] && HAVE_SYSTEMD=1
+info "nginx, openssl, python3 : présents"
+[ "$HAVE_SYSTEMD" -eq 1 ] && info "systemd : actif" || info "systemd : inactif sur cette machine (le service ne sera pas démarré)"
+
+# Asked before anything is changed, so that a refused password leaves the machine untouched.
+SETTINGS=/etc/xtrapool-admin/admin.json
+PASSWORD=""
+if [ ! -e "$SETTINGS" ]; then
+    PASSWORD="${XTRAPOOL_ADMIN_PASSWORD:-}"
+    if [ -z "$PASSWORD" ]; then
+        [ -t 0 ] || die "mot de passe administrateur : terminal absent, définir XTRAPOOL_ADMIN_PASSWORD."
+        read -r -s -p "   Mot de passe administrateur (12 caractères minimum) : " PASSWORD; echo
+        read -r -s -p "   Encore une fois : " PASSWORD2; echo
+        [ "$PASSWORD" = "$PASSWORD2" ] || die "les deux saisies diffèrent."
+    fi
+    [ ${#PASSWORD} -ge 12 ] || die "mot de passe trop court (12 caractères minimum)."
+fi
+
+say "Comptes et dossiers"
+id miningcore >/dev/null 2>&1 || { useradd --system --home-dir /var/lib/miningcore --shell /usr/sbin/nologin miningcore; info "compte miningcore créé"; }
+id xtrapool-admin >/dev/null 2>&1 || { useradd --system --home-dir /var/lib/xtrapool-admin --shell /usr/sbin/nologin xtrapool-admin; info "compte xtrapool-admin créé"; }
+install -d -m 0750 -o root -g miningcore /etc/miningcore
+install -d -m 0750 -o miningcore -g miningcore /var/lib/miningcore /var/log/miningcore
+install -d -m 0750 -o root -g xtrapool-admin /etc/xtrapool-admin
+install -d -m 0755 -o root -g root /var/lib/xtrapool-admin
+install -d -m 0750 -o xtrapool-admin -g xtrapool-admin /var/lib/xtrapool-admin/state
+install -d -m 2750 -o xtrapool-admin -g miningcore /var/lib/xtrapool-admin/miningcore
+install -d -m 2750 -o xtrapool-admin -g www-data /var/lib/xtrapool-admin/public
+info "dossiers en place"
+
+say "Configuration de Miningcore"
+LIVE=/etc/miningcore/config.json
+GENERATED=/var/lib/xtrapool-admin/miningcore/config.json
+REFERENCE=/etc/xtrapool-admin/config.base.json
+if [ -L "$LIVE" ]; then
+    [ "$(readlink "$LIVE")" = "$GENERATED" ] || die "$LIVE est un lien vers $(readlink "$LIVE") : à corriger à la main."
+    info "$LIVE pointe déjà vers le fichier de l'administration"
+elif [ -e "$LIVE" ]; then
+    [ "$ADOPT_CONFIG" -eq 1 ] || die "$LIVE existe déjà. Relancer avec --adopt-config pour en faire la configuration de référence et confier ce fichier à l'administration (une copie de l'original est gardée)."
+    if [ ! -e "$REFERENCE" ]; then
+        install -m 0640 -o root -g xtrapool-admin "$LIVE" "$REFERENCE"
+        info "configuration actuelle copiée comme référence : $REFERENCE"
+    fi
+    [ -e "$GENERATED" ] || install -m 0640 -o xtrapool-admin -g miningcore "$LIVE" "$GENERATED"
+    mv "$LIVE" "$LIVE.before-xtrapool"
+    ln -s "$GENERATED" "$LIVE"
+    info "original gardé : $LIVE.before-xtrapool ; $LIVE est maintenant un lien"
+else
+    ln -s "$GENERATED" "$LIVE"
+    info "lien créé : $LIVE -> $GENERATED"
+fi
+[ -e "$REFERENCE" ] || info "À FAIRE : placer la configuration de référence dans $REFERENCE (root:xtrapool-admin, 0640)"
+
+if [ "$SKIP_MININGCORE" -eq 1 ]; then
+    say "Miningcore"
+    info "étape sautée (--skip-miningcore)"
+else
+    SRC=/opt/miningcore-src
+    say "Sources de Miningcore ($MININGCORE_TAG)"
+    if [ -d "$SRC/.git" ]; then
+        info "déjà présentes : $SRC"
+    else
+        # Full history and a named branch: the fork's version tool needs both.
+        git -c advice.detachedHead=false clone --quiet --branch "$MININGCORE_TAG" "$MININGCORE_REPO" "$SRC"
+        git -C "$SRC" switch --quiet -c dev
+        info "récupérées dans $SRC"
+    fi
+
+    say "Base de données Miningcore"
+    if [ "$HAVE_SYSTEMD" -eq 1 ]; then systemctl start postgresql; fi
+    PSQL=(runuser -u postgres -- psql -X -v ON_ERROR_STOP=1)
+    "${PSQL[@]}" -tAc "select 1" >/dev/null 2>&1 || die "PostgreSQL ne répond pas."
+    if "${PSQL[@]}" -tAc "select 1 from pg_roles where rolname='miningcore'" | grep -q 1; then
+        info "compte PostgreSQL miningcore déjà présent : mot de passe inchangé"
+    else
+        MC_DB_PASSWORD="$(openssl rand -hex 24)"
+        "${PSQL[@]}" -q -c "CREATE ROLE miningcore WITH LOGIN ENCRYPTED PASSWORD '$MC_DB_PASSWORD'"
+        install -m 0600 -o root -g root /dev/null /etc/miningcore/postgres-password
+        printf '%s\n' "$MC_DB_PASSWORD" > /etc/miningcore/postgres-password
+        info "compte PostgreSQL miningcore créé ; son mot de passe est dans /etc/miningcore/postgres-password"
+    fi
+    if "${PSQL[@]}" -tAc "select 1 from pg_database where datname='$DB_NAME'" | grep -q 1; then
+        info "base « $DB_NAME » déjà présente : non modifiée"
+    else
+        SQL="$SRC/src/Miningcore/Persistence/Postgres/Scripts"
+        "${PSQL[@]}" -q -c "CREATE DATABASE $DB_NAME OWNER miningcore"
+        DB_LOG=/var/log/xtrapool-install-db.log
+        "${PSQL[@]}" -q -d "$DB_NAME" --single-transaction -f - < "$SQL/createdb.sql" >"$DB_LOG" 2>&1 \
+            || die "création du schéma en échec : voir $DB_LOG"
+        # Payout control, applied by the database administrator for the application role.
+        "${PSQL[@]}" -q -d "$DB_NAME" \
+            -c "SELECT set_config('miningcore.wallet_control_app_role','miningcore',false)" \
+            -f - < "$SQL/add_wallet_payout_control.sql" >>"$DB_LOG" 2>&1 \
+            || die "installation du contrôle des paiements en échec : voir $DB_LOG"
+        info "base « $DB_NAME » créée, schéma et contrôle des paiements appliqués"
+        info "les paiements sont suspendus au départ : c'est le réglage d'origine du fork"
+    fi
+
+    say "Programme Miningcore"
+    if [ -f /opt/miningcore/Miningcore.dll ]; then
+        info "déjà installé : /opt/miningcore"
+    else
+        . /etc/os-release
+        BUILD="$SRC/build-${ID}-${VERSION_ID}.sh"
+        [ -f "$BUILD" ] || die "le fork n'a pas de script de compilation pour ${ID} ${VERSION_ID} (voir $SRC/build-*.sh)."
+        info "compilation (plusieurs minutes)…"
+        (cd "$SRC" && bash "$BUILD" /opt/miningcore) > /var/log/xtrapool-miningcore-build.log 2>&1 \
+            || die "compilation de Miningcore en échec : voir /var/log/xtrapool-miningcore-build.log"
+        [ -f /opt/miningcore/Miningcore.dll ] || die "compilation terminée sans /opt/miningcore/Miningcore.dll : voir /var/log/xtrapool-miningcore-build.log"
+        chown -R root:root /opt/miningcore
+        info "installé : /opt/miningcore"
+    fi
+    install -m 0644 -o root -g root "$SRC/packaging/systemd/miningcore.service" /etc/systemd/system/miningcore.service
+    if [ ! -e /etc/miningcore/miningcore.env ]; then
+        install -m 0600 -o root -g root /dev/null /etc/miningcore/miningcore.env
+        printf 'MININGCORE_ADMIN_API_TOKEN=%s\n' "$(openssl rand -hex 32)" > /etc/miningcore/miningcore.env
+        info "jeton d'administration de Miningcore créé : /etc/miningcore/miningcore.env"
+    fi
+    if [ "$HAVE_SYSTEMD" -eq 1 ]; then
+        systemctl daemon-reload
+        systemctl enable --quiet miningcore
+        info "unité miningcore.service installée et activée ; Miningcore démarrera à la première application depuis l'administration"
+    else
+        info "unité miningcore.service installée (systemd inactif sur cette machine)"
+    fi
+fi
+
+say "Programme xtrapool-admin"
+if [ -z "$BINARY" ]; then
+    BINARY="$REPO/xtrapool-admin/target/release/xtrapool-admin"
+    if [ ! -x "$BINARY" ]; then
+        if ! command -v cargo >/dev/null; then
+            info "installation de Rust (rustup, profil minimal) dans /opt/rust…"
+            use_own_rust
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/xtrapool-rustup-init.sh \
+                || die "téléchargement de l'installateur de Rust impossible."
+            sh /tmp/xtrapool-rustup-init.sh -y --profile minimal --no-modify-path >/dev/null 2>&1 \
+                || die "installation de Rust impossible."
+            rm -f /tmp/xtrapool-rustup-init.sh
+            command -v cargo >/dev/null || die "cargo introuvable après l'installation de Rust."
+            info "Rust installé : $(cargo --version)"
+        fi
+        info "compilation (cargo build --release)…"
+        (cd "$REPO/xtrapool-admin" && cargo build --release --quiet)
+    fi
+fi
+[ -x "$BINARY" ] || die "binaire introuvable ou non exécutable : $BINARY"
+install -m 0755 -o root -g root "$BINARY" /usr/local/bin/xtrapool-admin
+info "installé : /usr/local/bin/xtrapool-admin"
+
+say "Site public"
+install -d -m 0755 -o root -g root /var/www/xtrapool
+install -m 0644 -o root -g root "$REPO/site-public/index.html" "$REPO/site-public/style.css" "$REPO/site-public/app.js" /var/www/xtrapool/
+info "installé : /var/www/xtrapool"
+
+say "Compte PostgreSQL en lecture seule"
+DB_PASSWORD=""
+if command -v psql >/dev/null && id postgres >/dev/null 2>&1 \
+   && runuser -u postgres -- psql -tAc "select 1 from pg_database where datname='$DB_NAME'" 2>/dev/null | grep -q 1; then
+    if [ -e /etc/xtrapool-admin/admin.json ]; then
+        info "réglages déjà présents : compte laissé tel quel"
+    else
+        DB_PASSWORD="$(openssl rand -hex 24)"
+        install -m 0644 "$HERE/postgres/admin_readonly_role.sql" /tmp/xtrapool_admin_readonly_role.sql
+        runuser -u postgres -- psql -q -d "$DB_NAME" -v ON_ERROR_STOP=1 -v role_password="$DB_PASSWORD" \
+            -f /tmp/xtrapool_admin_readonly_role.sql >/dev/null
+        rm -f /tmp/xtrapool_admin_readonly_role.sql
+        info "compte xtrapool_admin_ro créé sur la base $DB_NAME"
+    fi
+else
+    info "base « $DB_NAME » introuvable sur cette machine : étape sautée."
+    info "Le service lira la base avec le compte de la configuration de Miningcore."
+fi
+
+say "Réglages du service"
+if [ -e "$SETTINGS" ]; then
+    info "$SETTINGS existe : non modifié"
+else
+    HASH="$(printf '%s\n' "$PASSWORD" | /usr/local/bin/xtrapool-admin hash-password | tail -n 1)"
+    case "$HASH" in '$argon2'*) ;; *) die "hachage du mot de passe impossible." ;; esac
+    XP_HASH="$HASH" XP_HOST="$HOST" XP_DB_PASSWORD="$DB_PASSWORD" XP_DB_NAME="$DB_NAME" \
+    python3 - "$REPO/xtrapool-admin/admin.example.json" "$SETTINGS" <<'PY'
+import json, os, sys
+settings = json.load(open(sys.argv[1]))
+settings["password_hash"] = os.environ["XP_HASH"]
+settings["stratum_host"] = os.environ["XP_HOST"]
+if os.environ["XP_DB_PASSWORD"]:
+    settings["database"]["password"] = os.environ["XP_DB_PASSWORD"]
+    settings["database"]["database"] = os.environ["XP_DB_NAME"]
+else:
+    settings.pop("database", None)
+with open(sys.argv[2], "w") as out:
+    json.dump(settings, out, indent=2, ensure_ascii=False)
+    out.write("\n")
+PY
+    chown root:xtrapool-admin "$SETTINGS"; chmod 0640 "$SETTINGS"
+    info "créé : $SETTINGS"
+fi
+
+say "Certificat"
+CERT="/etc/letsencrypt/live/$HOST/fullchain.pem"
+KEY="/etc/letsencrypt/live/$HOST/privkey.pem"
+if [ "$SELF_SIGNED" -eq 1 ]; then
+    install -d -m 0755 -o root -g root /etc/ssl/xtrapool
+    CERT="/etc/ssl/xtrapool/$HOST.crt"; KEY="/etc/ssl/xtrapool/$HOST.key"
+    if [ -e "$CERT" ] && [ -e "$KEY" ]; then
+        info "certificat privé déjà présent : $CERT"
+    else
+        if [[ "$HOST" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then SAN="IP:$HOST"; else SAN="DNS:$HOST"; fi
+        openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj "/CN=$HOST" \
+            -addext "subjectAltName=$SAN" -keyout "$KEY" -out "$CERT" 2>/dev/null
+        chmod 0600 "$KEY"
+        info "certificat privé créé pour $HOST (825 jours) : le navigateur affichera un avertissement"
+    fi
+else
+    [ -e "$CERT" ] && [ -e "$KEY" ] || die "certificat introuvable : $CERT. L'obtenir d'abord, ou utiliser --self-signed."
+    info "certificat trouvé : $CERT"
+fi
+
+say "nginx"
+SITE=/etc/nginx/conf.d/xtrapool.conf
+if [ -e "$SITE" ]; then
+    info "$SITE existe : non modifié"
+else
+    ALLOW_LINES=""
+    for range in "${ADMIN_ALLOW[@]}"; do ALLOW_LINES+="        allow $range;"$'\n'; done
+    XP_ALLOW="$ALLOW_LINES" XP_HOST="$HOST" XP_CERT="$CERT" XP_KEY="$KEY" \
+    XP_IPV6="$([ -s /proc/net/if_inet6 ] && echo 1 || echo 0)" \
+    python3 - "$HERE/nginx/xtrapool.conf" "$SITE" <<'PY'
+import os, sys
+text = open(sys.argv[1]).read()
+host = os.environ["XP_HOST"]
+text = text.replace("/etc/letsencrypt/live/pool.example.org/fullchain.pem", os.environ["XP_CERT"])
+text = text.replace("/etc/letsencrypt/live/pool.example.org/privkey.pem", os.environ["XP_KEY"])
+text = text.replace("server_name pool.example.org;", "server_name %s;" % host)
+marker = "        # allow 203.0.113.7;\n"
+assert marker in text, "allow marker not found in the nginx template"
+text = text.replace(marker, marker + os.environ["XP_ALLOW"])
+if os.environ["XP_IPV6"] != "1":
+    text = "".join(line for line in text.splitlines(keepends=True) if "listen [::]" not in line)
+open(sys.argv[2], "w").write(text)
+PY
+    chmod 0644 "$SITE"
+    if nginx -t 2>/tmp/xtrapool-nginx-test.log; then
+        info "créé : $SITE"
+    else
+        mv "$SITE" "$SITE.rejected"
+        cat /tmp/xtrapool-nginx-test.log >&2
+        die "nginx refuse la configuration ; elle a été mise de côté dans $SITE.rejected."
+    fi
+fi
+if [ "$HAVE_SYSTEMD" -eq 1 ]; then
+    systemctl reload nginx 2>/dev/null || systemctl restart nginx
+    info "nginx rechargé"
+elif pgrep -x nginx >/dev/null; then
+    nginx -s reload 2>/dev/null; info "nginx rechargé"
+else
+    info "nginx n'est pas démarré sur cette machine"
+fi
+
+say "Service et droit de redémarrage"
+install -m 0644 -o root -g root "$HERE/systemd/xtrapool-admin.service" /etc/systemd/system/xtrapool-admin.service
+install -d -m 0755 /etc/polkit-1/rules.d
+install -m 0644 -o root -g root "$HERE/polkit/50-xtrapool-admin.rules" /etc/polkit-1/rules.d/50-xtrapool-admin.rules
+info "unité systemd et règle polkit installées"
+if [ "$HAVE_SYSTEMD" -eq 1 ]; then
+    systemctl daemon-reload
+    systemctl enable --now xtrapool-admin
+    sleep 1
+    systemctl is-active --quiet xtrapool-admin && info "service xtrapool-admin démarré" \
+        || info "ATTENTION : le service n'a pas démarré (journalctl -u xtrapool-admin)"
+else
+    info "systemd inactif : service non démarré"
+fi
+
+say "Terminé"
+info "Site           : https://$HOST/"
+info "Administration : https://$HOST/admin/"
+if [ ${#ADMIN_ALLOW[@]} -eq 0 ]; then
+    info "                 joignable seulement depuis ce serveur (aucun --admin-allow donné)"
+fi
+info "Reste à faire :"
+[ -e "$REFERENCE" ] || info " - placer la configuration de référence de Miningcore dans $REFERENCE"
+[ -e /etc/miningcore/postgres-password ] && info " - reporter le mot de passe de /etc/miningcore/postgres-password dans la configuration de référence (persistence.postgres.password)"
+info " - installer les nœuds des monnaies, sur cette machine ou une autre"
+info " - ports de minage : mettre l'adresse de ce serveur dans « listenAddress » de la configuration de référence"
+info " - ouvrir l'administration, vérifier l'accès aux nœuds, puis appliquer une première fois"
