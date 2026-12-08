@@ -2,7 +2,7 @@
 
 Fichiers et commandes pour installer le site public, l'administration et le proxy HTTPS autour de Miningcore.
 
-État au 08/12/2026 : **essayé sur le laboratoire regtest (Ubuntu 24.04, nginx 1.24, PostgreSQL 16), pas sur un vrai serveur.** Le laboratoire n'a ni systemd, ni IPv6, ni nom de domaine : ce qui en dépend est listé au point 9.
+État au 08/12/2026 : **essayé sur le laboratoire regtest (Ubuntu 24.04, nginx 1.24, PostgreSQL 16).** Le laboratoire n'a ni systemd, ni IPv6, ni nom de domaine : ce qui en dépend est listé au point 9. Une première installation réelle, sur un serveur Ubuntu 26.04.1 du réseau local d'Olivier, est en cours le même jour ; ce qu'elle a montré est noté au point 8 bis.
 
 Choix faits ici, à confirmer :
 
@@ -19,13 +19,13 @@ sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168
 
 | Étape | Ce que fait le script |
 | --- | --- |
-| Paquets | nginx, PostgreSQL, .NET 10, git, outils de compilation et bibliothèques nécessaires à Miningcore (`apt`) |
+| Paquets | nginx, PostgreSQL, .NET 10, git, polkit (`polkitd`), outils de compilation et bibliothèques nécessaires à Miningcore (`apt`) |
 | Rust | Installe rustup et cargo dans `/opt/rust` si cargo est absent, puis compile `xtrapool-admin` |
 | Miningcore | Récupère le fork NINJAK1DD (v0.4.0-rc.3), le compile dans `/opt/miningcore`, installe son unité systemd et crée son jeton d'administration |
 | Base de données | Crée le compte et la base `miningcore`, applique le schéma et le contrôle des paiements du fork (paiements suspendus au départ) |
 | Configuration de référence | Écrit `/etc/xtrapool-admin/config.base.json` : réglages généraux de Miningcore (valeurs de l'exemple du fork, journaux et état dans les dossiers de l'unité systemd, accès à la base créée) et **aucune monnaie** |
 | Comptes et dossiers | Ceux du point 2 |
-| Administration | Programme, réglages (`admin.json`), compte PostgreSQL en lecture seule, unité systemd, règle polkit |
+| Administration | Programme, réglages (`admin.json`), compte PostgreSQL en lecture seule, unité systemd, règle polkit, puis contrôle auprès de polkit que le compte du service a bien le droit de redémarrer Miningcore (rien n'est redémarré par ce contrôle) |
 | Site et nginx | Fichiers du site, configuration nginx adaptée au nom donné, certificat privé avec `--self-signed` |
 
 Options : `--host` (obligatoire), `--self-signed`, `--admin-allow` (répétable), `--adopt-config`, `--binary`, `--db`, `--skip-packages`, `--skip-miningcore`, `--miningcore-tag`. Détail : `install.sh --help`.
@@ -186,7 +186,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now xtrapool-admin
 ```
 
-La règle polkit autorise le compte `xtrapool-admin` à faire une seule chose : `restart` de `miningcore.service`.
+La règle polkit autorise le compte `xtrapool-admin` à faire une seule chose : `restart` de `miningcore.service`. **Le paquet `polkitd` doit être installé** (`sudo apt install polkitd`) : sans lui, systemd refuse la demande (`Access denied`, code 4) et tout changement appliqué depuis la page échoue.
 
 ## 6. nginx
 
@@ -240,10 +240,25 @@ Tous sur le laboratoire, à travers nginx en HTTPS (certificat auto-signé), Min
 | Mineur de test sur le port Litecoin PPLNS, Miningcore sous le compte `miningcore` | 40 parts acceptées |
 | Syntaxe de l'unité systemd (`systemd-analyze verify`) | Aucune remarque |
 | Logique de la règle polkit (9 cas simulés) | Seul `restart miningcore.service` par `xtrapool-admin` est accepté |
+| Règle polkit interrogée auprès du vrai polkit (version 124, `pkcheck`), 7 cas | Accordé pour `restart miningcore.service` par `xtrapool-admin` ; refusé pour `stop`, `start`, une autre unité, un autre compte ; refusé aussi quand la règle est retirée |
+
+## 8 bis. Première installation réelle (08/12/2026, Ubuntu 26.04.1, réseau local)
+
+Constats tirés des sorties envoyées par Olivier ; je n'ai pas accès à ce serveur.
+
+| Constat | Suite donnée |
+| --- | --- |
+| Le service d'administration ne démarrait pas : configuration de référence absente (installation faite avec la version du script qui ne l'écrivait pas encore) | Le script l'écrit ; relancé sans option, il sert de mise à jour |
+| Relancé après `git pull`, le script réinstallait l'ancien programme sans le recompiler | Compilation à chaque passage |
+| Le site par défaut d'Ubuntu répondait sur le port 80 à l'adresse IP du serveur | Désactivé par le script |
+| Après mise à jour : le service tourne sous systemd avec les protections de l'unité, la page d'administration s'ouvre, les contrôles préalables d'un ajout de Bitcoin réussissent sur un nœud réel (chaîne « main », Bitcoin Core 32.1.0) | — |
+| Le redémarrage de Miningcore est refusé (`Access denied`, code 4) : polkit n'était pas installé sur ce serveur | Le script installe `polkitd` et vérifie le droit auprès de polkit ; la page affiche désormais le message de la commande |
+
+Reste à constater sur ce serveur : le redémarrage effectif de Miningcore par la page une fois polkit installé, puis le minage.
 
 ## 9. Non testé
 
-- **systemd et polkit en fonctionnement** : démarrage du service par l'unité, effet des protections de l'unité, redémarrage réel de Miningcore par `systemctl` depuis le service. À valider en premier sur le vrai serveur.
+- **Redémarrage réel de Miningcore par `systemctl` depuis le service**, avec polkit : pas encore constaté (voir le point 8 bis). Le démarrage du service par son unité l'a été sur le serveur réel.
 - Lignes IPv6 de nginx (`listen [::]`).
 - Obtention et renouvellement d'un vrai certificat ; l'emplacement prévu pour le défi HTTP n'a pas été essayé.
 - Version de nginx et de polkit d'Ubuntu 26.04 (système visé par les archives du fork). polkit 124 est présent sur Ubuntu 24.04.

@@ -120,7 +120,9 @@ if [ "$SKIP_PACKAGES" -eq 1 ]; then
     info "étape sautée (--skip-packages)"
 else
     command -v apt-get >/dev/null || die "apt-get introuvable : ce script installe les paquets sur Ubuntu ou Debian seulement (sinon --skip-packages)."
-    PACKAGES=(nginx openssl python3 curl ca-certificates git build-essential pkg-config)
+    # polkitd: without it the administration service is refused when it restarts Miningcore
+    # (Ubuntu Server does not always install it).
+    PACKAGES=(nginx openssl python3 curl ca-certificates git build-essential pkg-config polkitd)
     if [ "$SKIP_MININGCORE" -eq 0 ]; then
         # List used for the lab build of the fork (test-regtest/Procedure_test_regtest.md).
         PACKAGES+=(dotnet-sdk-10.0 cmake ninja-build libssl-dev libboost-all-dev libsodium-dev
@@ -488,6 +490,25 @@ install -m 0644 -o root -g root "$HERE/systemd/xtrapool-admin.service" /etc/syst
 install -d -m 0755 /etc/polkit-1/rules.d
 install -m 0644 -o root -g root "$HERE/polkit/50-xtrapool-admin.rules" /etc/polkit-1/rules.d/50-xtrapool-admin.rules
 info "unité systemd et règle polkit installées"
+# Asks polkit itself, for a process of the service account, the question systemd will ask
+# when the administration page restarts Miningcore. Nothing is restarted by this check.
+if command -v pkcheck >/dev/null; then
+    setpriv --reuid xtrapool-admin --regid xtrapool-admin --init-groups sleep 5 &
+    PROBE=$!
+    sleep 0.5
+    if pkcheck --action-id org.freedesktop.systemd1.manage-units --process "$PROBE" \
+               --detail unit miningcore.service --detail verb restart >/dev/null 2>&1; then
+        info "droit de redémarrer Miningcore depuis l'administration : vérifié auprès de polkit"
+    else
+        info "ATTENTION : polkit n'accorde pas au compte xtrapool-admin le redémarrage de Miningcore ;"
+        info "            l'ajout d'une monnaie échouera (journalctl -u polkit)"
+    fi
+    kill "$PROBE" 2>/dev/null || true
+    wait "$PROBE" 2>/dev/null || true
+else
+    info "ATTENTION : polkit n'est pas installé (paquet polkitd) : l'administration ne pourra pas"
+    info "            redémarrer Miningcore, et l'ajout d'une monnaie échouera"
+fi
 if [ "$HAVE_SYSTEMD" -eq 1 ]; then
     systemctl daemon-reload
     systemctl enable --quiet xtrapool-admin
