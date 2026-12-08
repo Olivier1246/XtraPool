@@ -20,7 +20,7 @@ Le moteur est [Miningcore](https://github.com/NINJAK1DD/miningcore), fork NINJAK
 | [`Cadrage_Pool_de_minage.md`](Cadrage_Pool_de_minage.md) | Besoin, projets existants examinés, choix, architecture, risques |
 | [`xtrapool-admin/`](xtrapool-admin/) | Service d'administration en Rust : activer ou désactiver une monnaie, nom de la pool, accès aux nœuds |
 | [`site-public/`](site-public/) | Site public : trois fichiers statiques, sans dépendance |
-| [`installation/`](installation/) | Guide d'installation, configuration nginx, unité systemd, règle polkit, compte PostgreSQL en lecture seule |
+| [`installation/`](installation/) | Script d'installation (`install.sh`), guide, configuration nginx, unité systemd, règle polkit, compte PostgreSQL en lecture seule |
 | [`Specification_activation_monnaies.md`](Specification_activation_monnaies.md) | Comment une monnaie s'active et se désactive, règles constatées |
 | [`installation/Ajouter_une_monnaie.md`](installation/Ajouter_une_monnaie.md) | Réglages du nœud et du portefeuille, nœud local ou distant |
 | [`installation/Choix_proxy_securite.md`](installation/Choix_proxy_securite.md) | Comparaison des proxys HTTPS sous l'angle sécurité |
@@ -38,6 +38,16 @@ Internet ── 443 ──> nginx ──┬─ site public (fichiers statiques)
 Mineurs ── ports de minage ──> Miningcore ──┬─ PostgreSQL
                                             └─ nœud de chaque monnaie
 ```
+
+## Installer
+
+Sur un serveur Ubuntu, depuis une copie du dépôt :
+
+```bash
+sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168.1.0/24
+```
+
+Le script installe les prérequis (nginx, PostgreSQL, .NET, Rust), compile Miningcore et le service d'administration, crée la base et met le site en place. Il n'installe pas les nœuds des monnaies. Détail, options et limites : [`installation/README.md`](installation/README.md).
 
 ## Compiler le service d'administration
 

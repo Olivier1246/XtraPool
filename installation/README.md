@@ -9,6 +9,49 @@ Choix faits ici, à confirmer :
 - **nginx** comme proxy HTTPS (le cadrage ne nommait pas de logiciel). Mesuré : environ 19 Mo de mémoire. Comparaison avec les alternatives sous l'angle sécurité : `Choix_proxy_securite.md`.
 - **polkit** pour autoriser le service d'administration à redémarrer Miningcore.
 
+## Script d'installation
+
+`installation/install.sh` fait d'un seul tenant ce que ce guide décrit, prérequis compris. À lancer en root depuis une copie du dépôt :
+
+```bash
+sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168.1.0/24
+```
+
+| Étape | Ce que fait le script |
+| --- | --- |
+| Paquets | nginx, PostgreSQL, .NET 10, git, outils de compilation et bibliothèques nécessaires à Miningcore (`apt`) |
+| Rust | Installe rustup et cargo dans `/opt/rust` si cargo est absent, puis compile `xtrapool-admin` |
+| Miningcore | Récupère le fork NINJAK1DD (v0.4.0-rc.3), le compile dans `/opt/miningcore`, installe son unité systemd et crée son jeton d'administration |
+| Base de données | Crée le compte et la base `miningcore`, applique le schéma et le contrôle des paiements du fork (paiements suspendus au départ) |
+| Comptes et dossiers | Ceux du point 2 |
+| Administration | Programme, réglages (`admin.json`), compte PostgreSQL en lecture seule, unité systemd, règle polkit |
+| Site et nginx | Fichiers du site, configuration nginx adaptée au nom donné, certificat privé avec `--self-signed` |
+
+Options : `--host` (obligatoire), `--self-signed`, `--admin-allow` (répétable), `--adopt-config`, `--binary`, `--db`, `--skip-packages`, `--skip-miningcore`, `--miningcore-tag`. Détail : `install.sh --help`.
+
+- Le mot de passe administrateur est demandé au clavier, avant toute modification de la machine.
+- Le script peut être relancé : ce qui existe est gardé, aucun fichier de réglages n'est écrasé.
+- Si `/etc/miningcore/config.json` existe déjà, il faut `--adopt-config` : son contenu devient la configuration de référence et une copie de l'original est gardée.
+
+**Ce que le script ne fait pas :**
+
+- **Les nœuds des monnaies** : à installer à part, sur cette machine ou une autre ; leur accès se règle ensuite dans la page d'administration.
+- **La configuration de référence de Miningcore** (les pools de chaque monnaie) : à fournir dans `/etc/xtrapool-admin/config.base.json`. Sans elle, Miningcore ne démarre pas. Le mot de passe de la base créée par le script est dans `/etc/miningcore/postgres-password`.
+- Pare-feu, sauvegardes, supervision, certificat public.
+
+Essayé le 08/12/2026 sur le laboratoire (Ubuntu 24.04), sur un état remis à neuf :
+
+| Essai | Résultat |
+| --- | --- |
+| Installation complète, y compris rustup et la compilation de Miningcore | Réussie en 13 minutes, dont l'essentiel pour compiler Miningcore |
+| Résultat : site, connexion à l'administration avec le mot de passe choisi, page des nœuds, compte en lecture seule | Fonctionnent |
+| Base créée par le script | 20 tables, comme la base du laboratoire ; paiements suspendus |
+| Miningcore installé, lancé par la commande de l'unité systemd | Démarre (version 0.4.0-rc.3) et se connecte à la base |
+| Second et troisième passages | Rien de modifié, 4 secondes |
+| Mot de passe trop court, `--host` absent, configuration existante sans `--adopt-config` | Refusés ; avec un mot de passe refusé, rien n'est modifié |
+
+Non essayé : tout ce qui passe par systemd (démarrage des services, activation), la création du compte PostgreSQL `miningcore` (il existait déjà sur le laboratoire), Ubuntu 22.04 et 26.04, Debian, une machine avec IPv6.
+
 ## 1. Vue d'ensemble
 
 | Élément | Compte | Écoute | Exposé à Internet |
