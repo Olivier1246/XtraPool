@@ -12,6 +12,11 @@
 # Usage (as root, from a copy of the repository):
 #   sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168.1.0/24
 #
+# Update of an installed pool, after "git pull" in the copy of the repository:
+#   sudo installation/install.sh
+# Without --host on a machine that is already installed, the name and the database are read
+# from the files in place; the administration service is rebuilt and restarted.
+#
 # Tested on Ubuntu 24.04. Starting the services through systemd could not be tested in the lab.
 
 set -euo pipefail
@@ -22,6 +27,7 @@ ADOPT_CONFIG=0
 BINARY=""
 ADMIN_ALLOW=()
 DB_NAME="miningcore"
+DB_GIVEN=0
 SKIP_PACKAGES=0
 SKIP_MININGCORE=0
 MININGCORE_TAG="v0.4.0-rc.3"
@@ -32,15 +38,17 @@ if [ -x /opt/rust/cargo/bin/cargo ]; then use_own_rust; fi
 
 usage() {
     cat <<'EOF'
-Usage: install.sh --host NAME [options]
+Usage: install.sh --host NAME [options]     first installation
+       install.sh                           update of an installed pool (after "git pull")
 
-  --host NAME          Name or IP address users and miners will type (required)
+  --host NAME          Name or IP address users and miners will type (required for a
+                       first installation; read from the nginx file in place otherwise)
   --self-signed        Create a private certificate for NAME (local network)
                        Without it, the Let's Encrypt files for NAME must already exist
   --admin-allow CIDR   Address or range allowed to open /admin/ (can be repeated)
                        Without it, /admin/ answers only on the server itself
-  --binary PATH        xtrapool-admin binary to install (default: the one built in
-                       xtrapool-admin/target/release, built with cargo if missing)
+  --binary PATH        xtrapool-admin binary to install (default: built with cargo
+                       from this copy of the repository, at every run)
   --adopt-config       If /etc/miningcore/config.json is a regular file, keep its content
                        as the reference configuration and hand the file over to the
                        administration service
@@ -66,7 +74,7 @@ while [ $# -gt 0 ]; do
         --admin-allow)  ADMIN_ALLOW+=("${2:-}"); shift 2 ;;
         --binary)       BINARY="${2:-}"; shift 2 ;;
         --adopt-config) ADOPT_CONFIG=1; shift ;;
-        --db)           DB_NAME="${2:-}"; shift 2 ;;
+        --db)           DB_NAME="${2:-}"; DB_GIVEN=1; shift 2 ;;
         --skip-packages)   SKIP_PACKAGES=1; shift ;;
         --skip-miningcore) SKIP_MININGCORE=1; shift ;;
         --miningcore-tag)  MININGCORE_TAG="${2:-}"; shift 2 ;;
@@ -76,7 +84,22 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" -eq 0 ] || die "à lancer en root (sudo)."
-[ -n "$HOST" ] || { usage >&2; die "--host est obligatoire."; }
+
+# Already installed and no --host given: this run is an update. The name and the database
+# are those of the installation in place, never defaults.
+SITE=/etc/nginx/conf.d/xtrapool.conf
+SETTINGS=/etc/xtrapool-admin/admin.json
+UPDATE=0
+if [ -z "$HOST" ] && [ -e "$SITE" ] && [ -e "$SETTINGS" ]; then
+    UPDATE=1
+    HOST="$(sed -n 's/^[[:space:]]*server_name[[:space:]]\{1,\}\([^;[:space:]]*\);.*/\1/p' "$SITE" | head -n 1)"
+    [ -n "$HOST" ] || die "nom du site introuvable dans $SITE : relancer avec --host."
+fi
+if [ "$DB_GIVEN" -eq 0 ] && [ -e "$SETTINGS" ] && command -v python3 >/dev/null; then
+    KNOWN_DB="$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("database") or {}).get("database") or "")' "$SETTINGS" 2>/dev/null || true)"
+    [ -z "$KNOWN_DB" ] || DB_NAME="$KNOWN_DB"
+fi
+[ -n "$HOST" ] || { usage >&2; die "--host est obligatoire pour une première installation."; }
 [[ "$HOST" =~ ^[A-Za-z0-9.-]+$ ]] || die "--host : un nom ou une adresse IPv4, sans espace ni « : »."
 [[ "$DB_NAME" =~ ^[A-Za-z0-9_]+$ ]] || die "--db : nom de base invalide."
 [[ "$MININGCORE_TAG" =~ ^[A-Za-z0-9._-]+$ ]] || die "--miningcore-tag : version invalide."
@@ -120,7 +143,6 @@ info "nginx, openssl, python3 : présents"
 [ "$HAVE_SYSTEMD" -eq 1 ] && info "systemd : actif" || info "systemd : inactif sur cette machine (le service ne sera pas démarré)"
 
 # Asked before anything is changed, so that a refused password leaves the machine untouched.
-SETTINGS=/etc/xtrapool-admin/admin.json
 PASSWORD=""
 if [ ! -e "$SETTINGS" ]; then
     PASSWORD="${XTRAPOOL_ADMIN_PASSWORD:-}"
@@ -316,25 +338,30 @@ fi
 say "Programme xtrapool-admin"
 if [ -z "$BINARY" ]; then
     BINARY="$REPO/xtrapool-admin/target/release/xtrapool-admin"
-    if [ ! -x "$BINARY" ]; then
-        if ! command -v cargo >/dev/null; then
-            info "installation de Rust (rustup, profil minimal) dans /opt/rust…"
-            use_own_rust
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/xtrapool-rustup-init.sh \
-                || die "téléchargement de l'installateur de Rust impossible."
-            sh /tmp/xtrapool-rustup-init.sh -y --profile minimal --no-modify-path >/dev/null 2>&1 \
-                || die "installation de Rust impossible."
-            rm -f /tmp/xtrapool-rustup-init.sh
-            command -v cargo >/dev/null || die "cargo introuvable après l'installation de Rust."
-            info "Rust installé : $(cargo --version)"
-        fi
-        info "compilation (cargo build --release)…"
-        (cd "$REPO/xtrapool-admin" && cargo build --release --quiet)
+    if ! command -v cargo >/dev/null; then
+        info "installation de Rust (rustup, profil minimal) dans /opt/rust…"
+        use_own_rust
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/xtrapool-rustup-init.sh \
+            || die "téléchargement de l'installateur de Rust impossible."
+        sh /tmp/xtrapool-rustup-init.sh -y --profile minimal --no-modify-path >/dev/null 2>&1 \
+            || die "installation de Rust impossible."
+        rm -f /tmp/xtrapool-rustup-init.sh
+        command -v cargo >/dev/null || die "cargo introuvable après l'installation de Rust."
+        info "Rust installé : $(cargo --version)"
     fi
+    # At every run: after an update of the sources the program must be rebuilt; when
+    # nothing changed, cargo has nothing to do.
+    info "compilation (cargo build --release)…"
+    (cd "$REPO/xtrapool-admin" && cargo build --release --quiet) \
+        || die "compilation de xtrapool-admin en échec."
 fi
 [ -x "$BINARY" ] || die "binaire introuvable ou non exécutable : $BINARY"
-install -m 0755 -o root -g root "$BINARY" /usr/local/bin/xtrapool-admin
-info "installé : /usr/local/bin/xtrapool-admin"
+if cmp -s "$BINARY" /usr/local/bin/xtrapool-admin; then
+    info "déjà à jour : /usr/local/bin/xtrapool-admin"
+else
+    install -m 0755 -o root -g root "$BINARY" /usr/local/bin/xtrapool-admin
+    info "installé : /usr/local/bin/xtrapool-admin"
+fi
 
 say "Site public"
 install -d -m 0755 -o root -g root /var/www/xtrapool
@@ -386,27 +413,37 @@ PY
 fi
 
 say "Certificat"
-CERT="/etc/letsencrypt/live/$HOST/fullchain.pem"
-KEY="/etc/letsencrypt/live/$HOST/privkey.pem"
-if [ "$SELF_SIGNED" -eq 1 ]; then
-    install -d -m 0755 -o root -g root /etc/ssl/xtrapool
-    CERT="/etc/ssl/xtrapool/$HOST.crt"; KEY="/etc/ssl/xtrapool/$HOST.key"
-    if [ -e "$CERT" ] && [ -e "$KEY" ]; then
-        info "certificat privé déjà présent : $CERT"
-    else
-        if [[ "$HOST" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then SAN="IP:$HOST"; else SAN="DNS:$HOST"; fi
-        openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj "/CN=$HOST" \
-            -addext "subjectAltName=$SAN" -keyout "$KEY" -out "$CERT" 2>/dev/null
-        chmod 0600 "$KEY"
-        info "certificat privé créé pour $HOST (825 jours) : le navigateur affichera un avertissement"
-    fi
+if [ -e "$SITE" ]; then
+    info "configuration nginx en place : son certificat est gardé"
 else
-    [ -e "$CERT" ] && [ -e "$KEY" ] || die "certificat introuvable : $CERT. L'obtenir d'abord, ou utiliser --self-signed."
-    info "certificat trouvé : $CERT"
+    CERT="/etc/letsencrypt/live/$HOST/fullchain.pem"
+    KEY="/etc/letsencrypt/live/$HOST/privkey.pem"
+    if [ "$SELF_SIGNED" -eq 1 ]; then
+        install -d -m 0755 -o root -g root /etc/ssl/xtrapool
+        CERT="/etc/ssl/xtrapool/$HOST.crt"; KEY="/etc/ssl/xtrapool/$HOST.key"
+        if [ -e "$CERT" ] && [ -e "$KEY" ]; then
+            info "certificat privé déjà présent : $CERT"
+        else
+            if [[ "$HOST" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then SAN="IP:$HOST"; else SAN="DNS:$HOST"; fi
+            openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj "/CN=$HOST" \
+                -addext "subjectAltName=$SAN" -keyout "$KEY" -out "$CERT" 2>/dev/null
+            chmod 0600 "$KEY"
+            info "certificat privé créé pour $HOST (825 jours) : le navigateur affichera un avertissement"
+        fi
+    else
+        [ -e "$CERT" ] && [ -e "$KEY" ] || die "certificat introuvable : $CERT. L'obtenir d'abord, ou utiliser --self-signed."
+        info "certificat trouvé : $CERT"
+    fi
 fi
 
 say "nginx"
-SITE=/etc/nginx/conf.d/xtrapool.conf
+# The site Ubuntu enables by default answers on port 80 for any name this configuration
+# does not list (the server reached by its IP address, for instance) with its own page.
+DEFAULT_SITE=/etc/nginx/sites-enabled/default
+if [ -L "$DEFAULT_SITE" ] && [ "$(readlink -f "$DEFAULT_SITE")" = /etc/nginx/sites-available/default ]; then
+    rm "$DEFAULT_SITE"
+    info "site par défaut d'Ubuntu désactivé (son fichier reste dans /etc/nginx/sites-available)"
+fi
 if [ -e "$SITE" ]; then
     info "$SITE existe : non modifié"
 else
@@ -453,21 +490,37 @@ install -m 0644 -o root -g root "$HERE/polkit/50-xtrapool-admin.rules" /etc/polk
 info "unité systemd et règle polkit installées"
 if [ "$HAVE_SYSTEMD" -eq 1 ]; then
     systemctl daemon-reload
-    systemctl enable --now xtrapool-admin
-    sleep 1
-    systemctl is-active --quiet xtrapool-admin && info "service xtrapool-admin démarré" \
-        || info "ATTENTION : le service n'a pas démarré (journalctl -u xtrapool-admin)"
+    systemctl enable --quiet xtrapool-admin
+    # Restarted at every run so that an updated program is the one that runs. Only the
+    # administrator's session is lost; Miningcore and the miners are not touched.
+    systemctl restart xtrapool-admin || true
+    LISTEN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("listen") or "")' "$SETTINGS" 2>/dev/null || true)"
+    [ -n "$LISTEN" ] || LISTEN=127.0.0.1:4100
+    STARTED=0
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        if curl -s -o /dev/null --max-time 2 "http://$LISTEN/admin/healthz"; then STARTED=1; break; fi
+        sleep 1
+    done
+    if [ "$STARTED" -eq 1 ]; then
+        info "service xtrapool-admin démarré, il répond"
+    else
+        info "ATTENTION : le service xtrapool-admin ne répond pas. Dernières lignes de son journal :"
+        journalctl -u xtrapool-admin -n 15 --no-pager 2>&1 | sed 's/^/      /'
+    fi
 else
     info "systemd inactif : service non démarré"
 fi
 
 say "Terminé"
+[ "$UPDATE" -eq 0 ] || info "Mise à jour faite. Miningcore lui-même n'a pas été touché."
 info "Site           : https://$HOST/"
 info "Administration : https://$HOST/admin/"
-if [ ${#ADMIN_ALLOW[@]} -eq 0 ]; then
+if [ "$UPDATE" -eq 0 ] && [ ${#ADMIN_ALLOW[@]} -eq 0 ] && ! grep -q '^[[:space:]]*allow [0-9]' "$SITE" 2>/dev/null; then
     info "                 joignable seulement depuis ce serveur (aucun --admin-allow donné)"
 fi
-info "Reste à faire :"
-[ -e "$REFERENCE" ] || info " - écrire la configuration de référence de Miningcore dans $REFERENCE"
-info " - installer le nœud de chaque monnaie, sur cette machine ou une autre"
-info " - ouvrir l'administration et utiliser « Ajouter une monnaie » : aucun fichier à modifier"
+if [ "$UPDATE" -eq 0 ]; then
+    info "Reste à faire :"
+    [ -e "$REFERENCE" ] || info " - écrire la configuration de référence de Miningcore dans $REFERENCE"
+    info " - installer le nœud de chaque monnaie, sur cette machine ou une autre"
+    info " - ouvrir l'administration et utiliser « Ajouter une monnaie » : aucun fichier à modifier"
+fi
