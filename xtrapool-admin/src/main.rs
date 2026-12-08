@@ -1032,8 +1032,8 @@ Essayées sur le laboratoire : Bitcoin, Litecoin, Dogecoin et Monero.</div>
     let body = format!(
         r#"<header><h1>Ajouter une monnaie</h1><p><a href="/admin/">Retour</a></p></header>
 {error}
-<div class="note">{note}
-Sinon Miningcore est redémarré, ce qui <strong>déconnecte tous les mineurs, de quelques secondes à une minute environ</strong>, puis contrôlé ; en cas d'échec, la monnaie n'est pas ajoutée et l'état précédent est rétabli.</div>
+<div class="note">{note}<br>
+Si tous les contrôles passent, Miningcore est redémarré, ce qui <strong>déconnecte tous les mineurs, de quelques secondes à une minute environ</strong>, puis contrôlé ; en cas d'échec, la monnaie n'est pas ajoutée et l'état précédent est rétabli.</div>
 <style>fieldset{{border:1px solid #8885;margin:1rem 0;padding:.2rem 1rem}}</style>
 <form method="post" action="/admin/coins/new">
 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="coin" value="{coin}">
