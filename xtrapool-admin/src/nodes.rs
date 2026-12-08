@@ -137,7 +137,7 @@ pub fn apply_nodes(base: &mut Value, model: &Model, nodes: &Nodes) {
     }
 }
 
-fn valid_host(host: &str) -> bool {
+pub fn valid_host(host: &str) -> bool {
     !host.is_empty()
         && host.len() <= 253
         && !host.starts_with('-')
@@ -231,13 +231,66 @@ fn base64(input: &[u8]) -> String {
     out
 }
 
-/// Asks the node a harmless question before Miningcore is restarted, so that a wrong
-/// address or password is refused without disconnecting the miners. Unencrypted
-/// connections only: this service has no TLS client.
-pub async fn probe(node: &NodeAccess) -> Result<String, String> {
+/// Client side of TLS for nodes reached through an encrypted connection. The certificate
+/// is checked against the certification authorities of this server, as Miningcore does.
+fn tls_connector() -> Result<tokio_rustls::TlsConnector, String> {
+    use tokio_rustls::rustls;
+    let mut roots = rustls::RootCertStore::empty();
+    let loaded = rustls_native_certs::load_native_certs();
+    for certificate in loaded.certs {
+        // A certificate this library cannot read is skipped; the others still count.
+        let _ = roots.add(certificate);
+    }
+    if roots.is_empty() {
+        let reason = loaded
+            .errors
+            .first()
+            .map(|e| format!(" ({e})"))
+            .unwrap_or_default();
+        return Err(format!(
+            "aucune autorité de certification lisible sur ce serveur{reason}"
+        ));
+    }
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("préparation de TLS : {e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(tokio_rustls::TlsConnector::from(std::sync::Arc::new(
+        config,
+    )))
+}
+
+/// Sends the request and reads the whole reply (the node closes the connection after it).
+async fn exchange<S>(mut stream: S, request: &[u8]) -> Result<Vec<u8>, String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let body =
-        r#"{"jsonrpc":"1.0","id":"xtrapool-admin","method":"getblockchaininfo","params":[]}"#;
+    stream
+        .write_all(request)
+        .await
+        .map_err(|e| format!("envoi au nœud : {e}"))?;
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 8192];
+    while raw.len() < 256 * 1024 {
+        match stream.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&chunk[..n]),
+            // A TLS peer may hang up without the closing message once it has answered.
+            Err(_) if !raw.is_empty() => break,
+            Err(e) => return Err(format!("lecture de la réponse du nœud : {e}")),
+        }
+    }
+    Ok(raw)
+}
+
+/// One JSON-RPC call to a node. Returns the HTTP status and the JSON reply.
+pub async fn rpc(node: &NodeAccess, method: &str, params: &str) -> Result<(u16, Value), String> {
+    let body = format!(
+        r#"{{"jsonrpc":"1.0","id":"xtrapool-admin","method":"{method}","params":{params}}}"#
+    );
     let request = format!(
         "POST / HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Basic {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         node.host,
@@ -246,48 +299,157 @@ pub async fn probe(node: &NodeAccess) -> Result<String, String> {
         body.len(),
         body
     );
-    let exchange = async {
-        let mut stream = tokio::net::TcpStream::connect((node.host.as_str(), node.port))
+    let call = async {
+        let stream = tokio::net::TcpStream::connect((node.host.as_str(), node.port))
             .await
             .map_err(|e| format!("nœud injoignable à {}:{} ({e})", node.host, node.port))?;
-        stream
-            .write_all(request.as_bytes())
-            .await
-            .map_err(|e| format!("envoi au nœud : {e}"))?;
-        let mut raw = Vec::new();
-        stream
-            .take(256 * 1024)
-            .read_to_end(&mut raw)
-            .await
-            .map_err(|e| format!("lecture de la réponse du nœud : {e}"))?;
-        Ok::<_, String>(raw)
+        if !node.ssl {
+            return exchange(stream, request.as_bytes()).await;
+        }
+        let name = tokio_rustls::rustls::pki_types::ServerName::try_from(node.host.clone())
+            .map_err(|_| {
+                format!(
+                    "« {} » ne peut pas être vérifié par un certificat",
+                    node.host
+                )
+            })?;
+        let stream = tls_connector()?.connect(name, stream).await.map_err(|e| {
+            format!(
+                "connexion chiffrée refusée par {}:{} ({e}) ; le certificat du nœud doit être reconnu par ce serveur et porter ce nom",
+                node.host, node.port
+            )
+        })?;
+        exchange(stream, request.as_bytes()).await
     };
-    let raw = tokio::time::timeout(Duration::from_secs(8), exchange)
+    let raw = tokio::time::timeout(Duration::from_secs(8), call)
         .await
         .map_err(|_| format!("le nœud à {}:{} ne répond pas (8 s)", node.host, node.port))??;
     let (status, body) = parse_http_response(&raw).map_err(|e| {
         format!("réponse inattendue ({e}) ; ce port n'est sans doute pas le port RPC du nœud")
     })?;
-    let reply: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    match status {
+        401 => Err("le nœud refuse l'identifiant ou le mot de passe RPC".into()),
+        403 => Err("le nœud refuse l'adresse de ce serveur (réglage rpcallowip du nœud)".into()),
+        _ => Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null))),
+    }
+}
+
+/// Asks the node a harmless question before Miningcore is restarted, so that a wrong
+/// address or password is refused without disconnecting the miners.
+pub async fn probe(node: &NodeAccess) -> Result<String, String> {
+    let (status, reply) = rpc(node, "getblockchaininfo", "[]").await?;
     match status {
         200 => {
             let result = reply.get("result");
             let chain = result.and_then(|r| r.get("chain")).and_then(Value::as_str);
             let blocks = result.and_then(|r| r.get("blocks")).and_then(Value::as_u64);
+            // The name the node gives itself helps to notice a node of another coin.
+            let software = match rpc(node, "getnetworkinfo", "[]").await {
+                Ok((_, info)) => info
+                    .get("result")
+                    .and_then(|r| r.get("subversion"))
+                    .and_then(Value::as_str)
+                    .map(|name| format!(", logiciel « {} »", name.trim_matches('/')))
+                    .unwrap_or_default(),
+                Err(_) => String::new(),
+            };
             Ok(match (chain, blocks) {
                 (Some(chain), Some(blocks)) => {
-                    format!("Nœud joint : chaîne « {chain} », hauteur {blocks}.")
+                    format!("Nœud joint : chaîne « {chain} », hauteur {blocks}{software}.")
                 }
-                _ => "Nœud joint.".to_string(),
+                _ => format!("Nœud joint{software}."),
             })
         }
-        401 => Err("le nœud refuse l'identifiant ou le mot de passe RPC".into()),
-        403 => Err("le nœud refuse l'adresse de ce serveur (réglage rpcallowip du nœud)".into()),
         _ if reply.get("error").is_some_and(|e| !e.is_null()) => Ok(
             "Nœud joint (il ne connaît pas la question de test, ce qui est sans gravité).".into(),
         ),
         other => Err(format!("réponse HTTP {other} du nœud")),
     }
+}
+
+/// The two kinds of pool address Miningcore's Bitcoin family decodes correctly.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AddressKind {
+    /// Base58 address of a public key (P2PKH): Miningcore's default.
+    Legacy,
+    /// Bech32 address of a public key (P2WPKH), with its prefix (`bc`, `ltc`, ...).
+    Bech32(String),
+}
+
+/// What a node says about an address.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AddressInfo {
+    /// `None` for any other kind of address (script, taproot, ...).
+    pub kind: Option<AddressKind>,
+    /// Whether the node's wallet holds the address; `None` when the node does not say.
+    pub owned: Option<bool>,
+}
+
+/// Reads the kind of an address from the output script the node gives for it.
+pub fn address_kind(address: &str, script_hex: &str) -> Option<AddressKind> {
+    let hex = script_hex.to_ascii_lowercase();
+    if hex.len() == 50 && hex.starts_with("76a914") && hex.ends_with("88ac") {
+        return Some(AddressKind::Legacy);
+    }
+    if hex.len() == 44 && hex.starts_with("0014") {
+        let lower = address.to_ascii_lowercase();
+        let prefix = &lower[..lower.rfind('1')?];
+        if !prefix.is_empty() && prefix.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Some(AddressKind::Bech32(prefix.to_string()));
+        }
+    }
+    None
+}
+
+fn rpc_error(reply: &Value) -> (Option<i64>, String) {
+    let error = reply.get("error").cloned().unwrap_or(Value::Null);
+    (
+        error.get("code").and_then(Value::as_i64),
+        error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("réponse inattendue")
+            .to_string(),
+    )
+}
+
+/// Asks the node whether an address is valid, what kind it is and whether its wallet
+/// holds it. Miningcore asks the same two questions when it starts a pool.
+pub async fn address_info(node: &NodeAccess, address: &str) -> Result<AddressInfo, String> {
+    let params = format!(r#"["{address}"]"#);
+    let (_, reply) = rpc(node, "validateaddress", &params).await?;
+    let Some(valid) = reply.get("result").filter(|r| !r.is_null()) else {
+        let (code, message) = rpc_error(&reply);
+        return Err(match code {
+            Some(-18) | Some(-19) => "le nœud doit avoir un seul portefeuille chargé".to_string(),
+            _ => format!("vérification de l'adresse {address} impossible : {message}"),
+        });
+    };
+    if valid.get("isvalid").and_then(Value::as_bool) != Some(true) {
+        return Err(format!("le nœud ne reconnaît pas l'adresse {address}"));
+    }
+    let kind = valid
+        .get("scriptPubKey")
+        .and_then(Value::as_str)
+        .and_then(|script| address_kind(address, script));
+    let mut owned = valid.get("ismine").and_then(Value::as_bool);
+    if owned != Some(true) {
+        // Recent nodes answer the ownership question through another call.
+        let (_, reply) = rpc(node, "getaddressinfo", &params).await?;
+        match reply.get("result").filter(|r| !r.is_null()) {
+            Some(info) => owned = info.get("ismine").and_then(Value::as_bool).or(owned),
+            None => match rpc_error(&reply) {
+                (Some(-32601), _) => {} // older node: validateaddress said all it knows
+                (Some(-18) | Some(-19), _) => {
+                    return Err("le nœud doit avoir un seul portefeuille chargé : sans lui, Miningcore ne peut ni recevoir ni payer".into())
+                }
+                (_, message) => {
+                    return Err(format!("vérification de l'adresse {address} impossible : {message}"))
+                }
+            },
+        }
+    }
+    Ok(AddressInfo { kind, owned })
 }
 
 #[cfg(test)]
@@ -476,5 +638,39 @@ mod tests {
         ] {
             assert_eq!(base64(plain.as_bytes()), encoded);
         }
+    }
+    #[test]
+    fn address_kinds_are_read_from_the_output_script() {
+        let key_hash = "00".repeat(20);
+        assert_eq!(
+            address_kind(
+                "1BoatSLRHtKNngkdXEeobR76b53LETtpyT",
+                &format!("76a914{key_hash}88ac")
+            ),
+            Some(AddressKind::Legacy)
+        );
+        assert_eq!(
+            address_kind(
+                "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080",
+                &format!("0014{key_hash}")
+            ),
+            Some(AddressKind::Bech32("bcrt".into()))
+        );
+        // Script addresses and taproot are not decoded correctly by Miningcore: refused.
+        assert_eq!(
+            address_kind(
+                "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy",
+                &format!("a914{key_hash}87")
+            ),
+            None
+        );
+        assert_eq!(
+            address_kind("bc1pxxx", &format!("5120{}", "00".repeat(32))),
+            None
+        );
+        assert_eq!(
+            address_kind("bc1qxxx", &format!("0020{}", "00".repeat(32))),
+            None
+        );
     }
 }

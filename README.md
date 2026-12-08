@@ -18,11 +18,11 @@ Le moteur est [Miningcore](https://github.com/NINJAK1DD/miningcore), fork NINJAK
 | Dossier ou fichier | Contenu |
 | --- | --- |
 | [`Cadrage_Pool_de_minage.md`](Cadrage_Pool_de_minage.md) | Besoin, projets existants examinés, choix, architecture, risques |
-| [`xtrapool-admin/`](xtrapool-admin/) | Service d'administration en Rust : activer ou désactiver une monnaie, nom de la pool, accès aux nœuds |
+| [`xtrapool-admin/`](xtrapool-admin/) | Service d'administration en Rust : ajouter ou retirer une monnaie, l'activer ou la désactiver, nom de la pool, accès aux nœuds |
 | [`site-public/`](site-public/) | Site public : trois fichiers statiques, sans dépendance |
 | [`installation/`](installation/) | Script d'installation (`install.sh`), guide, configuration nginx, unité systemd, règle polkit, compte PostgreSQL en lecture seule |
 | [`Specification_activation_monnaies.md`](Specification_activation_monnaies.md) | Comment une monnaie s'active et se désactive, règles constatées |
-| [`installation/Ajouter_une_monnaie.md`](installation/Ajouter_une_monnaie.md) | Réglages du nœud et du portefeuille, nœud local ou distant |
+| [`installation/Ajouter_une_monnaie.md`](installation/Ajouter_une_monnaie.md) | Ajouter une monnaie depuis la page d'administration ; réglages du nœud et du portefeuille, nœud local ou distant |
 | [`installation/Choix_proxy_securite.md`](installation/Choix_proxy_securite.md) | Comparaison des proxys HTTPS sous l'angle sécurité |
 | [`test-regtest/`](test-regtest/), [`test-multi-monnaies/`](test-multi-monnaies/) | Rapports et fichiers des tests de minage et de paiement |
 | [`tests-pannes-charge/`](tests-pannes-charge/) | Rapport des tests de panne et de charge |
@@ -49,6 +49,8 @@ sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168
 
 Le script installe les prérequis (nginx, PostgreSQL, .NET, Rust), compile Miningcore et le service d'administration, crée la base et met le site en place. Il n'installe pas les nœuds des monnaies. Détail, options et limites : [`installation/README.md`](installation/README.md).
 
+Ensuite, tout se fait dans la page d'administration, sans fichier à modifier : « Ajouter une monnaie » (accès au nœud, adresses, frais, ports de minage en solo et en PPLNS). Miningcore démarre à l'ajout de la première monnaie.
+
 ## Compiler le service d'administration
 
 ```bash
@@ -59,7 +61,8 @@ cargo build --release
 
 ## Points à connaître avant d'installer
 
-- Appliquer un changement depuis l'administration redémarre Miningcore : environ une minute de coupure quand des mineurs sont connectés.
+- Appliquer un changement depuis l'administration redémarre Miningcore : de quelques secondes à une minute environ de coupure pour les mineurs.
+- L'ajout d'une monnaie depuis la page couvre la famille « bitcoin » de Miningcore en minage séparé ; le minage fusionné et les autres familles se déclarent encore à la main.
 - Après une coupure de PostgreSQL ou un arrêt brutal, Miningcore ne repart pas seul : reprise manuelle décrite dans le rapport des tests de panne.
 - L'API publique ne doit pas être exposée sans le proxy fourni : sans lui, elle peut épuiser les connexions de la base.
 

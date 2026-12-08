@@ -23,6 +23,7 @@ sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168
 | Rust | Installe rustup et cargo dans `/opt/rust` si cargo est absent, puis compile `xtrapool-admin` |
 | Miningcore | Récupère le fork NINJAK1DD (v0.4.0-rc.3), le compile dans `/opt/miningcore`, installe son unité systemd et crée son jeton d'administration |
 | Base de données | Crée le compte et la base `miningcore`, applique le schéma et le contrôle des paiements du fork (paiements suspendus au départ) |
+| Configuration de référence | Écrit `/etc/xtrapool-admin/config.base.json` : réglages généraux de Miningcore (valeurs de l'exemple du fork, journaux et état dans les dossiers de l'unité systemd, accès à la base créée) et **aucune monnaie** |
 | Comptes et dossiers | Ceux du point 2 |
 | Administration | Programme, réglages (`admin.json`), compte PostgreSQL en lecture seule, unité systemd, règle polkit |
 | Site et nginx | Fichiers du site, configuration nginx adaptée au nom donné, certificat privé avec `--self-signed` |
@@ -35,9 +36,12 @@ Options : `--host` (obligatoire), `--self-signed`, `--admin-allow` (répétable)
 
 **Ce que le script ne fait pas :**
 
-- **Les nœuds des monnaies** : à installer à part, sur cette machine ou une autre ; leur accès se règle ensuite dans la page d'administration.
-- **La configuration de référence de Miningcore** (les pools de chaque monnaie) : à fournir dans `/etc/xtrapool-admin/config.base.json`. Sans elle, Miningcore ne démarre pas. Le mot de passe de la base créée par le script est dans `/etc/miningcore/postgres-password`.
+- **Les nœuds des monnaies** : à installer à part, sur cette machine ou une autre.
 - Pare-feu, sauvegardes, supervision, certificat public.
+
+**Après le script, il n'y a plus de fichier à modifier** : ouvrir l'administration, « Ajouter une monnaie », saisir l'accès au nœud, les adresses et les ports. Miningcore démarre à l'ajout de la première monnaie. Détail : `Ajouter_une_monnaie.md`.
+
+Deux cas où la configuration de référence n'est pas écrite par le script : elle existe déjà (elle n'est jamais écrasée), ou le compte PostgreSQL `miningcore` existait avant le script (son mot de passe n'est alors pas connu du script ; le fichier est à écrire à la main).
 
 Essayé le 08/12/2026 sur le laboratoire (Ubuntu 24.04), sur un état remis à neuf :
 
@@ -49,6 +53,7 @@ Essayé le 08/12/2026 sur le laboratoire (Ubuntu 24.04), sur un état remis à n
 | Miningcore installé, lancé par la commande de l'unité systemd | Démarre (version 0.4.0-rc.3) et se connecte à la base |
 | Second et troisième passages | Rien de modifié, 4 secondes |
 | Mot de passe trop court, `--host` absent, configuration existante sans `--adopt-config` | Refusés ; avec un mot de passe refusé, rien n'est modifié |
+| Installation sur une base neuve, puis ajout de Bitcoin, de Litecoin et de Dogecoin depuis la page, sans toucher à un fichier | Configuration de référence créée sans monnaie ; Miningcore démarré à la première monnaie ; blocs minés sur chaque port |
 
 Non essayé : tout ce qui passe par systemd (démarrage des services, activation), la création du compte PostgreSQL `miningcore` (il existait déjà sur le laboratoire), Ubuntu 22.04 et 26.04, Debian, une machine avec IPv6.
 
@@ -75,7 +80,7 @@ Non essayé : tout ce qui passe par systemd (démarrage des services, activation
 | `/etc/xtrapool-admin/` | `root:xtrapool-admin` | 0750 | Réglages du service |
 | `/etc/xtrapool-admin/admin.json` | `root:xtrapool-admin` | 0640 | Réglages, hachage du mot de passe, compte de base en lecture seule |
 | `/etc/xtrapool-admin/config.base.json` | `root:xtrapool-admin` | 0640 | Configuration Miningcore de référence (contient des mots de passe) |
-| `/var/lib/xtrapool-admin/state/` | `xtrapool-admin:xtrapool-admin` | 0750 | `state.json` |
+| `/var/lib/xtrapool-admin/state/` | `xtrapool-admin:xtrapool-admin` | 0750 | `state.json`, et les saisies de la page : `pools.json` (monnaies ajoutées) et `nodes.json` (accès aux nœuds), qui contiennent des mots de passe RPC |
 | `/var/lib/xtrapool-admin/miningcore/` | `xtrapool-admin:miningcore` | 2750 | `config.json` lu par Miningcore, et sa copie précédente |
 | `/var/lib/xtrapool-admin/public/` | `xtrapool-admin:www-data` | 2750 | `site.json` lu par nginx |
 | `/var/www/xtrapool/` | `root:root` | 0755 | `index.html`, `style.css`, `app.js` |
@@ -131,7 +136,9 @@ Quatre points constatés en lançant Miningcore sous le compte `miningcore` :
 
 4. **Après un arrêt brutal, ou après toute coupure de PostgreSQL (même un simple redémarrage de 2 secondes), Miningcore s'arrête et ne repart pas seul** : code de sortie 78, message `A durable payout-manager ownership marker remains`. C'est une protection voulue du fork contre un double paiement. La reprise est manuelle (import du journal de secours, puis assistant du fork) ; elle a été essayée quatre fois avec succès. Procédure et mesures : `Rapport_test_pannes_charge.md`.
 
-La configuration de référence se place dans `/etc/xtrapool-admin/config.base.json`, toutes monnaies activées. `/etc/miningcore/config.json` n'existe qu'après la première application d'un changement depuis l'administration.
+La configuration de référence est `/etc/xtrapool-admin/config.base.json`. Le script d'installation l'écrit sans aucune monnaie ; les monnaies ajoutées depuis la page sont gardées à part (`/var/lib/xtrapool-admin/state/pools.json`) et ce fichier n'est jamais réécrit par le service. `/etc/miningcore/config.json` n'existe qu'une fois la première monnaie ajoutée ; l'unité du fork ne lance pas Miningcore sans lui (`ConditionPathExists`).
+
+Le texte inscrit par Miningcore dans les blocs trouvés (`paymentProcessing.coinbaseString`) n'est pas réglé par le script : c'est la valeur par défaut du fork, « Miningcore ».
 
 ## 4. Compte PostgreSQL en lecture seule
 
@@ -191,7 +198,7 @@ Un message `gzip filter failed to use preallocated memory` apparaît une fois pa
 1. PostgreSQL, schéma Miningcore, contrôle des paiements (documentation du fork), compte en lecture seule.
 2. Nœuds des monnaies, synchronisés.
 3. `xtrapool-admin`, puis nginx.
-4. Connexion à `/admin/`, vérifier les changements, appliquer : le service écrit `config.json`, démarre Miningcore et contrôle qu'il répond.
+4. Connexion à `/admin/`, « Ajouter une monnaie » : le service écrit `config.json`, démarre Miningcore et contrôle qu'il répond. (Avec une configuration de référence qui déclare déjà des pools : vérifier les changements, puis appliquer.)
 
 ## 8. Tests réalisés
 
@@ -200,7 +207,7 @@ Tous sur le laboratoire, à travers nginx en HTTPS (certificat auto-signé), Min
 | Test | Résultat |
 | --- | --- |
 | Site public, 19 contrôles dans Chrome (script `ui_check.py`), en-têtes de sécurité actifs | 19 réussis, aucune erreur de console |
-| Connexion à l'administration, cookie `Secure`, application d'un changement, retour | Réussi ; Miningcore redémarré en 5 à 6 s sans mineur connecté. Avec des mineurs connectés : environ une minute (64 s mesurés), voir `xtrapool-admin/README.md` |
+| Connexion à l'administration, cookie `Secure`, application d'un changement, retour | Réussi ; Miningcore redémarré en 5 à 8 s le plus souvent, plus de 60 s constatés avec 20 à 50 mineurs connectés, voir `xtrapool-admin/README.md` |
 | Décocher puis recocher Dogecoin depuis l'administration | Réussi ; site mis à jour |
 | Administration depuis une adresse non autorisée | 403 sur toutes les pages ; site et API restent accessibles |
 | `/api/admin`, `/metrics`, variantes de casse | 404 |

@@ -5,6 +5,8 @@ if pgrep -f build4/Miningcore >/dev/null; then
   pkill -TERM -f build4/Miningcore
   for _ in $(seq 1 120); do pgrep -f build4/Miningcore >/dev/null || break; sleep 0.5; done
 fi
+# ConditionPathExists= of the fork unit: without a configuration, nothing is started.
+[ -e /etc/miningcore/config.json ] || exit 0
 TOKEN=$(cat /etc/miningcore/admin.token.lab)
 cd /var/lib/miningcore
 ulimit -n 65536 2>/dev/null || ulimit -n "$(ulimit -Hn)"   # LimitNOFILE of the fork unit (65536) when the host allows it
