@@ -11,7 +11,7 @@ Aucune de ces opérations ne demande de modifier un fichier.
 
 Il ne parle jamais aux mineurs et n'envoie aucun ordre aux portefeuilles : ses seules demandes à un nœud sont des questions de lecture (`getblockchaininfo`, `getnetworkinfo`, `validateaddress`, `getaddressinfo`), pour vérifier un accès et des adresses avant de les appliquer. Il modifie le fichier de configuration de Miningcore, redémarre Miningcore, vérifie le résultat et revient en arrière si la vérification échoue.
 
-État : version 0.1.0, testée les 07 et 08/12/2026 sur le laboratoire regtest (Miningcore fork NINJAK1DD v0.4.0-rc.3). **Pas encore installée sur un vrai serveur.**
+État : version 0.1.0, testée les 07 et 08/12/2026 sur le laboratoire regtest (Miningcore fork NINJAK1DD v0.4.0-rc.3). Installée le 08/12/2026 sur un premier serveur réel (Ubuntu 26.04.1, réseau local) : Bitcoin y a été ajouté depuis la page et Miningcore redémarré par le service ; aucun mineur n'y a encore été connecté. Détail : `installation/README.md`, point 8 bis.
 
 Le site public (`site-public/`) lit le fichier `site.json` produit ici : la chaîne complète administration → `site.json` → site a été vérifiée dans un navigateur le 08/12/2026.
 
@@ -204,7 +204,7 @@ Par construction :
 
 ## Limites connues
 
-- Redémarrage de Miningcore par `systemctl` : pas encore constaté de bout en bout. Dans le laboratoire, la commande de redémarrage est un script (pas de systemd). Sur le premier serveur réel (Ubuntu 26.04.1, 08/12/2026), le service tourne bien sous systemd, mais le redémarrage a été refusé parce que polkit n'y était pas installé ; la règle polkit, elle, a été vérifiée auprès du vrai polkit sur le laboratoire. Détail : `installation/README.md`, point 8 bis.
+- Redémarrage de Miningcore par `systemctl` : constaté une fois sur le premier serveur réel (Ubuntu 26.04.1, 08/12/2026), à l'ajout de Bitcoin depuis la page, après installation de polkit (4,3 s, d'après la page de résultat envoyée par Olivier). Dans le laboratoire, la commande de redémarrage est un script (pas de systemd). Détail : `installation/README.md`, point 8 bis.
 - Quand la commande de redémarrage échoue, la page affiche son message (par exemple `Failed to restart miningcore.service: Access denied`).
 - Sessions en mémoire : redémarrer le service déconnecte l'administrateur.
 - Un seul compte administrateur.

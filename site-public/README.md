@@ -2,26 +2,94 @@
 
 Site web des mineurs : trois fichiers statiques, sans dépendance et sans requête vers l'extérieur.
 
-État : version testée le 08/12/2026 sur le laboratoire regtest, dans un navigateur sans affichage (Chrome). **Pas encore installée sur un vrai serveur.**
+État au 08/12/2026 :
+
+- La version avec courbes, page mineur détaillée et calculateur a été testée sur le laboratoire regtest, dans Chrome sans affichage, à travers nginx avec les en-têtes de sécurité de l'installation.
+- Les courbes sur 24 heures et 30 jours ont été regardées avec un **historique fabriqué pour le laboratoire** (`outils-labo/lab_history.sql`), pas avec 30 jours de minage réel.
+- La version précédente du site est installée sur un premier serveur réel (réseau local) ; aucun mineur n'y est encore connecté.
 
 ## Ce que le site affiche
 
 | Page | Contenu |
 | --- | --- |
 | Accueil | Une carte par monnaie active (solo et PPLNS : hashrate, mineurs, frais, blocs trouvés), puis les derniers blocs de toutes les pools. |
-| Monnaie (`#bitcoin`, `#litecoin`…) | Onglets Solo / PPLNS, statistiques de la pool et du réseau, adresse de connexion à copier, derniers blocs, derniers paiements. |
-| Mon mineur (`#mineur`) | Pour une adresse : solde en attente, total payé, rigs actifs, paiements reçus. |
+| Monnaie (`#bitcoin`, `#litecoin`…) | Onglets Solo / PPLNS, 8 indicateurs, 3 courbes, adresse de connexion à copier, derniers blocs avec leur effort, derniers paiements. |
+| Mon mineur (`#mineur`) | Pour une adresse : 8 indicateurs, courbe du hashrate par machine, tableaux des machines, des paiements, des versements par jour et des mouvements du solde. |
+| Calculateur (`#calculateur`) | Estimation des gains en monnaie pour un hashrate donné. Aucun prix. |
 
 Aucun compte : l'adresse de portefeuille du mineur sert d'identifiant.
+
+### Page d'une monnaie
+
+Indicateurs :
+
+| Indicateur | Détail |
+| --- | --- |
+| Hashrate de la pool | avec sa part du hashrate du réseau |
+| Mineurs connectés | avec le nombre de parts par seconde |
+| Effort du tour en cours | travail fourni depuis le dernier bloc, 100 % = un bloc attendu en moyenne |
+| Dernier bloc trouvé | ancienneté et date |
+| Hashrate du réseau | avec la difficulté |
+| Hauteur de bloc | avec l'ancienneté du dernier bloc du réseau |
+| Récompense d'un bloc | celle du dernier bloc **confirmé** de la pool ; « — » tant que la pool n'en a pas |
+| Blocs trouvés | confirmés, en attente, total payé |
+
+Courbes, sur 24 heures ou 30 jours :
+
+- hashrate de la pool ;
+- mineurs connectés ;
+- réseau : hashrate (échelle de gauche) et difficulté (échelle de droite).
+
+Quand la pool n'a rien enregistré (arrêt), ses courbes tombent à zéro ; celles du réseau sont coupées, le réseau ne s'étant pas arrêté.
+
+### Page « Mon mineur »
+
+Indicateurs : hashrate actuel (avec la part de la pool), machines en ligne, solde en attente, total payé, payé aujourd'hui, meilleure part, effort du mineur, blocs trouvés.
+
+Courbe du hashrate sur 1 heure, 24 heures ou 30 jours, une ligne par machine jusqu'à 5 machines, le total au-delà. La période choisie est retenue par le navigateur.
+
+Tableaux : machines (hashrate, parts par seconde, meilleure part), paiements reçus, versements par jour, mouvements du solde.
+
+### Ce qu'est un point d'une courbe
+
+| Période | Un point | Arrêt visible |
+| --- | --- | --- |
+| 1 heure (page mineur) | 3 minutes | oui |
+| 24 heures | la moyenne d'une heure | s'il couvre une heure entière |
+| 30 jours | la moyenne d'une journée | s'il couvre une journée entière |
+
+Ces moyennes sont calculées par Miningcore, sur les mesures qu'il a enregistrées (une toutes les 2 minutes). Un arrêt plus court que la période d'un point n'apparaît donc pas : le point reste la moyenne des mesures existantes. Constaté sur le laboratoire : un arrêt de 40 heures d'une machine ne se voit pas sur 30 jours quand il ne couvre aucune journée entière.
+
+### Calculateur
+
+Calcul : `hashrate × 86 400 ÷ (difficulté × 2³²)` donne le nombre moyen de blocs par jour ; il est multiplié par la récompense d'un bloc, moins les frais de la pool. La page affiche le résultat par jour, par semaine, par mois, et le temps moyen pour trouver un bloc seul.
+
+- La difficulté et les frais viennent de l'API.
+- **La récompense d'un bloc est un champ à remplir.** Elle est préremplie quand la pool a déjà un bloc confirmé pour cette monnaie ; sinon la page demande de la saisir. Miningcore ne donne pas la récompense courante du réseau.
+- Proposé uniquement pour les pools dont la monnaie est de la famille Bitcoin dans Miningcore (le calcul suppose qu'une difficulté de 1 vaut 2³² hachages).
+- Aucun prix, aucun service extérieur : le résultat est en monnaie.
+- C'est une moyenne sur une longue durée, à difficulté constante.
 
 ## D'où viennent les données
 
 | Source | Contenu | Écrite par |
 | --- | --- | --- |
 | `site.json` | Nom de la pool, monnaies affichées, mode de minage de chaque pool, nom d'hôte de connexion | le service d'administration |
-| `/api/...` | Statistiques, blocs, paiements, mineurs | Miningcore (API publique, lecture seule) |
+| `/api/...` | Statistiques, historique, blocs, paiements, mineurs | Miningcore (API publique, lecture seule) |
 
-Le site ne lit que ces deux sources, sur sa propre adresse. Il se met à jour toutes les 30 secondes.
+Le site ne lit que ces deux sources, sur sa propre adresse. Il se met à jour toutes les 30 secondes ; la mise à jour est sautée pendant qu'un champ de la page est en cours de saisie.
+
+Routes de l'API utilisées par les nouvelles parties :
+
+| Route | Sert à |
+| --- | --- |
+| `/api/pools` | indicateurs, calculateur |
+| `/api/pools/{id}/performance` | courbes de la pool |
+| `/api/pools/{id}/miners/{adresse}` | indicateurs et machines du mineur |
+| `/api/pools/{id}/miners/{adresse}/performance` | courbe par machine |
+| `/api/pools/{id}/miners/{adresse}/payments`, `/earnings/daily`, `/balancechanges` | tableaux du mineur |
+
+L'historique existe déjà dans la base : Miningcore le garde 180 jours. Rien n'a été ajouté côté serveur.
 
 Ce que `site.json` pilote, vérifié en test :
 
@@ -30,29 +98,37 @@ Ce que `site.json` pilote, vérifié en test :
 - **Minage fusionné** : la page Litecoin donne le mot de passe `doge=VOTRE_ADRESSE_DOGE` ; la page Dogecoin explique qu'elle se mine par la connexion Litecoin. Si Dogecoin est décochée, le mot de passe Litecoin redevient `x`.
 - **Bitcoin solo direct** : la page indique que le bloc paie directement le mineur et n'affiche ni paiement minimum ni liste de paiements.
 
-## Installation (principe)
+## Installation
 
-Un serveur web doit, sur une même adresse :
+Le script `installation/install.sh` copie les trois fichiers et configure nginx : fichiers du site, `site.json` écrit par le service d'administration, `/api/` transmis à l'API publique de Miningcore. Pour mettre à jour le site sur un serveur installé : `git pull`, puis `sudo installation/install.sh` (voir `installation/README.md`).
 
-1. servir `index.html`, `style.css`, `app.js` ;
-2. servir le fichier `site.json` écrit par le service d'administration ;
-3. transmettre `/api/` à l'API publique de Miningcore (port 4000 en local).
-
-Dans le laboratoire, ce rôle est tenu par `outils-labo/ui_server.py`. **Aucune configuration nginx ou Caddy n'a été écrite ni testée.**
+Les courbes sont dessinées par le site lui-même (SVG), sans bibliothèque : la politique de sécurité posée par nginx (`script-src 'self'; style-src 'self'`) n'a pas eu à être assouplie.
 
 ## Tests
 
-Script `outils-labo/ui_check.py`, navigateur Chrome sans affichage, contre le laboratoire en marche. 19 contrôles, tous réussis, aucune erreur dans la console du navigateur :
+### Version avec courbes (08/12/2026)
 
-- accueil : nom XtraPool, 3 cartes, derniers blocs, mention « minée avec Litecoin » ;
-- Litecoin : adresse du port solo, mot de passe fusionné, changement d'onglet vers PPLNS, paiements ;
-- Dogecoin : explication du minage fusionné, pas d'adresse propre ;
-- Bitcoin : mentions du solo direct ;
-- Mon mineur : total payé et rig affichés pour une adresse du laboratoire ;
-- adresse inconnue ou contenant du HTML : message clair, rien n'est injecté dans la page ;
-- monnaie inconnue : page « Monnaie indisponible » ;
-- téléphone (390 px de large) : pas de défilement horizontal ;
-- après décochage de Dogecoin dans l'administration : 2 cartes, page Dogecoin indisponible, mot de passe Litecoin revenu à `x`, Dogecoin toujours consultable dans « Mon mineur » avec ses paiements.
+Script `outils-labo/ui_charts_check.py`, Chrome sans affichage, à travers nginx en HTTPS, laboratoire en marche avec l'historique de `outils-labo/lab_history.sql`. 21 contrôles, tous réussis, aucune erreur dans la console du navigateur :
+
+- accueil, monnaie inconnue, adresse inconnue ou contenant du HTML (rien n'est injecté) ;
+- page d'une monnaie : 8 indicateurs, 3 courbes, deux échelles sur la courbe du réseau, colonne « Effort », passage de 24 heures à 30 jours, arrêt de la pool visible à zéro ;
+- page mineur : 8 indicateurs, une ligne par machine, 4 tableaux, périodes 1 heure et 30 jours, période retenue après rechargement ;
+- calculateur : 4 résultats, valeur par jour égale au calcul refait à part depuis l'API ;
+- téléphone (390 px de large) : pas de défilement horizontal.
+
+Regardé sur captures d'écran : les trois pages en thème clair, la page mineur en thème sombre, la page d'une monnaie à la largeur d'un téléphone.
+
+Vérifié à part, avec `outils-labo/ui_server.py` et une copie de `site.json` où Dogecoin est minée par Litecoin : les mentions du minage fusionné sont toujours là sur l'accueil, la page Litecoin et la page Dogecoin, sans erreur de console.
+
+### Version précédente
+
+Script `outils-labo/ui_check.py`, 19 contrôles, tous réussis sur le laboratoire d'alors (trois monnaies, dont Litecoin en solo). **Il n'a pas été relancé sur cette version** : il attend cette ancienne disposition du laboratoire. Ce qu'il couvrait et que les contrôles ci-dessus ne refont pas : le décochage d'une monnaie depuis l'administration et ses effets sur le site.
+
+## Écart par rapport à la maquette validée
+
+- « Part dans le tour en cours » n'est pas affichée : Miningcore donne les parts du mineur, pas le total du tour, donc pas de pourcentage. La tuile est remplacée par « Machines en ligne ».
+- « Gains par jour » est devenu « Versements par jour » : la route de l'API regroupe les paiements envoyés, pas les gains acquis.
+- Le calculateur a un champ « Récompense d'un bloc » (voir plus haut).
 
 ## Écart par rapport au cadrage
 
@@ -63,18 +139,20 @@ Le cadrage prévoyait d'adapter `bitweb-project/miningcore-ui`. Après lecture d
 - il affiche une pool à la fois, sans notion de monnaie regroupant un mode solo et un mode PPLNS, ni de minage fusionné, ni de `site.json` ;
 - il pèse environ 260 Ko de code propre, plus Bootstrap et Font Awesome.
 
-Le site actuel fait environ 33 Ko au total, écrits pour ce modèle.
+Le site actuel fait environ 56 Ko au total, écrits pour ce modèle.
 
 ## Limites connues
 
-- Pas de graphique d'historique, pas de mise à jour instantanée par WebSocket (rafraîchissement toutes les 30 s).
+- Courbes vérifiées avec un historique fabriqué et des valeurs de laboratoire (hashrates presque nuls, difficulté minuscule). L'affichage sur 30 jours de données réelles, et celui de très grands nombres, restent à regarder sur le vrai serveur.
+- Calculateur : comparé au calcul avec les valeurs de Bitcoin en regtest uniquement ; non comparé aux gains réels d'un mineur.
+- Pas de prix de la monnaie, pas de conversion (reporté).
+- Pas de mise à jour instantanée par WebSocket (rafraîchissement toutes les 30 s).
+- Le motif des mouvements du solde est le texte de Miningcore, en anglais (par exemple « Reward for … shares for block … »).
+- La part du hashrate de la pool n'est pas affichée sur la page mineur quand le hashrate du mineur dépasse celui de la pool (les deux mesures ne sont pas prises au même instant).
 - Français uniquement.
-- Testé avec les valeurs du laboratoire (hashrates presque nuls, monnaies de test). L'affichage de très grands nombres (hashrate réel, difficulté réelle) n'a pas été vérifié sur des données réelles.
 - Les liens vers les explorateurs de blocs sont ceux que fournit l'API ; en laboratoire ils pointent vers des transactions qui n'existent pas sur les vrais réseaux.
 - L'API répond par des zéros pour une adresse inconnue ; le site affiche alors « Aucune activité connue ».
 - Un seul navigateur testé (Chrome).
-- Thème sombre écrit mais non vérifié visuellement.
-- Aucun en-tête de sécurité n'est posé par le site lui-même : ils seront à régler sur le serveur web.
 
 ## Constat annexe du laboratoire
 
@@ -85,5 +163,5 @@ Deux blocs Litecoin n'ont pas été acceptés pendant la préparation des donné
 | Fichier | Rôle |
 | --- | --- |
 | `index.html` | Structure de la page. |
-| `style.css` | Apparence, thèmes clair et sombre. |
-| `app.js` | Lecture de `site.json` et de l'API, pages, mise à jour. |
+| `style.css` | Apparence, thèmes clair et sombre, courbes. |
+| `app.js` | Lecture de `site.json` et de l'API, pages, courbes, calculateur, mise à jour. |
