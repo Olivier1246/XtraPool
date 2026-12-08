@@ -8,7 +8,8 @@ Le moteur est [Miningcore](https://github.com/NINJAK1DD/miningcore), fork NINJAK
 
 **En cours de mise au point. Rien n'est en production.**
 
-- Tout a été essayé sur un laboratoire privé (chaînes de test « regtest » de Bitcoin, Litecoin et Dogecoin), jamais avec de l'argent réel ni sur un vrai serveur.
+- Les essais ont été faits sur un laboratoire privé (chaînes de test « regtest » de Bitcoin, Litecoin et Dogecoin), jamais avec de l'argent réel.
+- Une première installation sur un serveur réel du réseau local a été faite le 08/12/2026 : Bitcoin y est ajouté, aucun mineur n'y a encore été connecté (voir `installation/README.md`, point 8 bis).
 - Chaque document indique ce qui a été vérifié et ce qui ne l'a pas été.
 - Le volet légal (garde des fonds des mineurs en mode partagé) n'est pas traité : voir le point 9 bis du dossier de cadrage avant toute ouverture au public.
 - Les mots de passe présents dans les dossiers de test sont des valeurs de laboratoire, sans usage ailleurs.

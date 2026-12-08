@@ -3,7 +3,7 @@
   --bg:#f4f6f9; --panel:#ffffff; --ink:#131a24; --muted:#586475; --line:#d9dfe8;
   --accent:#1b4fd6; --accent-ink:#ffffff; --soft:#e9eef9;
   --ok:#17794a; --warn:#8f5b00; --bad:#b3261e;
-  --btc:#f7931a; --ltc:#345d9d; --doge:#b99a1f;
+  --btc:#f7931a; --ltc:#345d9d; --doge:#b99a1f; --s2:#b45309;
   --body:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
   --mono:ui-monospace,"SF Mono","Cascadia Mono","Roboto Mono",Consolas,monospace;
 }
@@ -11,12 +11,12 @@
   :root:not([data-theme="light"]){ color-scheme:dark;
     --bg:#0e131b; --panel:#151c27; --ink:#e8edf4; --muted:#95a2b5; --line:#273142;
     --accent:#86a8ff; --accent-ink:#0e131b; --soft:#1b2740;
-    --ok:#4ecb8f; --warn:#e5b454; --bad:#ff8a80; --ltc:#7fa3dd; --doge:#dcc04a; }
+    --ok:#4ecb8f; --warn:#e5b454; --bad:#ff8a80; --ltc:#7fa3dd; --doge:#dcc04a; --s2:#f0a45d; }
 }
 :root[data-theme="dark"]{ color-scheme:dark;
   --bg:#0e131b; --panel:#151c27; --ink:#e8edf4; --muted:#95a2b5; --line:#273142;
   --accent:#86a8ff; --accent-ink:#0e131b; --soft:#1b2740;
-  --ok:#4ecb8f; --warn:#e5b454; --bad:#ff8a80; --ltc:#7fa3dd; --doge:#dcc04a; }
+  --ok:#4ecb8f; --warn:#e5b454; --bad:#ff8a80; --ltc:#7fa3dd; --doge:#dcc04a; --s2:#f0a45d; }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 
 *{box-sizing:border-box}
@@ -64,7 +64,7 @@ section{display:flex;flex-direction:column;gap:.9rem}
 
 .tabs{display:inline-flex;align-self:flex-start;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--panel)}
 .tabs button{font:inherit;font-weight:600;padding:.45rem 1rem;border:0;background:transparent;color:var(--ink);cursor:pointer}
-.tabs button[aria-selected="true"]{background:var(--accent);color:var(--accent-ink)}
+.tabs button[aria-selected="true"],.tabs button[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
 
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(10.5rem,1fr));gap:.7rem}
 .tile{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:.7rem .8rem;display:flex;flex-direction:column;gap:.15rem;min-width:0}
@@ -84,6 +84,35 @@ tr:last-child td{border-bottom:0}
 th{font-size:.78rem;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);font-weight:600}
 td.r,th.r{text-align:right}
 .empty{padding:1rem;color:var(--muted)}
+
+/* charts: drawn by app.js as inline SVG, coloured here so that they follow the theme */
+.head.spread{justify-content:space-between}
+.small{font-size:.85rem}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:.9rem 1rem;display:flex;flex-direction:column;gap:.6rem;min-width:0}
+.panel .empty{padding:.4rem 0}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(19rem,1fr));gap:.7rem}
+.chart{margin:0;display:flex;flex-direction:column;gap:.45rem}
+.chart .plot{display:flex;gap:.5rem;height:9.5rem;padding:.45rem 0}
+.chart.wide .plot{height:14rem}
+.chart .draw{flex:1 1 auto;min-width:0;width:100%;height:100%;display:block;overflow:visible}
+.chart .axis{display:flex;flex-direction:column;justify-content:space-between;flex:none;font-size:.75rem;line-height:1;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.chart .axis.left{text-align:right}
+.chart .axis span:first-child{margin-top:-.45em} .chart .axis span:last-child{margin-bottom:-.45em}
+.chart .times{display:flex;justify-content:space-between;font-size:.75rem;color:var(--muted)}
+.chart .grid{stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke}
+.chart .line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.chart .line.pt{stroke-width:6;stroke-dasharray:none}
+.chart .area{stroke:none;opacity:.12}
+/* series differ by dash pattern as well as by colour */
+.chart .s1{stroke:var(--accent)} .chart .area.s1{fill:var(--accent)}
+.chart .s2{stroke:var(--s2)}
+.chart .s3{stroke:var(--ink);stroke-dasharray:6 4}
+.chart .s4{stroke:var(--s2);stroke-dasharray:2 5}
+.chart .s5{stroke:var(--accent);stroke-dasharray:10 4 2 4}
+.legend{display:flex;flex-wrap:wrap;gap:.3rem 1.1rem;font-size:.82rem;color:var(--muted)}
+.legend .key{display:inline-flex;align-items:center;gap:.4rem}
+.legend svg{width:1.5rem;height:.5rem;flex:none}
+td.wrap{white-space:normal}
 
 form.lookup{display:flex;flex-wrap:wrap;gap:.7rem;align-items:end;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:1rem}
 form.lookup label{display:flex;flex-direction:column;gap:.25rem;font-size:.9rem;color:var(--muted);min-width:0}

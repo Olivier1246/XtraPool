@@ -2,7 +2,7 @@
 
 Fichiers et commandes pour installer le site public, l'administration et le proxy HTTPS autour de Miningcore.
 
-État au 08/12/2026 : **essayé sur le laboratoire regtest (Ubuntu 24.04, nginx 1.24, PostgreSQL 16).** Le laboratoire n'a ni systemd, ni IPv6, ni nom de domaine : ce qui en dépend est listé au point 9. Une première installation réelle, sur un serveur Ubuntu 26.04.1 du réseau local d'Olivier, est en cours le même jour ; ce qu'elle a montré est noté au point 8 bis.
+État au 08/12/2026 : **essayé sur le laboratoire regtest (Ubuntu 24.04, nginx 1.24, PostgreSQL 16).** Le laboratoire n'a ni systemd, ni IPv6, ni nom de domaine : ce qui en dépend est listé au point 9. Une première installation réelle a été faite le même jour sur un serveur Ubuntu 26.04.1 du réseau local d'Olivier ; ce qu'elle a montré est noté au point 8 bis.
 
 Choix faits ici, à confirmer :
 
@@ -76,7 +76,7 @@ Essayé le 08/12/2026 sur le laboratoire (Ubuntu 24.04), sur un état remis à n
 | Mot de passe trop court, `--host` absent, configuration existante sans `--adopt-config` | Refusés ; avec un mot de passe refusé, rien n'est modifié |
 | Installation sur une base neuve, puis ajout de Bitcoin, de Litecoin et de Dogecoin depuis la page, sans toucher à un fichier | Configuration de référence créée sans monnaie ; Miningcore démarré à la première monnaie ; blocs minés sur chaque port |
 
-Non essayé : tout ce qui passe par systemd (démarrage des services, activation), la création du compte PostgreSQL `miningcore` (il existait déjà sur le laboratoire), Ubuntu 22.04 et 26.04, Debian, une machine avec IPv6.
+Non essayé sur le laboratoire : tout ce qui passe par systemd (démarrage des services, activation), la création du compte PostgreSQL `miningcore` (il existait déjà sur le laboratoire). Ces deux points ont servi sur le serveur réel du point 8 bis (Ubuntu 26.04.1). Non essayé du tout : Ubuntu 22.04, Debian, une machine avec IPv6.
 
 ## 1. Vue d'ensemble
 
@@ -228,6 +228,7 @@ Tous sur le laboratoire, à travers nginx en HTTPS (certificat auto-signé), Min
 | Test | Résultat |
 | --- | --- |
 | Site public, 19 contrôles dans Chrome (script `ui_check.py`), en-têtes de sécurité actifs | 19 réussis, aucune erreur de console |
+| Site public avec courbes, page mineur et calculateur, 21 contrôles dans Chrome (script `ui_charts_check.py`), en-têtes de sécurité actifs | 21 réussis, aucune erreur de console (la politique de sécurité de contenu n'a rien bloqué) |
 | Connexion à l'administration, cookie `Secure`, application d'un changement, retour | Réussi ; Miningcore redémarré en 5 à 8 s le plus souvent, plus de 60 s constatés avec 20 à 50 mineurs connectés, voir `xtrapool-admin/README.md` |
 | Décocher puis recocher Dogecoin depuis l'administration | Réussi ; site mis à jour |
 | Administration depuis une adresse non autorisée | 403 sur toutes les pages ; site et API restent accessibles |
@@ -253,15 +254,15 @@ Constats tirés des sorties envoyées par Olivier ; je n'ai pas accès à ce ser
 | Le site par défaut d'Ubuntu répondait sur le port 80 à l'adresse IP du serveur | Désactivé par le script |
 | Après mise à jour : le service tourne sous systemd avec les protections de l'unité, la page d'administration s'ouvre, les contrôles préalables d'un ajout de Bitcoin réussissent sur un nœud réel (chaîne « main », Bitcoin Core 32.1.0) | — |
 | Le redémarrage de Miningcore est refusé (`Access denied`, code 4) : polkit n'était pas installé sur ce serveur | Le script installe `polkitd` et vérifie le droit auprès de polkit ; la page affiche désormais le message de la commande |
+| Après installation de polkit par le script : Bitcoin ajouté depuis la page (« Miningcore redémarré : 2 pool(s) servie(s), 2 port(s) de minage ouvert(s) », durée 4,3 s) ; `systemctl status miningcore` indique le service actif et son journal montre des travaux diffusés | — |
 
-Reste à constater sur ce serveur : le redémarrage effectif de Miningcore par la page une fois polkit installé, puis le minage.
+Reste à constater sur ce serveur : le minage (aucun mineur n'y a encore été connecté) et les paiements.
 
 ## 9. Non testé
 
-- **Redémarrage réel de Miningcore par `systemctl` depuis le service**, avec polkit : pas encore constaté (voir le point 8 bis). Le démarrage du service par son unité l'a été sur le serveur réel.
 - Lignes IPv6 de nginx (`listen [::]`).
 - Obtention et renouvellement d'un vrai certificat ; l'emplacement prévu pour le défi HTTP n'a pas été essayé.
-- Version de nginx et de polkit d'Ubuntu 26.04 (système visé par les archives du fork). polkit 124 est présent sur Ubuntu 24.04.
+- Ubuntu 26.04 : nginx et polkit y fonctionnent avec ces fichiers d'après l'installation du point 8 bis, mais leurs versions n'ont pas été relevées. polkit 124 est présent sur Ubuntu 24.04.
 - Pare-feu, sauvegardes, supervision : non traités, ils dépendent de l'hébergement.
 - Les limites de débit sont des valeurs de départ ; les mesures viennent d'une base presque vide et d'un réseau local.
 

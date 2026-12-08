@@ -20,7 +20,12 @@
   const updated = document.getElementById('updated');
 
   /** site.json, pools by id, and the user's choices on the current page. */
-  const S = { site: null, pools: new Map(), mode: {}, lookup: { pool: '', address: '' }, loadedAt: 0, error: '', coreError: '' };
+  const S = {
+    site: null, pools: new Map(), mode: {}, lookup: { pool: '', address: '' },
+    range: { pool: 'day', miner: 'day' },                 // period shown by the charts
+    calc: { pool: '', rate: '', unit: null, reward: '' }, // what was typed in the calculator
+    loadedAt: 0, error: '', coreError: '',
+  };
 
   // ------------------------------------------------------------ small helpers
 
@@ -100,6 +105,40 @@
     return 'il y a ' + Math.round(seconds / 86400) + ' j';
   }
 
+  function fmtPercent(ratio) {
+    const n = Number(ratio) * 100;
+    if (!Number.isFinite(n)) return '—';
+    if (n >= 10) return nf(0).format(n) + ' %';
+    return new Intl.NumberFormat('fr-FR', { maximumSignificantDigits: 2 }).format(n) + ' %';
+  }
+
+  /** 146 500 000 000 000 -> « 146,5 T » : difficulties and best shares. */
+  function fmtCompact(value) {
+    let n = Number(value);
+    if (!Number.isFinite(n)) return '—';
+    if (n !== 0 && Math.abs(n) < 0.01) return n.toExponential(2).replace('.', ',');
+    const units = ['', ' k', ' M', ' G', ' T', ' P', ' E'];
+    let i = 0;
+    while (Math.abs(n) >= 1000 && i < units.length - 1) { n /= 1000; i += 1; }
+    return nf(2).format(n) + units[i];
+  }
+
+  function fmtDuration(days) {
+    if (!Number.isFinite(days) || days <= 0) return '—';
+    if (days >= 730) return nf(0).format(days / 365) + ' ans';
+    if (days >= 2) return nf(0).format(days) + ' jours';
+    if (days * 24 >= 2) return nf(0).format(days * 24) + ' heures';
+    const minutes = Math.round(days * 1440);
+    if (minutes < 1) return 'moins d\'une minute';
+    return minutes + (minutes > 1 ? ' minutes' : ' minute');
+  }
+
+  /** « 12,5 » or « 12.5 » typed in a form. */
+  const parseDecimal = (text) => {
+    const n = Number(String(text).trim().replace(/\s/g, '').replace(',', '.'));
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+
   const shorten = (text, head = 10, tail = 8) =>
     !text ? '—' : text.length <= head + tail + 1 ? text : text.slice(0, head) + '…' + text.slice(-tail);
 
@@ -168,12 +207,13 @@
   function blocksTable(blocks, symbolFor, withPool) {
     const headers = [{ label: 'Hauteur', right: true }, { label: 'État' }]
       .concat(withPool ? [{ label: 'Pool' }] : [])
-      .concat([{ label: 'Trouvé par' }, { label: 'Récompense', right: true }, { label: 'Date' }]);
+      .concat([{ label: 'Trouvé par' }, { label: 'Effort', right: true }, { label: 'Récompense', right: true }, { label: 'Date' }]);
     const rows = blocks.map((b) => el('tr', {},
       el('td', { class: 'r num' }, fmtNumber(b.blockHeight, 0)),
       el('td', {}, statusPill(b)),
       withPool ? el('td', {}, b.poolId) : null,
       el('td', { class: 'num', title: b.miner || '' }, shorten(b.miner)),
+      el('td', { class: 'r num' }, Number(b.effort) > 0 ? fmtPercent(b.effort) : '—'),
       el('td', { class: 'r num' }, Number(b.reward) > 0 ? fmtAmount(b.reward, symbolFor(b)) : '—'),
       el('td', { title: fmtDate(b.created) }, fmtAgo(b.created))));
     return table(headers, rows, 'Aucun bloc trouvé pour le moment.');
@@ -195,6 +235,143 @@
     el('span', { class: 'label' }, label),
     el('span', { class: 'value' }, value),
     hint ? el('span', { class: 'hint' }, hint) : null);
+
+  // ------------------------------------------------------------ charts
+  //
+  // Drawn here as inline SVG and coloured by style.css, so that no library is loaded and
+  // the site's content security policy (own scripts and styles only) stays as it is.
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  function svg(tag, attrs, ...children) {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [key, value] of Object.entries(attrs || {})) {
+      if (value !== null && value !== undefined && value !== false) node.setAttribute(key, value);
+    }
+    for (const child of children.flat()) {
+      if (child === null || child === undefined || child === false) continue;
+      node.append(child.nodeType ? child : document.createTextNode(String(child)));
+    }
+    return node;
+  }
+
+  /** Periods offered by Miningcore's API, with the spacing of its samples. */
+  const RANGES = {
+    hour: { label: '1 heure', span: 3600e3, step: 180e3, from: 'il y a 1 h', mid: 'il y a 30 min', note: 'Un point toutes les 3 minutes.',
+      stop: 'Une machine arrêtée se voit : sa courbe tombe à zéro.' },
+    day: { label: '24 heures', span: 86400e3, step: 3600e3, from: 'il y a 24 h', mid: 'il y a 12 h', note: 'Un point par heure. Chaque point est la moyenne de l\'heure.',
+      stop: 'Un arrêt se voit s\'il couvre une heure entière : la courbe tombe à zéro.' },
+    month: { label: '30 jours', span: 30 * 86400e3, step: 86400e3, from: 'il y a 30 j', mid: 'il y a 15 j', note: 'Un point par jour. Chaque point est la moyenne de la journée.',
+      stop: 'Un arrêt se voit s\'il couvre une journée entière : la courbe tombe à zéro.' },
+  };
+
+  function savedRange(key, allowed) {
+    const value = store('xp-range-' + key);
+    return allowed.includes(value) ? value : 'day';
+  }
+
+  function rangeTabs(keys, current, onPick) {
+    return el('div', { class: 'tabs', role: 'group', 'aria-label': 'Période affichée' },
+      keys.map((key) => el('button', { type: 'button', 'aria-pressed': String(key === current), onclick: () => onPick(key) }, RANGES[key].label)));
+  }
+
+  function niceMax(value) {
+    if (!(value > 0)) return 1;
+    const power = Math.pow(10, Math.floor(Math.log10(value)));
+    for (const m of [1, 2, 2.5, 5, 10]) if (value <= m * power) return m * power;
+    return 10 * power;
+  }
+
+  /**
+   * The pieces of line to draw for one series between `start` and `end`.
+   * A missing sample means nothing was measured. With gaps 'zero' the line falls to zero
+   * (a machine or a pool that stopped); with 'break' it is cut (values of the network,
+   * which did not stop because the pool recorded nothing).
+   */
+  function segments(points, range, start, end, gaps) {
+    const sorted = points
+      .filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v) && p.t >= start - range.step && p.t <= end + range.step)
+      .sort((a, b) => a.t - b.t);
+    if (!sorted.length) return [];
+    const clamp = (t) => Math.min(Math.max(t, start), end);
+    const limit = range.step * 1.5;
+    const out = [[]];
+    const zero = (t) => out[out.length - 1].push({ t: clamp(t), v: 0 });
+    if (gaps === 'zero' && sorted[0].t - start > limit) { zero(start); zero(sorted[0].t - range.step); }
+    sorted.forEach((p, i) => {
+      const prev = sorted[i - 1];
+      if (prev && p.t - prev.t > limit) {
+        if (gaps === 'zero') { zero(prev.t + range.step); zero(p.t - range.step); } else out.push([]);
+      }
+      out[out.length - 1].push({ t: clamp(p.t), v: p.v });
+    });
+    const last = sorted[sorted.length - 1];
+    // The API leaves out the period still being filled: allow for it before saying "stopped".
+    if (gaps === 'zero' && end - last.t > range.step * 2.6) { zero(last.t + range.step); zero(end); }
+    return out;
+  }
+
+  /**
+   * chart({ aria, range, wide, series: [{ label, cls, points: [{t, v}], axis, format, gaps, area, whole }] })
+   * `axis` is 'left' (default) or 'right'; each axis has its own scale, labelled with the
+   * `format` of its first series. The lines are an SVG stretched to the width available;
+   * the labels are ordinary text around it, so they keep the same size on every screen.
+   */
+  function chart(opts) {
+    const range = RANGES[opts.range];
+    const end = Date.now();
+    const start = end - range.span;
+    const W = 1000, H = 100;
+    const drawn = opts.series.map((s) => ({ ...s, axis: s.axis || 'left', segs: segments(s.points, range, start, end, s.gaps || 'zero') }));
+    if (!drawn.some((s) => s.segs.length)) {
+      return el('div', { class: 'empty' }, 'Pas encore de mesure sur cette période.');
+    }
+    const scale = {};
+    for (const axis of ['left', 'right']) {
+      const mine = drawn.filter((s) => s.axis === axis);
+      const max = niceMax(Math.max(0, ...mine.flatMap((s) => s.segs.flat().map((p) => p.v))));
+      scale[axis] = mine.some((s) => s.whole) ? Math.max(2, max) : max;
+    }
+    const x = (t) => (((t - start) / (end - start)) * W).toFixed(1);
+    const y = (v, axis) => (H - (v / scale[axis]) * H).toFixed(2);
+    const plot = svg('svg', { class: 'draw', viewBox: '0 0 ' + W + ' ' + H, preserveAspectRatio: 'none', role: 'img', 'aria-label': opts.aria });
+    for (const gy of [0, H / 2, H]) plot.append(svg('line', { class: 'grid', x1: 0, x2: W, y1: gy, y2: gy }));
+    for (const s of drawn) {
+      for (const seg of s.segs) {
+        const points = seg.map((p) => x(p.t) + ',' + y(p.v, s.axis)).join(' ');
+        if (seg.length === 1) {
+          // a lone sample: a zero-length stroke with round ends draws a dot that stays round
+          plot.append(svg('polyline', { class: 'line pt ' + s.cls, points: points + ' ' + points }));
+          continue;
+        }
+        if (s.area) {
+          plot.append(svg('polygon', { class: 'area ' + s.cls, points: x(seg[0].t) + ',' + H + ' ' + points + ' ' + x(seg[seg.length - 1].t) + ',' + H }));
+        }
+        plot.append(svg('polyline', { class: 'line ' + s.cls, points }));
+      }
+    }
+    const axisLabels = (axis) => {
+      const first = drawn.find((s) => s.axis === axis);
+      if (!first) return null;
+      const format = first.format || ((v) => fmtNumber(v));
+      return el('div', { class: 'axis ' + axis, 'aria-hidden': 'true' },
+        el('span', {}, format(scale[axis])), el('span', {}, format(scale[axis] / 2)), el('span', {}, '0'));
+    };
+    const legend = drawn.length > 1 ? el('div', { class: 'legend' },
+      drawn.map((s) => el('span', { class: 'key' },
+        svg('svg', { viewBox: '0 0 24 8', 'aria-hidden': 'true' }, svg('line', { class: 'line ' + s.cls, x1: 1, x2: 23, y1: 4, y2: 4 })),
+        s.label))) : null;
+    return el('figure', { class: 'chart' + (opts.wide ? ' wide' : '') },
+      el('div', { class: 'plot' }, axisLabels('left'), plot, axisLabels('right')),
+      el('div', { class: 'times', 'aria-hidden': 'true' },
+        el('span', {}, range.from), el('span', {}, range.mid), el('span', {}, 'maintenant')),
+      legend);
+  }
+
+  const samplesOf = (list, field) => list.map((s) => ({ t: Date.parse(s.created), v: Number(s[field]) }));
+
+  S.range.pool = savedRange('pool', ['day', 'month']);
+  S.range.miner = savedRange('miner', ['hour', 'day', 'month']);
 
   // ------------------------------------------------------------ home
 
@@ -298,6 +475,35 @@
       note ? el('p', { class: 'muted' }, note) : null);
   }
 
+  async function poolCharts(coin, pool) {
+    const key = S.range.pool;
+    const query = key === 'month' ? '?r=Month&i=Day' : '?r=Day&i=Hour';
+    const data = await getJSON('/api/pools/' + encodeURIComponent(pool.id) + '/performance' + query).catch(() => null);
+    const stats = (data && data.stats) || [];
+    const pick = (next) => { S.range.pool = next; store('xp-range-pool', next); render(); };
+    return [
+      el('section', {},
+        el('div', { class: 'head spread' }, el('h2', {}, 'Hashrate de la pool'), rangeTabs(['day', 'month'], key, pick)),
+        el('div', { class: 'panel' },
+          chart({ aria: 'Courbe du hashrate de la pool', range: key, wide: true,
+            series: [{ label: 'Hashrate de la pool', cls: 's1', points: samplesOf(stats, 'poolHashrate'), format: fmtHashrate, area: true }] }),
+          el('p', { class: 'muted small' }, RANGES[key].note))),
+      el('section', {},
+        el('div', { class: 'charts' },
+          el('div', { class: 'panel' },
+            el('h2', {}, 'Mineurs connectés'),
+            chart({ aria: 'Courbe du nombre de mineurs connectés', range: key,
+              series: [{ label: 'Mineurs connectés', cls: 's2', points: samplesOf(stats, 'connectedMiners'), format: (v) => fmtNumber(v, 1), whole: true }] })),
+          el('div', { class: 'panel' },
+            el('h2', {}, 'Réseau ' + coin.label),
+            chart({ aria: 'Courbes du hashrate et de la difficulté du réseau', range: key,
+              series: [
+                { label: 'Hashrate du réseau (échelle de gauche)', cls: 's1', points: samplesOf(stats, 'networkHashrate'), format: fmtHashrate, gaps: 'break' },
+                { label: 'Difficulté (échelle de droite)', cls: 's3', points: samplesOf(stats, 'networkDifficulty'), format: fmtCompact, gaps: 'break', axis: 'right' },
+              ] })))),
+    ];
+  }
+
   async function renderCoin(coin) {
     if (!coin || coin.state !== 'on') {
       return [el('section', {},
@@ -325,18 +531,23 @@
     const stats = (api && api.poolStats) || {};
     const net = (api && api.networkStats) || {};
     const pay = (api && api.paymentProcessing) || {};
+    const poolRate = Number(stats.poolHashrate) || 0;
+    const netRate = Number(net.networkHashrate) || 0;
+    const effort = api && Number.isFinite(Number(api.poolEffort)) && api.poolEffort !== null ? Number(api.poolEffort) : null;
+    const reward = api ? Number(api.blockReward) || 0 : 0;
     const tiles = api ? el('div', { class: 'tiles' },
-      tile('Hashrate de la pool', fmtHashrate(stats.poolHashrate), fmtNumber(stats.connectedMiners, 0) + ' mineur(s) connecté(s)'),
-      tile('Hashrate du réseau', fmtHashrate(net.networkHashrate), 'difficulté ' + fmtNumber(net.networkDifficulty, 2)),
-      tile('Hauteur du réseau', fmtNumber(net.blockHeight, 0), net.lastNetworkBlockTime ? 'dernier bloc ' + fmtAgo(net.lastNetworkBlockTime) : null),
-      tile('Frais de la pool', fmtNumber(api.poolFeePercent, 2) + ' %', schemeLabel(pool.scheme)),
-      pool.directSolo
-        ? tile('Paiement', 'dans le bloc', 'aucun solde détenu par la pool')
-        : tile('Paiement minimum', fmtAmount(pay.minimumPayment, symbol), 'versé après maturité'),
-      tile('Blocs trouvés', fmtNumber(api.totalBlocks, 0), fmtNumber(api.totalConfirmedBlocks, 0) + ' confirmé(s), ' + fmtNumber(api.totalPendingBlocks, 0) + ' en attente'),
-      pool.directSolo ? null : tile('Total payé', fmtAmount(api.totalPaid, symbol)),
-      tile('Dernier bloc de la pool', api.lastPoolBlockTime ? fmtAgo(api.lastPoolBlockTime) : '—'))
+      tile('Hashrate de la pool', fmtHashrate(poolRate), netRate > 0 ? fmtPercent(poolRate / netRate) + ' du réseau' : null),
+      tile('Mineurs connectés', fmtNumber(stats.connectedMiners, 0), fmtNumber(stats.sharesPerSecond, 3) + ' part(s) par seconde'),
+      tile('Effort du tour en cours', effort === null ? '—' : fmtPercent(effort), '100 % = un bloc attendu en moyenne'),
+      tile('Dernier bloc trouvé', api.lastPoolBlockTime ? fmtAgo(api.lastPoolBlockTime) : 'aucun', api.lastPoolBlockTime ? fmtDate(api.lastPoolBlockTime) : null),
+      tile('Hashrate du réseau', fmtHashrate(netRate), 'difficulté ' + fmtCompact(net.networkDifficulty)),
+      tile('Hauteur de bloc', fmtNumber(net.blockHeight, 0), net.lastNetworkBlockTime ? 'dernier bloc du réseau ' + fmtAgo(net.lastNetworkBlockTime) : null),
+      tile('Récompense d\'un bloc', reward > 0 ? fmtAmount(reward, symbol) : '—', reward > 0 ? 'dernier bloc confirmé de la pool' : 'connue après un premier bloc confirmé'),
+      tile('Blocs trouvés', fmtNumber(api.totalBlocks, 0),
+        fmtNumber(api.totalConfirmedBlocks, 0) + ' confirmé(s), ' + fmtNumber(api.totalPendingBlocks, 0) + ' en attente'
+        + (pool.directSolo ? '' : ' · ' + fmtAmount(api.totalPaid, symbol) + ' payés')))
       : el('p', { class: 'banner bad' }, 'Les statistiques de cette pool sont indisponibles pour le moment.');
+    const charts = api ? await poolCharts(coin, pool) : [];
 
     return [
       el('section', {},
@@ -344,11 +555,15 @@
           el('span', { class: 'dot ' + coin.coin }),
           el('h1', {}, coin.label),
           symbol ? el('span', { class: 'chip' }, symbol) : null,
-          api && api.coin ? el('span', { class: 'chip' }, api.coin.algorithm) : null),
+          api && api.coin ? el('span', { class: 'chip' }, api.coin.algorithm) : null,
+          api ? el('span', { class: 'chip' }, 'frais ' + fmtNumber(api.poolFeePercent, 2) + ' %') : null,
+          api ? el('span', { class: 'chip' }, pool.directSolo ? 'payé dans le bloc' : 'paiement minimum ' + fmtAmount(pay.minimumPayment, symbol)) : null),
         tabs,
         tiles),
+      charts,
       el('section', {}, connectBox(coin, pool, api)),
-      el('section', {}, el('h2', {}, 'Derniers blocs'), blocksTable(blocks, () => symbol, false)),
+      el('section', {}, el('h2', {}, 'Derniers blocs'), blocksTable(blocks, () => symbol, false),
+        el('p', { class: 'muted small' }, 'L\'effort compare le travail fourni au travail attendu en moyenne pour un bloc : moins de 100 % est un tour chanceux.')),
       pool.directSolo ? null
         : el('section', {}, el('h2', {}, 'Derniers paiements'), paymentsTable(payments, symbol, true)),
     ];
@@ -359,6 +574,7 @@
   async function minerResult(poolId, address) {
     const coin = coinOfPool(poolId);
     const pool = sitePool(poolId);
+    const api = S.pools.get(poolId);
     const symbol = symbolOf(coin);
     const base = '/api/pools/' + encodeURIComponent(poolId) + '/miners/' + encodeURIComponent(address);
     let stats;
@@ -373,27 +589,74 @@
     if (!known) {
       return [el('p', { class: 'banner' }, 'Aucune activité connue pour cette adresse sur cette pool. Vérifiez l\'adresse et la pool choisie.')];
     }
-    const payments = await getJSON(base + '/payments?page=0&pageSize=' + PAGE_SIZE).catch(() => []);
+    const key = S.range.miner;
+    const mode = { hour: 'Hour', day: 'Day', month: 'Month' }[key];
+    const page = '?page=0&pageSize=' + PAGE_SIZE;
+    const [perf, payments, daily, changes] = await Promise.all([
+      getJSON(base + '/performance?mode=' + mode).catch(() => []),
+      pool.directSolo ? [] : getJSON(base + '/payments' + page).catch(() => []),
+      pool.directSolo ? [] : getJSON(base + '/earnings/daily' + page).catch(() => []),
+      pool.directSolo ? [] : getJSON(base + '/balancechanges' + page).catch(() => []),
+    ]);
+
     const workers = Object.entries((stats.performance && stats.performance.workers) || {});
+    const rate = workers.reduce((sum, [, w]) => sum + (Number(w.hashrate) || 0), 0);
+    const poolRate = Number(api && api.poolStats && api.poolStats.poolHashrate) || 0;
+    const net = (api && api.networkStats) || {};
+    const effort = Number(stats.minerEffort);
     const workerRows = workers.map(([name, w]) => el('tr', {},
       el('td', {}, name || '(sans nom)'),
       el('td', { class: 'r num' }, fmtHashrate(w.hashrate)),
-      el('td', { class: 'r num' }, fmtNumber(w.sharesPerSecond, 3))));
+      el('td', { class: 'r num' }, fmtNumber(w.sharesPerSecond, 3)),
+      el('td', { class: 'r num' }, Number(w.bestShare) > 0 ? fmtCompact(w.bestShare) : '—')));
+
+    // One line per machine while that stays readable, their sum beyond.
+    const samples = Array.isArray(perf) ? perf : [];
+    const names = [...new Set(samples.flatMap((s) => Object.keys(s.workers || {})))].sort();
+    const valueOf = (s, name) => Number(s.workers && s.workers[name] && s.workers[name].hashrate) || 0;
+    const classes = ['s1', 's2', 's3', 's4', 's5'];
+    const series = names.length <= classes.length
+      ? names.map((name, i) => ({ label: name || '(sans nom)', cls: classes[i], format: fmtHashrate,
+        points: samples.map((s) => ({ t: Date.parse(s.created), v: valueOf(s, name) })) }))
+      : [{ label: 'Total des ' + names.length + ' machines', cls: 's1', format: fmtHashrate, area: true,
+        points: samples.map((s) => ({ t: Date.parse(s.created), v: names.reduce((sum, name) => sum + valueOf(s, name), 0) })) }];
+    const pick = (next) => { S.range.miner = next; store('xp-range-miner', next); render(); };
+
+    const dailyRows = (Array.isArray(daily) ? daily : []).map((d) => el('tr', {},
+      el('td', {}, new Date(d.date).toLocaleDateString('fr-FR')),
+      el('td', { class: 'r num' }, fmtAmount(d.amount, symbol))));
+    const changeRows = (Array.isArray(changes) ? changes : []).map((c) => el('tr', {},
+      el('td', { title: fmtDate(c.created) }, fmtDate(c.created)),
+      el('td', { class: 'wrap' }, c.usage || '—'),
+      el('td', { class: 'r num' }, (Number(c.amount) > 0 ? '+' : '') + fmtAmount(c.amount, symbol))));
+
     return [
       el('div', { class: 'tiles' },
+        tile('Hashrate actuel', fmtHashrate(rate), poolRate > 0 && rate > 0 && rate <= poolRate ? fmtPercent(rate / poolRate) + ' de la pool' : null),
+        tile('Machines en ligne', fmtNumber(workers.length, 0)),
         pool.directSolo
           ? tile('Solde en attente', 'sans objet', 'le bloc paie directement votre adresse')
           : tile('Solde en attente', fmtAmount(stats.pendingBalance, symbol), 'versé au-delà du paiement minimum'),
         pool.directSolo ? null : tile('Total payé', fmtAmount(stats.totalPaid, symbol), stats.lastPayment ? 'dernier paiement ' + fmtAgo(stats.lastPayment) : null),
         pool.directSolo ? null : tile('Payé aujourd\'hui', fmtAmount(stats.todayPaid, symbol)),
+        tile('Meilleure part', Number(stats.bestShare) > 0 ? fmtCompact(stats.bestShare) : '—',
+          net.networkDifficulty ? 'difficulté du réseau : ' + fmtCompact(net.networkDifficulty) : null),
+        tile('Effort du mineur', Number.isFinite(effort) && effort > 0 ? fmtPercent(effort) : '—', 'depuis le dernier bloc de la pool'),
         tile('Blocs trouvés', fmtNumber((stats.totalConfirmedBlocks || 0) + (stats.totalPendingBlocks || 0), 0),
-          fmtNumber(stats.totalConfirmedBlocks, 0) + ' confirmé(s), ' + fmtNumber(stats.totalPendingBlocks, 0) + ' en attente'),
-        tile('Rigs actifs', fmtNumber(workers.length, 0))),
-      el('h2', {}, 'Rigs'),
-      table([{ label: 'Nom' }, { label: 'Hashrate', right: true }, { label: 'Parts par seconde', right: true }], workerRows,
-        'Aucun rig actif en ce moment.'),
+          fmtNumber(stats.totalConfirmedBlocks, 0) + ' confirmé(s), ' + fmtNumber(stats.totalPendingBlocks, 0) + ' en attente')),
+      el('div', { class: 'head spread' }, el('h2', {}, 'Hashrate par machine'), rangeTabs(['hour', 'day', 'month'], key, pick)),
+      el('div', { class: 'panel' },
+        chart({ aria: 'Courbes du hashrate de chaque machine', range: key, wide: true, series }),
+        el('p', { class: 'muted small' }, RANGES[key].note + ' ' + RANGES[key].stop)),
+      el('h2', {}, 'Machines'),
+      table([{ label: 'Nom' }, { label: 'Hashrate', right: true }, { label: 'Parts par seconde', right: true }, { label: 'Meilleure part', right: true }], workerRows,
+        'Aucune machine active en ce moment.'),
       pool.directSolo ? null : el('h2', {}, 'Paiements reçus'),
       pool.directSolo ? null : paymentsTable(payments, symbol, false),
+      pool.directSolo ? null : el('h2', {}, 'Versements par jour'),
+      pool.directSolo ? null : table([{ label: 'Jour' }, { label: 'Montant', right: true }], dailyRows, 'Aucun versement pour le moment.'),
+      pool.directSolo ? null : el('h2', {}, 'Mouvements du solde'),
+      pool.directSolo ? null : table([{ label: 'Date' }, { label: 'Motif' }, { label: 'Montant', right: true }], changeRows, 'Aucun mouvement pour le moment.'),
     ];
   }
 
@@ -440,6 +703,86 @@
       result)];
   }
 
+  // ------------------------------------------------------------ calculator
+
+  const HASH_UNITS = ['H/s', 'kH/s', 'MH/s', 'GH/s', 'TH/s', 'PH/s', 'EH/s'];
+
+  /**
+   * Average earnings for a hashrate. For the Bitcoin family, a difficulty of 1 stands for
+   * 2^32 hashes on average, so the blocks a miner finds per day are
+   * hashrate x 86400 / (difficulty x 2^32). Other families are not offered.
+   */
+  function renderCalculator() {
+    const options = visibleCoins().flatMap((coin) => coin.pools
+      .filter((p) => (p.stratum || p.minedVia) && S.pools.has(p.id) && S.pools.get(p.id).coin && S.pools.get(p.id).coin.family === 'bitcoin')
+      .map((p) => ({ id: p.id, coin, label: coin.label + ' — ' + schemeLabel(p.scheme) })));
+    if (!options.length) {
+      return [el('section', {},
+        el('h1', {}, 'Calculateur de gains'),
+        el('p', { class: 'banner' }, 'Aucune pool ouverte ne permet ce calcul pour le moment.'))];
+    }
+    const C = S.calc;
+    if (!options.some((o) => o.id === C.pool)) { C.pool = options[0].id; C.reward = ''; C.unit = null; }
+    const option = options.find((o) => o.id === C.pool);
+    const api = S.pools.get(C.pool);
+    const symbol = symbolOf(option.coin);
+    const net = api.networkStats || {};
+    const difficulty = Number(net.networkDifficulty) || 0;
+    const netRate = Number(net.networkHashrate) || 0;
+    const fee = Number(api.poolFeePercent) || 0;
+    const known = Number(api.blockReward) || 0;
+    if (C.reward === '' && known > 0) C.reward = String(known).replace('.', ',');
+    if (C.unit === null) {
+      // A starting unit in keeping with the network: one ten-millionth of its hashrate.
+      C.unit = Math.min(HASH_UNITS.length - 1, Math.max(0, Math.floor(Math.log10(Math.max(1, netRate / 1e7)) / 3)));
+    }
+
+    const select = el('select', { id: 'calc-pool' }, options.map((o) => el('option', { value: o.id, selected: o.id === C.pool }, o.label)));
+    const rate = el('input', { id: 'calc-rate', type: 'text', inputmode: 'decimal', value: C.rate, placeholder: 'par exemple 100', autocomplete: 'off', maxlength: '20' });
+    const unit = el('select', { id: 'calc-unit' }, HASH_UNITS.map((u, i) => el('option', { value: String(i), selected: i === C.unit }, u)));
+    const reward = el('input', { id: 'calc-reward', type: 'text', inputmode: 'decimal', value: C.reward, placeholder: 'récompense actuelle', autocomplete: 'off', maxlength: '20' });
+    const out = el('div', { class: 'tiles' });
+    const note = el('p', { class: 'muted small' });
+
+    const update = () => {
+      C.rate = rate.value; C.unit = Number(unit.value); C.reward = reward.value;
+      const hashes = parseDecimal(C.rate) * Math.pow(1000, C.unit);
+      const perBlock = parseDecimal(C.reward);
+      const blocksPerDay = difficulty > 0 ? (hashes * 86400) / (difficulty * 4294967296) : 0;
+      const perDay = blocksPerDay * perBlock * (1 - fee / 100);
+      const amount = (v) => (v > 0 ? fmtAmount(v, symbol) : '—');
+      out.replaceChildren(
+        tile('Par jour, en moyenne', amount(perDay), 'frais de ' + fmtNumber(fee, 2) + ' % déduits'),
+        tile('Par semaine', amount(perDay * 7)),
+        tile('Par mois (30 jours)', amount(perDay * 30)),
+        tile('Seul, un bloc en moyenne tous les', blocksPerDay > 0 ? fmtDuration(1 / blocksPerDay) : '—', 'avec ce hashrate'));
+      if (!(hashes > 0 && netRate > 0)) note.textContent = '';
+      else if (hashes > netRate) note.textContent = 'Ce hashrate dépasse le hashrate actuel du réseau : l\'estimation suppose une difficulté inchangée.';
+      else note.textContent = 'Ce hashrate représente ' + fmtPercent(hashes / netRate) + ' du réseau.';
+    };
+    for (const input of [rate, unit, reward]) input.addEventListener('input', update);
+    select.addEventListener('change', () => { C.pool = select.value; C.reward = ''; C.unit = null; render(); });
+    const form = el('form', { class: 'lookup' },
+      el('label', {}, 'Pool', select),
+      el('label', { class: 'grow' }, 'Votre hashrate', rate),
+      el('label', {}, 'Unité', unit),
+      el('label', {}, 'Récompense d\'un bloc (' + (symbol || 'monnaie') + ')', reward));
+    form.addEventListener('submit', (event) => event.preventDefault());
+    update();
+
+    return [el('section', {},
+      el('h1', {}, 'Calculateur de gains'),
+      el('p', { class: 'muted' }, 'Estimation en monnaie, à partir de la difficulté du réseau et de la récompense d\'un bloc. Aucun prix n\'est utilisé.'),
+      form,
+      known > 0 ? null : el('p', { class: 'banner' }, 'La pool n\'a pas encore de bloc confirmé pour cette monnaie : saisissez la récompense actuelle d\'un bloc.'),
+      out,
+      note,
+      el('div', { class: 'panel' },
+        el('p', {}, 'Calcul : votre hashrate × 86 400 secondes ÷ (difficulté × 2³²) donne le nombre moyen de blocs par jour ; il est multiplié par la récompense, moins les frais de la pool.'),
+        el('p', { class: 'muted' }, 'Difficulté utilisée : ' + fmtCompact(difficulty) + ' (hashrate du réseau : ' + fmtHashrate(netRate) + '). Ces valeurs viennent du nœud et changent avec le réseau.'),
+        el('p', { class: 'muted' }, 'C\'est une moyenne sur une longue durée. Les gains réels dépendent des blocs trouvés, donc de la chance.')))];
+  }
+
   // ------------------------------------------------------------ routing and refresh
 
   let renderSeq = 0;
@@ -452,6 +795,7 @@
       if (!S.site) await loadCore();
       if (route === '') nodes = await renderHome();
       else if (route === 'mineur') nodes = await renderMiner();
+      else if (route === 'calculateur') nodes = renderCalculator();
       else nodes = await renderCoin(coinByKey(route));
       S.error = '';
     } catch (error) {
@@ -464,7 +808,8 @@
     if (nodes) view.replaceChildren(...nodes.flat().filter(Boolean));
 
     for (const link of document.querySelectorAll('[data-nav]')) {
-      const current = (link.dataset.nav === 'mineur') === (route === 'mineur');
+      const section = route === 'mineur' || route === 'calculateur' ? route : 'home';
+      const current = link.dataset.nav === section;
       if (current) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
     }
     const notes = [];
@@ -478,8 +823,9 @@
   }
 
   async function refresh() {
-    // Do not redraw under someone typing an address.
-    if (document.activeElement && document.activeElement.id === 'lookup-address') return;
+    // Do not redraw under someone typing an address or a hashrate.
+    const active = document.activeElement;
+    if (active && view.contains(active) && ['INPUT', 'SELECT'].includes(active.tagName)) return;
     try {
       await loadCore();
       S.coreError = '';
