@@ -515,17 +515,35 @@ async fn restart(settings: &Settings) -> Result<(), String> {
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let status = tokio::time::timeout(Duration::from_secs(120), command.status())
+    let output = tokio::time::timeout(Duration::from_secs(120), command.output())
         .await
         .map_err(|_| "la commande de redémarrage n'a pas rendu la main en 120 s".to_string())?
         .map_err(|e| format!("lancement de {program} : {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("la commande de redémarrage a échoué ({status})"))
+    if output.status.success() {
+        return Ok(());
     }
+    // What the command says is the only clue the administrator gets (a refused
+    // permission, a unit that does not exist): show its first line.
+    let said = String::from_utf8_lossy(&output.stderr);
+    let reason: String = said
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .chars()
+        .take(200)
+        .collect();
+    Err(if reason.is_empty() {
+        format!("la commande de redémarrage a échoué ({})", output.status)
+    } else {
+        format!(
+            "la commande de redémarrage a échoué ({}) : {reason}",
+            output.status
+        )
+    })
 }
 
 /// Result of an apply, in the order things happened.

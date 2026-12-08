@@ -204,7 +204,8 @@ Par construction :
 
 ## Limites connues
 
-- Jamais lancé avec `systemctl` : dans le laboratoire, la commande de redémarrage est un script. L'unité systemd et la règle polkit fournies dans `installation/` n'ont pas pu être essayées (le laboratoire n'a pas systemd) ; seules leur syntaxe et la logique de la règle ont été vérifiées.
+- Redémarrage de Miningcore par `systemctl` : pas encore constaté de bout en bout. Dans le laboratoire, la commande de redémarrage est un script (pas de systemd). Sur le premier serveur réel (Ubuntu 26.04.1, 08/12/2026), le service tourne bien sous systemd, mais le redémarrage a été refusé parce que polkit n'y était pas installé ; la règle polkit, elle, a été vérifiée auprès du vrai polkit sur le laboratoire. Détail : `installation/README.md`, point 8 bis.
+- Quand la commande de redémarrage échoue, la page affiche son message (par exemple `Failed to restart miningcore.service: Access denied`).
 - Sessions en mémoire : redémarrer le service déconnecte l'administrateur.
 - Un seul compte administrateur.
 - Ajout de monnaie : famille « bitcoin » seulement, minage séparé seulement. Le minage fusionné et les autres familles (Cryptonote, Ethereum…) se déclarent encore dans la configuration de référence, à la main.
