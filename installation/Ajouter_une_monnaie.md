@@ -47,7 +47,8 @@ Appliquer un accès redémarre Miningcore : de quelques secondes à une minute e
 ## Où se règle le portefeuille
 
 - **Bitcoin, Litecoin, Dogecoin** : le portefeuille est celui du nœud. Il n'a pas de réglage à part : Miningcore paie par la même connexion que ci-dessus. Mettre le nœud sur une autre machine y met donc aussi le portefeuille. L'adresse de la pool (`address`) doit appartenir à ce portefeuille.
-- **Monnaies à service de portefeuille séparé** (Beam, Conceal, famille Cryptonote d'après le code du fork) : une seconde entrée dans `daemons`, avec `"category": "wallet"` et les mêmes réglages `host`, `port`, `ssl`. Lu dans le code et les exemples du fork, non essayé.
+- **Monero et sa famille (cryptonote)** : le portefeuille est tenu par un programme séparé du nœud (`monero-wallet-rpc`). Miningcore le joint par une seconde entrée dans `daemons`, avec `"category": "wallet"`. Depuis le 08/12/2026 cette entrée se saisit dans la page (« Ajouter une monnaie », puis « Accès aux nœuds »). Essayé sur le laboratoire avec Monero.
+- **Autres monnaies à service de portefeuille séparé** (Beam, Conceal d'après le code du fork) : même principe, non essayé, non proposé par la page.
 
 ## Ce qu'il faut savoir selon le cas
 
@@ -68,7 +69,7 @@ Appliquer un accès redémarre Miningcore : de quelques secondes à une minute e
 
 ## Étapes pour ajouter une monnaie
 
-**Depuis la page d'administration (ajouté le 08/12/2026), sans fichier à modifier** — pour les monnaies de la famille « bitcoin » de Miningcore (Bitcoin, Litecoin, Dogecoin et leurs dérivés : 149 des 225 définitions de `coins.json`), minées séparément :
+**Depuis la page d'administration (ajouté le 08/12/2026), sans fichier à modifier** — pour les monnaies des familles « bitcoin » (Bitcoin, Litecoin, Dogecoin et leurs dérivés : 149 des 225 définitions de `coins.json`) et « cryptonote » (Monero et ses dérivés : 7 définitions) de Miningcore, minées séparément. Les étapes ci-dessous sont celles de la famille Bitcoin ; celles de Monero suivent.
 
 1. Installer le nœud de la monnaie et son portefeuille.
 2. Créer dans ce portefeuille l'adresse de la pool : une adresse classique d'une clé (P2PKH) ou une adresse bech32 d'une clé (P2WPKH). Sur Bitcoin Core : `getnewaddress "" legacy` ou `getnewaddress "" bech32`. Les adresses de script (P2SH) et taproot sont refusées par la page, parce que Miningcore ne les décode pas correctement.
@@ -76,6 +77,16 @@ Appliquer un accès redémarre Miningcore : de quelques secondes à une minute e
 4. « Vérifier et ajouter » : le service interroge le nœud et lui fait contrôler les adresses, écrit la configuration, redémarre Miningcore et vérifie qu'il répond. Au moindre refus, rien n'est changé ; en cas d'échec après redémarrage, l'état précédent est rétabli.
 
 Joué sur le laboratoire sur une installation neuve : Bitcoin, Litecoin puis Dogecoin ajoutés ainsi, blocs minés sur chaque port, récompenses arrivées aux bonnes adresses. Essais et limites : `Service_administration_xtrapool-admin.md`, sections « Ajouter une monnaie » et « Retirer une monnaie ».
+
+**Monero, depuis la page** :
+
+1. Installer et synchroniser le nœud (`monerod`). Il doit être connecté au réseau : Miningcore n'ouvre le minage que si le nœud a un pair, et ne paie que s'il en a au moins deux.
+2. Créer le portefeuille de la pool et le faire tenir ouvert par le service de portefeuille (`monero-wallet-rpc`, avec `--wallet-file`).
+3. **Lancer les deux sans `--rpc-login`** (pour le service de portefeuille : `--disable-rpc-login`) : Miningcore ne sait pas s'identifier auprès d'eux. Les faire écouter sur l'adresse locale si la pool est sur la même machine ; sinon, ne les rendre joignables que par le serveur de la pool (pare-feu ou réseau privé). Le service de portefeuille peut dépenser les fonds de la pool.
+4. Page d'administration, « Ajouter une monnaie », choisir Monero : adresse et port du nœud, adresse et port du service de portefeuille, adresse de la pool (l'adresse principale du portefeuille), frais, puis les modes.
+5. « Vérifier et ajouter » : mêmes garanties que pour les autres monnaies.
+
+Joué sur le laboratoire avec Monero 0.18.3.1 sur une chaîne de test privée : blocs minés en solo et en PPLNS, soldes répartis, paiements reçus par les portefeuilles du mineur et des frais. Le laboratoire passe par un relais pour que Miningcore accepte cette chaîne privée ; détail et limites : `Service_administration_xtrapool-admin.md`, section « Monero et sa famille ».
 
 **À la main, dans la configuration de référence** — seule voie pour le minage fusionné (Litecoin + Dogecoin) et pour les autres familles de monnaies :
 
@@ -98,5 +109,6 @@ Trois réglages sont à regarder, sinon rien n'est joignable depuis une autre ma
 
 - Une vraie seconde machine, un vrai lien Internet, un VPN.
 - Un nœud distant pour Litecoin et Dogecoin (même code côté Miningcore que Bitcoin, mais non joué), et le minage fusionné avec des nœuds sur deux machines différentes.
-- L'ajout par la page d'une monnaie autre que Bitcoin, Litecoin et Dogecoin, et l'ajout sur un vrai réseau (les essais sont sur regtest).
+- L'ajout par la page d'une monnaie autre que Bitcoin, Litecoin, Dogecoin et Monero, et l'ajout sur un vrai réseau (les essais sont sur des chaînes de test).
+- Monero : un nœud et un service de portefeuille sur une autre machine ; le réseau de test public ; le vrai réseau.
 - PostgreSQL sur une autre machine (le fork le prévoit, avec chiffrement : `docs/postgres-tls.md`).

@@ -23,6 +23,27 @@ pub struct NodeAccess {
     pub ssl: bool,
     #[serde(default)]
     pub zmq: Option<String>,
+    /// Separate wallet service (Monero family). Absent for the Bitcoin family, whose
+    /// wallet is the node's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallet: Option<WalletAccess>,
+}
+
+/// Where the wallet service of a Monero-family coin listens.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct WalletAccess {
+    pub host: String,
+    pub port: u16,
+}
+
+/// The families of Miningcore coins this service knows how to declare and to check.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Family {
+    /// Bitcoin and its derivatives: one node that is also the wallet, HTTP basic login.
+    Bitcoin,
+    /// Monero and its derivatives: a node and a separate wallet service, no login
+    /// (their own login is HTTP digest, which Miningcore does not speak).
+    Cryptonote,
 }
 
 /// Node access per coin name.
@@ -67,6 +88,13 @@ fn node_index(daemons: &[Value]) -> usize {
         .unwrap_or(0)
 }
 
+fn is_wallet(daemon: &Value) -> bool {
+    daemon
+        .get("category")
+        .and_then(Value::as_str)
+        .is_some_and(|c| c.eq_ignore_ascii_case("wallet"))
+}
+
 fn coin_of<'a>(model: &'a Model, pool: &Value) -> Option<&'a str> {
     let id = pool.get("id").and_then(Value::as_str)?;
     model
@@ -99,7 +127,24 @@ pub fn read_node(base: &Value, model: &Model, coin: &str) -> Option<NodeAccess> 
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_string),
+        wallet: daemons.iter().find(|d| is_wallet(d)).map(|w| WalletAccess {
+            host: w
+                .get("host")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            port: w.get("port").and_then(Value::as_u64).unwrap_or(0) as u16,
+        }),
     })
+}
+
+/// Pool address written in `base` for `coin` (taken from its first pool).
+pub fn pool_address(base: &Value, model: &Model, coin: &str) -> Option<String> {
+    let pools = base.get("pools")?.as_array()?;
+    let pool = pools.iter().find(|p| coin_of(model, p) == Some(coin))?;
+    pool.get("address")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 /// Lays `nodes` over `base`: every pool of a listed coin gets that node access.
@@ -123,8 +168,13 @@ pub fn apply_nodes(base: &mut Value, model: &Model, nodes: &Nodes) {
         };
         d.insert("host".into(), json!(node.host));
         d.insert("port".into(), json!(node.port));
-        d.insert("user".into(), json!(node.user));
-        d.insert("password".into(), json!(node.password));
+        if node.user.is_empty() {
+            d.remove("user");
+            d.remove("password");
+        } else {
+            d.insert("user".into(), json!(node.user));
+            d.insert("password".into(), json!(node.password));
+        }
         if node.ssl {
             d.insert("ssl".into(), json!(true));
         } else {
@@ -134,6 +184,19 @@ pub fn apply_nodes(base: &mut Value, model: &Model, nodes: &Nodes) {
             Some(socket) => d.insert("zmqBlockNotifySocket".into(), json!(socket)),
             None => d.remove("zmqBlockNotifySocket"),
         };
+        if let Some(wallet) = &node.wallet {
+            if !daemons.iter().any(is_wallet) {
+                daemons.push(json!({"category": "wallet"}));
+            }
+            if let Some(w) = daemons
+                .iter_mut()
+                .find(|d| is_wallet(d))
+                .and_then(Value::as_object_mut)
+            {
+                w.insert("host".into(), json!(wallet.host));
+                w.insert("port".into(), json!(wallet.port));
+            }
+        }
     }
 }
 
@@ -161,9 +224,11 @@ fn valid_zmq(socket: &str) -> bool {
 }
 
 /// Reads and checks the fields of the node form. An empty password keeps `current`'s.
+/// A Monero-family node has no login and no ZMQ announcement, but a wallet service.
 pub fn from_form(
     form: &HashMap<String, String>,
     current: Option<&NodeAccess>,
+    family: Family,
 ) -> Result<NodeAccess, String> {
     let field = |name: &str| form.get(name).map(|v| v.trim()).unwrap_or_default();
     let host = field("host").to_string();
@@ -175,6 +240,36 @@ pub fn from_form(
         .ok()
         .filter(|p| *p > 0)
         .ok_or("Port invalide : un nombre de 1 à 65535.")?;
+    if family == Family::Cryptonote {
+        let wallet_host = field("wallet_host").to_string();
+        if !valid_host(&wallet_host) {
+            return Err(
+                "Adresse du service de portefeuille invalide : un nom ou une adresse IP, sans espace."
+                    .into(),
+            );
+        }
+        let wallet_port: u16 = field("wallet_port")
+            .parse()
+            .ok()
+            .filter(|p| *p > 0)
+            .ok_or("Port du service de portefeuille invalide : un nombre de 1 à 65535.")?;
+        if wallet_host == host && wallet_port == port {
+            return Err(
+                "Le nœud et le service de portefeuille sont deux programmes : ils n'ont pas le même port."
+                    .into(),
+            );
+        }
+        return Ok(NodeAccess {
+            host,
+            port,
+            ssl: form.contains_key("ssl"),
+            wallet: Some(WalletAccess {
+                host: wallet_host,
+                port: wallet_port,
+            }),
+            ..Default::default()
+        });
+    }
     let user = field("user").to_string();
     if !valid_secret(&user, 128) || user.contains(':') {
         return Err("Identifiant RPC invalide (1 à 128 caractères, sans « : »).".into());
@@ -202,6 +297,7 @@ pub fn from_form(
         password,
         ssl: form.contains_key("ssl"),
         zmq,
+        wallet: None,
     })
 }
 
@@ -286,51 +382,76 @@ where
     Ok(raw)
 }
 
-/// One JSON-RPC call to a node. Returns the HTTP status and the JSON reply.
-pub async fn rpc(node: &NodeAccess, method: &str, params: &str) -> Result<(u16, Value), String> {
-    let body = format!(
-        r#"{{"jsonrpc":"1.0","id":"xtrapool-admin","method":"{method}","params":{params}}}"#
-    );
+/// One JSON POST to a service. Returns the HTTP status and the JSON reply (null when the
+/// body is not JSON). The login is sent only when there is one.
+async fn post(
+    host: &str,
+    port: u16,
+    ssl: bool,
+    login: Option<(&str, &str)>,
+    path: &str,
+    body: &str,
+) -> Result<(u16, Value), String> {
+    let authorization = match login {
+        Some((user, password)) => format!(
+            "Authorization: Basic {}\r\n",
+            base64(format!("{user}:{password}").as_bytes())
+        ),
+        None => String::new(),
+    };
     let request = format!(
-        "POST / HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Basic {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        node.host,
-        node.port,
-        base64(format!("{}:{}", node.user, node.password).as_bytes()),
+        "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\n{authorization}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len(),
-        body
     );
     let call = async {
-        let stream = tokio::net::TcpStream::connect((node.host.as_str(), node.port))
+        let stream = tokio::net::TcpStream::connect((host, port))
             .await
-            .map_err(|e| format!("nœud injoignable à {}:{} ({e})", node.host, node.port))?;
-        if !node.ssl {
+            .map_err(|e| format!("injoignable à {host}:{port} ({e})"))?;
+        if !ssl {
             return exchange(stream, request.as_bytes()).await;
         }
-        let name = tokio_rustls::rustls::pki_types::ServerName::try_from(node.host.clone())
-            .map_err(|_| {
-                format!(
-                    "« {} » ne peut pas être vérifié par un certificat",
-                    node.host
-                )
-            })?;
+        let name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.to_string())
+            .map_err(|_| format!("« {host} » ne peut pas être vérifié par un certificat"))?;
         let stream = tls_connector()?.connect(name, stream).await.map_err(|e| {
             format!(
-                "connexion chiffrée refusée par {}:{} ({e}) ; le certificat du nœud doit être reconnu par ce serveur et porter ce nom",
-                node.host, node.port
+                "connexion chiffrée refusée par {host}:{port} ({e}) ; le certificat doit être reconnu par ce serveur et porter ce nom"
             )
         })?;
         exchange(stream, request.as_bytes()).await
     };
     let raw = tokio::time::timeout(Duration::from_secs(8), call)
         .await
-        .map_err(|_| format!("le nœud à {}:{} ne répond pas (8 s)", node.host, node.port))??;
-    let (status, body) = parse_http_response(&raw).map_err(|e| {
-        format!("réponse inattendue ({e}) ; ce port n'est sans doute pas le port RPC du nœud")
+        .map_err(|_| format!("pas de réponse de {host}:{port} (8 s)"))??;
+    let (status, body) = parse_http_response(&raw)
+        .map_err(|e| format!("réponse inattendue de {host}:{port} ({e})"))?;
+    Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+}
+
+/// One JSON-RPC call to a Bitcoin-family node. Returns the HTTP status and the JSON reply.
+pub async fn rpc(node: &NodeAccess, method: &str, params: &str) -> Result<(u16, Value), String> {
+    let body = format!(
+        r#"{{"jsonrpc":"1.0","id":"xtrapool-admin","method":"{method}","params":{params}}}"#
+    );
+    let (status, reply) = post(
+        &node.host,
+        node.port,
+        node.ssl,
+        Some((&node.user, &node.password)),
+        "/",
+        &body,
+    )
+    .await
+    .map_err(|e| {
+        if e.starts_with("réponse inattendue") {
+            format!("{e} ; ce port n'est sans doute pas le port RPC du nœud")
+        } else {
+            format!("nœud : {e}")
+        }
     })?;
     match status {
         401 => Err("le nœud refuse l'identifiant ou le mot de passe RPC".into()),
         403 => Err("le nœud refuse l'adresse de ce serveur (réglage rpcallowip du nœud)".into()),
-        _ => Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null))),
+        _ => Ok((status, reply)),
     }
 }
 
@@ -452,6 +573,175 @@ pub async fn address_info(node: &NodeAccess, address: &str) -> Result<AddressInf
     Ok(AddressInfo { kind, owned })
 }
 
+// ------------------------------------------------------------------ Monero family
+
+/// What a Monero-family node says about itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoneroNode {
+    /// "mainnet", "stagenet" or "testnet"; empty when the node does not say.
+    pub nettype: String,
+    pub height: u64,
+}
+
+/// One call to the `json_rpc` entry of a Monero-family service, `what` naming it in the
+/// messages. Returns the `result` member, or the error code and message.
+async fn monero_call(
+    host: &str,
+    port: u16,
+    ssl: bool,
+    what: &str,
+    method: &str,
+    params: &str,
+) -> Result<Result<Value, (i64, String)>, String> {
+    let body = format!(
+        r#"{{"jsonrpc":"2.0","id":"xtrapool-admin","method":"{method}","params":{params}}}"#
+    );
+    let (status, reply) = post(host, port, ssl, None, "/json_rpc", &body)
+        .await
+        .map_err(|e| format!("{what} : {e}"))?;
+    match status {
+        200 => {}
+        401 => {
+            return Err(format!(
+                "{what} : il demande un identifiant (option --rpc-login). Miningcore ne sait pas s'identifier auprès des programmes de cette famille : le lancer sans cette option, sur une adresse que seul ce serveur peut joindre"
+            ))
+        }
+        404 => {
+            return Err(format!(
+                "{what} : le port {port} de {host} ne répond pas comme un programme de cette famille"
+            ))
+        }
+        other => return Err(format!("{what} : réponse HTTP {other}")),
+    }
+    if let Some(result) = reply.get("result").filter(|r| !r.is_null()) {
+        return Ok(Ok(result.clone()));
+    }
+    let (code, message) = rpc_error(&reply);
+    Ok(Err((code.unwrap_or(0), message)))
+}
+
+const METHOD_NOT_FOUND: i64 = -32601;
+
+/// Asks a Monero-family node for its state. Refused when it is still synchronising, has no
+/// peer, or is on a network Miningcore does not accept: Miningcore would wait or stop,
+/// miners disconnected.
+pub async fn monero_probe(node: &NodeAccess) -> Result<MoneroNode, String> {
+    let what = "nœud";
+    let info = match monero_call(&node.host, node.port, node.ssl, what, "get_info", "{}").await? {
+        Ok(info) => info,
+        Err((METHOD_NOT_FOUND, _)) => {
+            return Err(format!(
+                "{what} : le port {} de {} n'est pas celui du nœud (c'est peut-être celui du service de portefeuille)",
+                node.port, node.host
+            ))
+        }
+        Err((_, message)) => return Err(format!("{what} : {message}")),
+    };
+    let nettype = info
+        .get("nettype")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_lowercase();
+    if !matches!(nettype.as_str(), "" | "mainnet" | "stagenet" | "testnet") {
+        return Err(format!(
+            "{what} : réseau « {nettype} », que Miningcore n'accepte pas (mainnet, stagenet ou testnet)"
+        ));
+    }
+    if info.get("synchronized").and_then(Value::as_bool) == Some(false) {
+        return Err(format!(
+            "{what} : il n'a pas fini de se synchroniser ; réessayer quand il sera à jour"
+        ));
+    }
+    let count = |key: &str| info.get(key).and_then(Value::as_u64);
+    if let (Some(outgoing), Some(incoming)) = (
+        count("outgoing_connections_count"),
+        count("incoming_connections_count"),
+    ) {
+        if outgoing + incoming == 0 {
+            return Err(format!(
+                "{what} : il n'est connecté à aucun autre nœud du réseau ; Miningcore attend qu'il le soit avant d'ouvrir le minage"
+            ));
+        }
+    }
+    Ok(MoneroNode {
+        nettype,
+        height: info.get("height").and_then(Value::as_u64).unwrap_or(0),
+    })
+}
+
+/// Main address of the wallet opened by the wallet service. Miningcore requires the pool
+/// address to be exactly this one.
+pub async fn monero_wallet_address(wallet: &WalletAccess) -> Result<String, String> {
+    let what = "service de portefeuille";
+    match monero_call(&wallet.host, wallet.port, false, what, "get_address", r#"{"account_index":0}"#)
+        .await?
+    {
+        Ok(result) => result
+            .get("address")
+            .and_then(Value::as_str)
+            .filter(|a| !a.is_empty())
+            .map(str::to_string)
+            .ok_or(format!("{what} : il ne donne pas l'adresse de son portefeuille")),
+        Err((METHOD_NOT_FOUND, _)) => Err(format!(
+            "{what} : le port {} de {} n'est pas celui du service de portefeuille (c'est peut-être celui du nœud)",
+            wallet.port, wallet.host
+        )),
+        Err((_, message)) => Err(format!(
+            "{what} : {message} (un portefeuille doit être ouvert par ce service)"
+        )),
+    }
+}
+
+/// What the wallet service says about an address.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoneroAddress {
+    pub nettype: String,
+    pub integrated: bool,
+    pub subaddress: bool,
+}
+
+/// Asks the wallet service whether an address is valid. `Ok(None)` when the service does
+/// not know the question (Miningcore then checks the address itself when it starts).
+pub async fn monero_validate(
+    wallet: &WalletAccess,
+    address: &str,
+) -> Result<Option<MoneroAddress>, String> {
+    let what = "service de portefeuille";
+    let params = format!(r#"{{"address":"{address}","any_net_type":true}}"#);
+    match monero_call(
+        &wallet.host,
+        wallet.port,
+        false,
+        what,
+        "validate_address",
+        &params,
+    )
+    .await?
+    {
+        Ok(result) => {
+            if result.get("valid").and_then(Value::as_bool) != Some(true) {
+                return Err(format!(
+                    "l'adresse {address} n'est pas valide pour cette monnaie"
+                ));
+            }
+            let flag = |key: &str| result.get(key).and_then(Value::as_bool).unwrap_or(false);
+            Ok(Some(MoneroAddress {
+                nettype: result
+                    .get("nettype")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_lowercase(),
+                integrated: flag("integrated"),
+                subaddress: flag("subaddress"),
+            }))
+        }
+        Err((METHOD_NOT_FOUND, _)) => Ok(None),
+        Err((_, message)) => Err(format!(
+            "vérification de l'adresse {address} impossible : {message}"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,6 +795,7 @@ mod tests {
                 password: "y".into(),
                 ssl: true,
                 zmq: None,
+                wallet: None,
             },
         );
         apply_nodes(&mut base, &model, &nodes);
@@ -552,6 +843,7 @@ mod tests {
                 ("password", ""),
             ]),
             Some(&current),
+            Family::Bitcoin,
         )
         .unwrap();
         assert_eq!(node.password, "secret");
@@ -566,6 +858,7 @@ mod tests {
                 ("zmq", "tcp://10.0.0.5:28332"),
             ]),
             Some(&current),
+            Family::Bitcoin,
         )
         .unwrap();
         assert_eq!(node.password, " p w ");
@@ -581,7 +874,7 @@ mod tests {
             ("user", "rpc"),
             ("password", "pw"),
         ];
-        assert!(from_form(&form(&ok), None).is_ok());
+        assert!(from_form(&form(&ok), None, Family::Bitcoin).is_ok());
         for (key, bad) in [
             ("host", ""),
             ("host", "a b"),
@@ -598,14 +891,14 @@ mod tests {
             let mut f = form(&ok);
             f.insert(key.into(), bad.into());
             assert!(
-                from_form(&f, None).is_err(),
+                from_form(&f, None, Family::Bitcoin).is_err(),
                 "{key}={bad:?} should be refused"
             );
         }
         let mut f = form(&ok);
         f.insert("password".into(), String::new());
         assert!(
-            from_form(&f, None).is_err(),
+            from_form(&f, None, Family::Bitcoin).is_err(),
             "password required when none is known"
         );
         for bad in [
@@ -619,10 +912,101 @@ mod tests {
             let mut f = form(&ok);
             f.insert("zmq".into(), bad.into());
             assert!(
-                from_form(&f, None).is_err(),
+                from_form(&f, None, Family::Bitcoin).is_err(),
                 "zmq={bad:?} should be refused"
             );
         }
+    }
+
+    fn monero_base() -> (Value, Model) {
+        let base = json!({"pools": [
+            {"id": "xmr-pplns", "coin": "monero", "address": "4A", "ports": {"3092": {}},
+             "paymentProcessing": {"payoutScheme": "PPLNS"},
+             "daemons": [{"host": "127.0.0.1", "port": 18081},
+                         {"host": "127.0.0.1", "port": 18082, "category": "wallet"}]}
+        ]});
+        let model = Model::from_base(&base).unwrap();
+        (base, model)
+    }
+
+    #[test]
+    fn a_monero_coin_has_a_node_and_a_wallet_service() {
+        let (mut base, model) = monero_base();
+        let node = read_node(&base, &model, "monero").unwrap();
+        assert_eq!((node.host.as_str(), node.port), ("127.0.0.1", 18081));
+        assert_eq!(
+            node.wallet,
+            Some(WalletAccess {
+                host: "127.0.0.1".into(),
+                port: 18082
+            })
+        );
+        assert_eq!(pool_address(&base, &model, "monero").as_deref(), Some("4A"));
+
+        let typed = from_form(
+            &form(&[
+                ("host", "10.0.0.7"),
+                ("port", "18081"),
+                ("wallet_host", "10.0.0.8"),
+                ("wallet_port", "18083"),
+                // ignored for this family
+                ("user", "someone"),
+                ("password", "secret"),
+                ("zmq", "tcp://10.0.0.7:18083"),
+            ]),
+            Some(&node),
+            Family::Cryptonote,
+        )
+        .unwrap();
+        assert!(typed.user.is_empty() && typed.password.is_empty() && typed.zmq.is_none());
+
+        let mut nodes = Nodes::new();
+        nodes.insert("monero".into(), typed);
+        apply_nodes(&mut base, &model, &nodes);
+        let daemons = base["pools"][0]["daemons"].as_array().unwrap();
+        assert_eq!(daemons[0], json!({"host": "10.0.0.7", "port": 18081}));
+        assert_eq!(
+            daemons[1],
+            json!({"host": "10.0.0.8", "port": 18083, "category": "wallet"})
+        );
+    }
+
+    #[test]
+    fn a_monero_form_needs_two_different_services() {
+        let ok = [
+            ("host", "10.0.0.7"),
+            ("port", "18081"),
+            ("wallet_host", "10.0.0.7"),
+            ("wallet_port", "18082"),
+        ];
+        assert!(from_form(&form(&ok), None, Family::Cryptonote).is_ok());
+        for (name, bad) in [
+            ("wallet_host", ""),
+            ("wallet_port", "0"),
+            ("wallet_port", "18081"),
+            ("host", "not a host"),
+        ] {
+            let mut f = form(&ok);
+            f.insert(name.into(), bad.into());
+            assert!(
+                from_form(&f, None, Family::Cryptonote).is_err(),
+                "{name}={bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wallet_entry_is_not_serialised_for_the_bitcoin_family() {
+        let node = NodeAccess {
+            host: "h".into(),
+            port: 1,
+            ..Default::default()
+        };
+        assert!(!serde_json::to_string(&node).unwrap().contains("wallet"));
+        // a nodes file written before the Monero family existed is still read
+        let old: NodeAccess =
+            serde_json::from_str(r#"{"host":"h","port":1,"user":"u","password":"p"}"#).unwrap();
+        assert_eq!(old.wallet, None);
     }
 
     #[test]

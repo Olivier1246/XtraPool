@@ -9,7 +9,7 @@ Service d'administration de la pool, en Rust. Une page protégée par mot de pas
 
 Aucune de ces opérations ne demande de modifier un fichier.
 
-Il ne parle jamais aux mineurs et n'envoie aucun ordre aux portefeuilles : ses seules demandes à un nœud sont des questions de lecture (`getblockchaininfo`, `getnetworkinfo`, `validateaddress`, `getaddressinfo`), pour vérifier un accès et des adresses avant de les appliquer. Il modifie le fichier de configuration de Miningcore, redémarre Miningcore, vérifie le résultat et revient en arrière si la vérification échoue.
+Il ne parle jamais aux mineurs et n'envoie aucun ordre aux portefeuilles : ses seules demandes à un nœud sont des questions de lecture (`getblockchaininfo`, `getnetworkinfo`, `validateaddress`, `getaddressinfo` ; pour la famille Monero `get_info` au nœud, `get_address` et `validate_address` au service de portefeuille), pour vérifier un accès et des adresses avant de les appliquer. Il modifie le fichier de configuration de Miningcore, redémarre Miningcore, vérifie le résultat et revient en arrière si la vérification échoue.
 
 État : version 0.1.0, testée les 07 et 08/12/2026 sur le laboratoire regtest (Miningcore fork NINJAK1DD v0.4.0-rc.3). Installée le 08/12/2026 sur un premier serveur réel (Ubuntu 26.04.1, réseau local) : Bitcoin y a été ajouté depuis la page et Miningcore redémarré par le service ; aucun mineur n'y a encore été connecté. Détail : `installation/README.md`, point 8 bis.
 
@@ -54,9 +54,9 @@ Règles particulières (établies par test, voir `Specification_activation_monna
 
 ## Ajouter une monnaie
 
-Page « Ajouter une monnaie » (`/admin/coins/new`), ajoutée le 08/12/2026. Le formulaire demande : la monnaie (liste tirée de `coins.json` de Miningcore), l'accès à son nœud, l'adresse de la pool, les frais et leur adresse, l'adresse d'écoute, puis pour chaque mode coché (solo, PPLNS) le port de minage, les difficultés et le paiement minimum.
+Page « Ajouter une monnaie » (`/admin/coins/new`), ajoutée le 08/12/2026. Elle demande d'abord la monnaie (liste tirée de `coins.json` de Miningcore, rangée par famille), puis affiche le formulaire de sa famille. Pour la famille Bitcoin, décrite ici, le formulaire demande : l'accès à son nœud, l'adresse de la pool, les frais et leur adresse, l'adresse d'écoute, puis pour chaque mode coché (solo, PPLNS) le port de minage, les difficultés et le paiement minimum.
 
-- **Monnaies proposées** : celles de la famille « bitcoin » de Miningcore (149 des 225 définitions du fork : Bitcoin, Litecoin, Dogecoin et leurs dérivés), minées séparément. C'est la famille dont la disposition des pools a été essayée sur le laboratoire.
+- **Monnaies proposées** : celles des familles « bitcoin » (149 des 225 définitions du fork : Bitcoin, Litecoin, Dogecoin et leurs dérivés) et « cryptonote » (7 définitions : Monero et ses dérivés) de Miningcore, minées séparément. Ce sont les deux familles dont la disposition des pools a été essayée sur le laboratoire. Les 69 autres définitions (familles Ethereum, Kaspa, Equihash, ProgPow…) ne sont pas proposées.
 - **Rien n'est écrit dans la configuration de référence.** Les pools créées sont gardées dans `pools.json` (dossier d'état du service) avec le nom d'affichage de la monnaie, et ajoutées à la suite à chaque génération.
 - **Avant tout redémarrage**, le service interroge le nœud : il doit répondre, reconnaître l'adresse de la pool et celle des frais. Le nœud indique aussi la forme de l'adresse de la pool : seules une adresse classique d'une clé (P2PKH) et une adresse bech32 d'une clé (P2WPKH) sont acceptées, parce que ce sont les deux que Miningcore décode correctement pour cette famille (lu dans son code : `BitcoinUtils.cs`). Pour une adresse bech32, `addressType` et `bechPrefix` sont renseignés automatiquement.
 - **L'adresse de la pool doit appartenir au portefeuille du nœud** dès qu'un mode où la pool détient les récompenses est coché (PPLNS, ou solo non direct). Miningcore se contente d'un avertissement dans ce cas ; le service refuse, parce que la pool ne pourrait pas payer.
@@ -83,6 +83,57 @@ Essais sur le laboratoire, à travers nginx, sur une installation neuve (configu
 | Même cas pour une première monnaie (contrôle réglé à 30 s pour l'essai) | Configuration retirée, Miningcore à l'arrêt, rien d'enregistré |
 
 **Constat : rien ne vérifie que le nœud est bien celui de la monnaie choisie.** Sur le laboratoire, « Dogecoin » pointé sur le nœud Bitcoin a été accepté, par le service comme par Miningcore. La page affiche le nom que le nœud se donne (« Satoshi », « LitecoinCore »…) pour aider à le remarquer ; une monnaie ajoutée par erreur se retire par la page ci-dessous.
+
+### Monero et sa famille (cryptonote)
+
+Ajouté le 08/12/2026. La page demande d'abord la monnaie, puis affiche le formulaire de sa famille. Pour Monero :
+
+- **Deux programmes au lieu d'un** : le nœud (`monerod`) et un service de portefeuille séparé (`monero-wallet-rpc`) qui tient ouvert le portefeuille de la pool. Le formulaire demande l'adresse et le port de chacun.
+- **Ni identifiant ni mot de passe.** L'option `--rpc-login` de ces programmes utilise une identification (« digest ») que Miningcore ne sait pas faire : son code n'envoie qu'une identification « basic », et le service de portefeuille l'a refusée sur le laboratoire (401). Le nœud et le service de portefeuille se lancent donc sans cette option, et ne doivent être joignables que par le serveur de la pool. **Le service de portefeuille peut dépenser les fonds de la pool : ne jamais l'exposer à un réseau ouvert.**
+- **L'adresse de la pool est l'adresse principale du portefeuille ouvert par le service** : Miningcore exige exactement celle-là (ni sous-adresse, ni adresse intégrée). Si l'adresse saisie est différente, la page refuse et affiche celle du portefeuille.
+- **Modes** : solo et PPLNS. Il n'y a pas de solo direct : en solo, la récompense arrive à la pool, qui la reverse au mineur.
+- **Difficultés** : des nombres entiers, de 1 à 42 524 428 (bornes lues dans le code du fork).
+- Les réglages non demandés reprennent ceux de l'exemple `examples/monero_pool.json` du fork. Les deux pools de la monnaie partagent leurs machines RandomX (`randomXRealm`). Le minimum de paiement vaut aussi pour les adresses portant un identifiant de paiement (`minimumPaymentToPaymentId`) : sans ce réglage, Miningcore leur paierait n'importe quel montant.
+- Identifiants des pools : `xmr-solo`, `xmr-pplns`.
+
+Contrôles faits avant tout redémarrage (questions de lecture uniquement) :
+
+| Contrôle | Refus si |
+| --- | --- |
+| Le nœud répond (`get_info`) | injoignable, port qui n'est pas celui d'un nœud, identifiant demandé |
+| Réseau du nœud | autre que mainnet, stagenet ou testnet (Miningcore s'arrête sinon) |
+| Synchronisation | le nœud n'a pas fini de se synchroniser |
+| Pairs | le nœud n'est connecté à aucun autre nœud : Miningcore attend qu'il le soit avant d'ouvrir le minage |
+| Le service de portefeuille répond (`get_address`) | injoignable, port qui n'est pas celui du service, aucun portefeuille ouvert |
+| Adresse de la pool | différente de l'adresse principale du portefeuille |
+| Adresses de la pool et des frais (`validate_address`) | invalide, ou d'un autre réseau que celui du nœud |
+
+Essais sur le laboratoire, à travers nginx (Monero 0.18.3.1, paquet Ubuntu ; chaîne de test privée) :
+
+| Essai | Résultat |
+| --- | --- |
+| Port du portefeuille donné comme nœud ; port fermé donné comme portefeuille ; même port pour les deux | Refusé avec la raison, rien de changé |
+| Adresse de la pool qui n'est pas celle du portefeuille | Refusé ; l'adresse du portefeuille est affichée |
+| Adresse des frais d'un autre réseau | Refusé |
+| Difficulté non entière | Refusé |
+| Nœud éteint ; nœud sans pair ; réseau de test privé interrogé directement | Refusé avant tout redémarrage |
+| Sans le contrôle des pairs (version d'essai), nœud sans pair | Miningcore attend ; échec après 150 s, retour arrière, les 4 pools précédentes de nouveau servies |
+| Ajout de Monero, solo + PPLNS, 1 % de frais | Ajouté en 5,9 s ; 6 pools servies |
+| Minage sur les deux ports (mineur de test, bibliothèque RandomX du système) | Parts acceptées ; 12 blocs en PPLNS et 5 en solo confirmés après 60 confirmations, 3 blocs orphelins (deux candidats à la même hauteur) |
+| Soldes | 99 % au mineur, 1 % à l'adresse des frais, après une retenue de 0,03 XMR par bloc que Miningcore garde pour les frais de transaction |
+| Paiements (reprise des paiements ordonnée dans la base du laboratoire) | Envoyés par le service de portefeuille : 417,56 et 173,98 XMR reçus par le portefeuille du mineur, 4,22 et 1,76 XMR par celui des frais, mêmes transactions que dans la base |
+| Retrait de Monero avec des blocs en attente | Refusé |
+| Page « Accès aux nœuds » : saisie identique ; service de portefeuille d'un autre portefeuille ; changement valide | « Aucun changement » ; refusé ; appliqué en 5,8 s |
+| Après ces changements : ajout puis retrait d'une monnaie de la famille Bitcoin | Ajoutée en 6,0 s, retirée en 6,5 s |
+
+**Ce que le laboratoire ne reproduit pas.** Miningcore refuse le réseau de test privé de Monero (« fakechain »), n'ouvre le minage que si le nœud a un pair, et ne paie que s'il en a au moins deux. Le nœud du laboratoire est seul sur un réseau privé : un relais (`outils-labo/xmr_relay.py`) placé devant lui présente ce réseau comme « mainnet » et annonce deux pairs. Tout le reste passe sans modification. Ces trois contrôles de Miningcore n'ont donc pas été franchis avec un vrai réseau.
+
+À savoir pour l'exploitation :
+
+- **Les paiements Monero ne partent que si le nœud a au moins deux pairs** (lu dans le code du fork ; son message d'erreur dit « 4 required »).
+- Un bloc est confirmé après 60 confirmations.
+- Miningcore utilisait 559 Mo de mémoire sur le laboratoire avec 6 pools dont les 2 pools Monero. La part de Monero n'a pas été isolée.
+- Les autres monnaies de la famille (7 définitions dans le fork) sont proposées mais n'ont pas été essayées.
 
 ## Retirer une monnaie
 
@@ -114,6 +165,7 @@ Page « Accès aux nœuds » (`/admin/nodes`), ajoutée le 08/12/2026 : pour cha
 - **Avant tout redémarrage, le service interroge lui-même le nœud.** Adresse fausse, port faux, mot de passe refusé, serveur non autorisé par le nœud : le changement est refusé avec la raison, sans toucher à Miningcore ni aux mineurs.
 - Ensuite : même séquence que pour les cases à cocher (écriture, redémarrage, contrôle, retour arrière automatique). En cas d'échec, l'accès précédent est rétabli dans `nodes.json`.
 - **Connexion chiffrée** : depuis le 08/12/2026 le service a un client TLS et interroge aussi le nœud à l'avance dans ce cas. Le certificat est vérifié avec les autorités de certification du serveur, comme le fait Miningcore.
+- **Monero et sa famille** : le formulaire demande l'adresse et le port du nœud et ceux du service de portefeuille, sans identifiant. Avant d'appliquer, le service vérifie que le nœud répond et que le portefeuille ouvert par le service de portefeuille est bien celui de la pool. La connexion chiffrée n'est proposée que vers le nœud et n'a pas été essayée pour cette famille.
 
 Essais sur le laboratoire, à travers nginx :
 
@@ -127,7 +179,7 @@ Essais sur le laboratoire, à travers nginx :
 | Décocher puis recocher Dogecoin après un changement d'accès | L'accès saisi est conservé |
 | Même saisie une seconde fois | « Aucun changement », pas de redémarrage |
 
-Non couvert : les monnaies à service de portefeuille séparé.
+Non couvert : les monnaies à service de portefeuille séparé autres que la famille Monero (Beam, Conceal).
 
 ## Durée réelle d'un redémarrage
 
@@ -140,7 +192,7 @@ Mesures complémentaires du même jour, pendant les essais d'ajout de monnaie : 
 ## Compilation
 
 ```bash
-cargo test                # 36 tests
+cargo test                # 41 tests
 cargo build --release     # binaire : target/release/xtrapool-admin
 ```
 
@@ -208,8 +260,10 @@ Par construction :
 - Quand la commande de redémarrage échoue, la page affiche son message (par exemple `Failed to restart miningcore.service: Access denied`).
 - Sessions en mémoire : redémarrer le service déconnecte l'administrateur.
 - Un seul compte administrateur.
-- Ajout de monnaie : famille « bitcoin » seulement, minage séparé seulement. Le minage fusionné et les autres familles (Cryptonote, Ethereum…) se déclarent encore dans la configuration de référence, à la main.
-- Ajout de monnaie essayé avec Bitcoin, Litecoin et Dogecoin sur regtest ; les 146 autres monnaies de la liste ne l'ont pas été. Les adresses au format « cashaddr » de Bitcoin Cash ne sont pas prises en charge par le formulaire.
+- Ajout de monnaie : familles « bitcoin » et « cryptonote » seulement, minage séparé seulement. Le minage fusionné et les autres familles (Ethereum, Kaspa, Equihash…) se déclarent encore dans la configuration de référence, à la main.
+- Une monnaie absente de `coins.json` de Miningcore ne peut pas être ajoutée depuis la page.
+- Monero : essayé sur une chaîne de test privée derrière un relais de laboratoire, pas sur le vrai réseau ni sur son réseau de test public (voir plus haut). Connexion chiffrée vers le nœud non essayée.
+- Ajout de monnaie essayé avec Bitcoin, Litecoin, Dogecoin et Monero sur des chaînes de test ; les autres monnaies de la liste ne l'ont pas été (une monnaie Bitcoin de la liste a servi à vérifier le formulaire, pointée sur le nœud Bitcoin du laboratoire). Les adresses au format « cashaddr » de Bitcoin Cash ne sont pas prises en charge par le formulaire.
 - Pas d'écran de modification d'une monnaie ajoutée, et pas de contrôle que le nœud est celui de la monnaie choisie (voir plus haut).
 - Sous systemd, le service doit pouvoir lire les autorités de certification du système et `coins.json` : l'unité fournie ne l'empêche pas, mais ce n'a pas été essayé (pas de systemd sur le laboratoire).
 - Les commentaires de `config.base.json` ne sont pas recopiés dans `config.json`.
@@ -233,8 +287,8 @@ Par construction :
 | --- | --- |
 | `src/rules.rs` | Règles pures : états des monnaies → configuration Miningcore. Tests unitaires. |
 | `src/ops.rs` | Fichiers, lectures en base, redémarrage, contrôle, retour arrière. |
-| `src/nodes.rs` | Accès aux nœuds : fichier `nodes.json`, contrôle de la saisie, interrogation du nœud (avec ou sans TLS), forme des adresses. Tests unitaires. |
-| `src/coins.rs` | Monnaies ajoutées depuis la page : fichier `pools.json`, contrôle du formulaire, construction des pools. Tests unitaires. |
+| `src/nodes.rs` | Accès aux nœuds : fichier `nodes.json`, contrôle de la saisie, interrogation du nœud (avec ou sans TLS), forme des adresses ; pour la famille Monero, interrogation du nœud et du service de portefeuille. Tests unitaires. |
+| `src/coins.rs` | Monnaies ajoutées depuis la page : fichier `pools.json`, famille de chaque monnaie, contrôle du formulaire, construction des pools. Tests unitaires. |
 | `src/main.rs` | Serveur web, sessions, pages. |
 | `admin.example.json` | Modèle de réglages. |
 | `lab/` | Scripts utilisés pour le test sur le laboratoire. |

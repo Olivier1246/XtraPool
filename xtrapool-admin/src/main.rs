@@ -15,12 +15,13 @@ mod rules;
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
-use axum::extract::{Form, Request, State as AxumState};
+use axum::extract::{Form, Query, Request, State as AxumState};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
+use nodes::Family;
 use ops::{DrainInfo, Outcome, Settings, State};
 use rules::{next_state, CoinState, Model};
 use serde_json::Value;
@@ -648,31 +649,58 @@ async fn nodes_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Re
     for coin in &view.model.coins {
         let node = nodes::read_node(&view.base, &view.model, coin).unwrap_or_default();
         let pools: Vec<&str> = view.model.pools_of(coin).map(|p| p.id.as_str()).collect();
-        forms.push_str(&format!(
-            r#"<form method="post" action="/admin/nodes" class="node">
-<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="coin" value="{coin}">
-<h2>{label}</h2><p class="muted">Pools concernées : {pools}</p>
-<p><label>Adresse du nœud (nom ou adresse IP)<br><input type="text" name="host" value="{host}" required maxlength="253"></label></p>
+        let port = |port: u16| {
+            if port == 0 {
+                String::new()
+            } else {
+                port.to_string()
+            }
+        };
+        // A coin whose pools have a separate wallet service is of the Monero family.
+        let fields = match &node.wallet {
+            Some(wallet) => format!(
+                r#"<p><label>Adresse du nœud (nom ou adresse IP)<br><input type="text" name="host" value="{host}" required maxlength="253"></label></p>
+<p><label>Port RPC du nœud<br><input type="text" name="port" value="{port}" required inputmode="numeric" maxlength="5"></label></p>
+<p><label class="row"><input type="checkbox" name="ssl" value="on"{ssl}> Connexion chiffrée (TLS) vers le nœud, certificat vérifié</label></p>
+<p><label>Adresse du service de portefeuille<br><input type="text" name="wallet_host" value="{wallet_host}" required maxlength="253"></label></p>
+<p><label>Port du service de portefeuille<br><input type="text" name="wallet_port" value="{wallet_port}" required inputmode="numeric" maxlength="5"></label></p>
+<p class="muted">Famille Monero : ni identifiant ni mot de passe (voir la note en haut de page).</p>"#,
+                host = esc(&node.host),
+                port = port(node.port),
+                ssl = if node.ssl { " checked" } else { "" },
+                wallet_host = esc(&wallet.host),
+                wallet_port = port(wallet.port),
+            ),
+            None => format!(
+                r#"<p><label>Adresse du nœud (nom ou adresse IP)<br><input type="text" name="host" value="{host}" required maxlength="253"></label></p>
 <p><label>Port RPC<br><input type="text" name="port" value="{port}" required inputmode="numeric" maxlength="5"></label></p>
 <p><label>Identifiant RPC<br><input type="text" name="user" value="{user}" required maxlength="128" autocomplete="off"></label></p>
 <p><label>Mot de passe RPC<br><input type="password" name="password" placeholder="inchangé si laissé vide" maxlength="256" autocomplete="new-password"></label></p>
 <p><label class="row"><input type="checkbox" name="ssl" value="on"{ssl}> Connexion chiffrée (TLS), certificat vérifié</label></p>
-<p><label>Annonce des blocs par ZMQ (facultatif)<br><input type="text" name="zmq" value="{zmq}" placeholder="tcp://adresse:port" maxlength="270"></label></p>
+<p><label>Annonce des blocs par ZMQ (facultatif)<br><input type="text" name="zmq" value="{zmq}" placeholder="tcp://adresse:port" maxlength="270"></label></p>"#,
+                host = esc(&node.host),
+                port = port(node.port),
+                user = esc(&node.user),
+                ssl = if node.ssl { " checked" } else { "" },
+                zmq = esc(node.zmq.as_deref().unwrap_or_default()),
+            ),
+        };
+        forms.push_str(&format!(
+            r#"<form method="post" action="/admin/nodes" class="node">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="coin" value="{coin}">
+<h2>{label}</h2><p class="muted">Pools concernées : {pools}</p>
+{fields}
 <p class="row"><button type="submit">Vérifier et appliquer</button></p></form>"#,
             coin = esc(coin),
             label = esc(&app.settings.label(&view.model, coin)),
             pools = esc(&pools.join(", ")),
-            host = esc(&node.host),
-            port = if node.port == 0 { String::new() } else { node.port.to_string() },
-            user = esc(&node.user),
-            ssl = if node.ssl { " checked" } else { "" },
-            zmq = esc(node.zmq.as_deref().unwrap_or_default()),
         ));
     }
     let body = format!(
         r#"<header><h1>Accès aux nœuds</h1><p><a href="/admin/">Retour</a></p></header>
 <div class="note">Pour Bitcoin, Litecoin et Dogecoin, le portefeuille de la pool est celui du nœud : ce réglage vaut pour les deux.
 Le mot de passe enregistré n'est jamais affiché.<br>
+Pour Monero et sa famille, le portefeuille est un service à part, et ni lui ni le nœud ne peuvent être protégés par leur option <code>--rpc-login</code> : Miningcore ne sait pas s'y identifier. Ils ne doivent être joignables que par ce serveur.<br>
 « Vérifier et appliquer » interroge d'abord le nœud ; s'il ne répond pas, rien n'est changé.
 Sinon Miningcore est redémarré, ce qui <strong>déconnecte tous les mineurs, de quelques secondes à une minute environ</strong>, puis contrôlé ; en cas d'échec, l'accès précédent est rétabli.
 Avec une connexion chiffrée, le certificat du nœud doit être reconnu par ce serveur.</div>
@@ -731,7 +759,11 @@ async fn nodes_save(
     let mut current_base = raw_base.clone();
     nodes::apply_nodes(&mut current_base, &model, &saved);
     let current = nodes::read_node(&current_base, &model, &coin);
-    let node = match nodes::from_form(&form, current.as_ref()) {
+    let family = match current.as_ref().and_then(|c| c.wallet.as_ref()) {
+        Some(_) => Family::Cryptonote,
+        None => Family::Bitcoin,
+    };
+    let node = match nodes::from_form(&form, current.as_ref(), family) {
         Ok(n) => n,
         Err(e) => return refused(&e),
     };
@@ -743,7 +775,16 @@ async fn nodes_save(
             "L'accès saisi est identique à l'accès en place. Rien n'a été modifié.",
         );
     }
-    let probe_step = match nodes::probe(&node).await {
+    let probed = match family {
+        Family::Bitcoin => nodes::probe(&node).await,
+        Family::Cryptonote => {
+            let address = nodes::pool_address(&current_base, &model, &coin).unwrap_or_default();
+            monero_access_check(&node, &address)
+                .await
+                .map(|steps| steps.join(" "))
+        }
+    };
+    let probe_step = match probed {
         Ok(text) => text,
         Err(e) => {
             return refused(&format!(
@@ -786,7 +827,70 @@ async fn nodes_save(
 
 // ------------------------------------------------------------------ add a coin
 
-/// The "add a coin" form. `values` refills what was typed when the form comes back with
+/// Questions asked to a Monero-family node and to its wallet service before Miningcore is
+/// touched: both must answer, and the wallet opened by the service must be the pool's.
+async fn monero_access_check(
+    node: &nodes::NodeAccess,
+    pool_address: &str,
+) -> Result<Vec<String>, String> {
+    let wallet = node
+        .wallet
+        .as_ref()
+        .ok_or("service de portefeuille non renseigné")?;
+    let state = nodes::monero_probe(node).await?;
+    let network = if state.nettype.is_empty() {
+        String::new()
+    } else {
+        format!("réseau « {} », ", state.nettype)
+    };
+    let mut steps = vec![format!("Nœud joint : {network}hauteur {}.", state.height)];
+    let held = nodes::monero_wallet_address(wallet).await?;
+    if held != pool_address {
+        return Err(format!(
+            "l'adresse de la pool doit être l'adresse principale du portefeuille ouvert par le service de portefeuille, qui est {held}"
+        ));
+    }
+    steps.push(
+        "Service de portefeuille joint : l'adresse de la pool est l'adresse principale de son portefeuille."
+            .to_string(),
+    );
+    Ok(steps)
+}
+
+/// The checks of a Monero-family coin before it is added.
+async fn monero_checks(new: &coins::NewCoin) -> Result<Vec<String>, String> {
+    let mut steps = monero_access_check(&new.node, &new.address).await?;
+    let wallet = new
+        .node
+        .wallet
+        .as_ref()
+        .ok_or("service de portefeuille non renseigné")?;
+    let network = nodes::monero_probe(&new.node).await?.nettype;
+    let mut addresses = vec![("Adresse de la pool", &new.address)];
+    if let Some(fee_address) = &new.fee_address {
+        addresses.push(("Adresse des frais", fee_address));
+    }
+    for (label, address) in addresses {
+        match nodes::monero_validate(wallet, address).await? {
+            Some(info) => {
+                if !network.is_empty() && !info.nettype.is_empty() && info.nettype != network {
+                    return Err(format!(
+                        "l'adresse {address} est une adresse du réseau « {} », alors que le nœud est sur « {network} »",
+                        info.nettype
+                    ));
+                }
+                steps.push(format!("{label} : valide."));
+            }
+            None => steps.push(format!(
+                "{label} : non vérifiée, le service de portefeuille ne sait pas valider une adresse."
+            )),
+        }
+    }
+    Ok(steps)
+}
+
+/// The "add a coin" pages. Without a coin in `values`: the choice of the coin. With one:
+/// the form of its family. `values` refills what was typed when the form comes back with
 /// an error; the RPC password is never sent back.
 fn coin_form(
     csrf: &str,
@@ -807,25 +911,48 @@ fn coin_form(
             ""
         }
     };
-    let mut choices: Vec<(&String, &coins::CoinDef)> = defs
-        .iter()
-        .filter(|(id, _)| !model.coins.contains(id))
-        .collect();
-    choices.sort_by_key(|(id, def)| (def.name.to_lowercase(), id.to_string()));
-    let mut options = String::from(r#"<option value="">— choisir —</option>"#);
-    for (id, def) in choices {
-        options.push_str(&format!(
-            r#"<option value="{id}"{selected}>{name} ({symbol}) — {id}</option>"#,
-            id = esc(id),
-            name = esc(&def.name),
-            symbol = esc(&def.symbol),
-            selected = if values.get("coin") == Some(id) {
-                " selected"
-            } else {
-                ""
-            },
-        ));
-    }
+    let error = error
+        .map(|e| format!(r#"<div class="note bad">{}</div>"#, esc(e)))
+        .unwrap_or_default();
+    let chosen = values
+        .get("coin")
+        .and_then(|id| defs.get(id).map(|def| (id, def)))
+        .filter(|(id, _)| !model.coins.contains(id));
+
+    let Some((coin, def)) = chosen else {
+        // First step: which coin.
+        let mut choices: Vec<(&String, &coins::CoinDef)> = defs
+            .iter()
+            .filter(|(id, _)| !model.coins.contains(id))
+            .collect();
+        choices.sort_by_key(|(id, def)| (def.name.to_lowercase(), id.to_string()));
+        let group = |family: Family, label: &str| {
+            let mut options = String::new();
+            for (id, def) in choices.iter().filter(|(_, d)| d.family == family) {
+                options.push_str(&format!(
+                    r#"<option value="{id}">{name} ({symbol}) — {id}</option>"#,
+                    id = esc(id),
+                    name = esc(&def.name),
+                    symbol = esc(&def.symbol),
+                ));
+            }
+            format!(r#"<optgroup label="{label}">{options}</optgroup>"#)
+        };
+        let body = format!(
+            r#"<header><h1>Ajouter une monnaie</h1><p><a href="/admin/">Retour</a></p></header>
+{error}
+<div class="note">Monnaies proposées : celles des familles « bitcoin » (Bitcoin, Litecoin, Dogecoin et leurs dérivés) et « cryptonote » (Monero et ses dérivés) de Miningcore, minées séparément. Le minage fusionné n'est pas créé ici.<br>
+Essayées sur le laboratoire : Bitcoin, Litecoin, Dogecoin et Monero.</div>
+<form method="get" action="/admin/coins/new">
+<p><label>Monnaie<br><select name="coin" required><option value="">— choisir —</option>{bitcoin}{cryptonote}</select></label></p>
+<p class="row"><button type="submit">Continuer</button></p>
+</form>"#,
+            bitcoin = group(Family::Bitcoin, "Famille Bitcoin"),
+            cryptonote = group(Family::Cryptonote, "Famille Monero (cryptonote)"),
+        );
+        return page("Ajouter une monnaie", &body).into_response();
+    };
+
     let mode = |prefix: &str, title: &str, extra: &str| {
         format!(
             r#"<fieldset><legend><label class="row"><input type="checkbox" name="{prefix}" value="on"{on}> {title}</label></legend>
@@ -840,14 +967,15 @@ fn coin_form(
             minpay = value(&format!("{prefix}_minpay")),
         )
     };
-    let solo = mode(
-        "solo",
-        "Mode solo",
-        &format!(
-            r#"<p><label class="row"><input type="checkbox" name="direct_solo" value="on"{}> Solo direct (Bitcoin seulement) : le bloc paie le mineur directement, la pool ne détient rien</label></p>"#,
+    let direct_solo = if coin == "bitcoin" {
+        format!(
+            r#"<p><label class="row"><input type="checkbox" name="direct_solo" value="on"{}> Solo direct : le bloc paie le mineur directement, la pool ne détient rien</label></p>"#,
             checked("direct_solo")
-        ),
-    );
+        )
+    } else {
+        String::new()
+    };
+    let solo = mode("solo", "Mode solo", &direct_solo);
     let pplns = mode(
         "pplns",
         "Mode PPLNS",
@@ -857,44 +985,76 @@ fn coin_form(
             or("pplns_factor", "2")
         ),
     );
-    let error = error
-        .map(|e| format!(r#"<div class="note bad">{}</div>"#, esc(e)))
-        .unwrap_or_default();
-    let body = format!(
-        r#"<header><h1>Ajouter une monnaie</h1><p><a href="/admin/">Retour</a></p></header>
-{error}
-<div class="note">Monnaies proposées : celles de la famille « bitcoin » de Miningcore (Bitcoin, Litecoin, Dogecoin et leurs dérivés), minées séparément. Le minage fusionné n'est pas créé ici.<br>
-« Vérifier et ajouter » interroge d'abord le nœud et lui fait contrôler les adresses ; au moindre refus, rien n'est changé.
-Sinon Miningcore est redémarré, ce qui <strong>déconnecte tous les mineurs, de quelques secondes à une minute environ</strong>, puis contrôlé ; en cas d'échec, la monnaie n'est pas ajoutée et l'état précédent est rétabli.</div>
-<style>fieldset{{border:1px solid #8885;margin:1rem 0;padding:.2rem 1rem}}</style>
-<form method="post" action="/admin/coins/new">
-<input type="hidden" name="csrf" value="{csrf}">
-<h2>Monnaie</h2>
-<p><label>Monnaie<br><select name="coin" required>{options}</select></label></p>
-<h2>Nœud de la monnaie</h2>
+    let (note, access, address_label, address_hint, mining_hint) = match def.family {
+        Family::Bitcoin => (
+            "« Vérifier et ajouter » interroge d'abord le nœud et lui fait contrôler les adresses ; au moindre refus, rien n'est changé.".to_string(),
+            format!(
+                r#"<h2>Nœud de la monnaie</h2>
 <p><label>Adresse du nœud (nom ou adresse IP)<br><input type="text" name="host" value="{host}" required maxlength="253"></label></p>
 <p><label>Port RPC<br><input type="text" name="port" value="{port}" required inputmode="numeric" maxlength="5"></label></p>
 <p><label>Identifiant RPC<br><input type="text" name="user" value="{user}" required maxlength="128" autocomplete="off"></label></p>
 <p><label>Mot de passe RPC<br><input type="password" name="password" required maxlength="256" autocomplete="new-password"></label></p>
 <p><label class="row"><input type="checkbox" name="ssl" value="on"{ssl}> Connexion chiffrée (TLS), certificat vérifié</label></p>
-<p><label>Annonce des blocs par ZMQ (facultatif)<br><input type="text" name="zmq" value="{zmq}" placeholder="tcp://adresse:port" maxlength="270"></label></p>
+<p><label>Annonce des blocs par ZMQ (facultatif)<br><input type="text" name="zmq" value="{zmq}" placeholder="tcp://adresse:port" maxlength="270"></label></p>"#,
+                host = value("host"),
+                port = value("port"),
+                user = value("user"),
+                ssl = checked("ssl"),
+                zmq = value("zmq"),
+            ),
+            "Adresse de la pool (une adresse du portefeuille du nœud)",
+            "Deux formes sont acceptées : adresse classique d'une clé (P2PKH) ou adresse bech32 d'une clé (P2WPKH). Le nœud dit laquelle.",
+            "",
+        ),
+        Family::Cryptonote => (
+            "« Vérifier et ajouter » interroge d'abord le nœud et le service de portefeuille ; au moindre refus, rien n'est changé.<br>
+<strong>Le nœud et le service de portefeuille doivent être lancés sans identifiant</strong> (sans <code>--rpc-login</code>) : Miningcore ne sait pas s'identifier auprès des programmes de cette famille. Ils ne doivent être joignables que par ce serveur.".to_string(),
+            format!(
+                r#"<h2>Nœud de la monnaie</h2>
+<p><label>Adresse du nœud (nom ou adresse IP)<br><input type="text" name="host" value="{host}" required maxlength="253"></label></p>
+<p><label>Port RPC du nœud<br><input type="text" name="port" value="{port}" required inputmode="numeric" maxlength="5"></label></p>
+<p><label class="row"><input type="checkbox" name="ssl" value="on"{ssl}> Connexion chiffrée (TLS) vers le nœud, certificat vérifié</label></p>
+<h2>Service de portefeuille</h2>
+<p class="muted">Programme séparé du nœud (pour Monero : <code>monero-wallet-rpc</code>), qui tient ouvert le portefeuille de la pool.</p>
+<p><label>Adresse du service de portefeuille<br><input type="text" name="wallet_host" value="{wallet_host}" required maxlength="253"></label></p>
+<p><label>Port du service de portefeuille<br><input type="text" name="wallet_port" value="{wallet_port}" required inputmode="numeric" maxlength="5"></label></p>"#,
+                host = value("host"),
+                port = value("port"),
+                ssl = checked("ssl"),
+                wallet_host = value("wallet_host"),
+                wallet_port = value("wallet_port"),
+            ),
+            "Adresse de la pool (l'adresse principale du portefeuille ouvert par le service)",
+            "Miningcore exige exactement cette adresse : ni sous-adresse, ni adresse intégrée.",
+            r#"<p class="muted">Pour cette famille, les difficultés sont des nombres entiers, de 1 à 42 524 428.</p>"#,
+        ),
+    };
+    let body = format!(
+        r#"<header><h1>Ajouter une monnaie</h1><p><a href="/admin/">Retour</a></p></header>
+{error}
+<div class="note">{note}
+Sinon Miningcore est redémarré, ce qui <strong>déconnecte tous les mineurs, de quelques secondes à une minute environ</strong>, puis contrôlé ; en cas d'échec, la monnaie n'est pas ajoutée et l'état précédent est rétabli.</div>
+<style>fieldset{{border:1px solid #8885;margin:1rem 0;padding:.2rem 1rem}}</style>
+<form method="post" action="/admin/coins/new">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="coin" value="{coin}">
+<h2>Monnaie</h2>
+<p>{name} ({symbol}) — {coin} · <a href="/admin/coins/new">changer de monnaie</a></p>
+{access}
 <h2>Adresses</h2>
-<p><label>Adresse de la pool (une adresse du portefeuille du nœud)<br><input type="text" name="address" value="{address}" required maxlength="110" autocomplete="off"></label><br>
-<span class="muted">Deux formes sont acceptées : adresse classique d'une clé (P2PKH) ou adresse bech32 d'une clé (P2WPKH). Le nœud dit laquelle.</span></p>
+<p><label>{address_label}<br><input type="text" name="address" value="{address}" required maxlength="110" autocomplete="off"></label><br>
+<span class="muted">{address_hint}</span></p>
 <p><label>Frais de la pool, en %<br><input type="text" name="fee_percent" value="{fee_percent}" required inputmode="decimal" maxlength="8"></label></p>
 <p><label>Adresse qui reçoit les frais (obligatoire si les frais ne sont pas nuls)<br><input type="text" name="fee_address" value="{fee_address}" maxlength="110" autocomplete="off"></label></p>
 <h2>Minage</h2>
 <p><label>Adresse d'écoute des ports de minage<br><input type="text" name="listen" value="{listen}" required maxlength="253"></label>
 <span class="muted">« * » : toutes les adresses de ce serveur.</span></p>
-{solo}{pplns}
+{mining_hint}{solo}{pplns}
 <p class="row"><button type="submit">Vérifier et ajouter</button></p>
 </form>"#,
         csrf = esc(csrf),
-        host = value("host"),
-        port = value("port"),
-        user = value("user"),
-        ssl = checked("ssl"),
-        zmq = value("zmq"),
+        coin = esc(coin),
+        name = esc(&def.name),
+        symbol = esc(&def.symbol),
         address = value("address"),
         fee_percent = value("fee_percent"),
         fee_address = value("fee_address"),
@@ -903,14 +1063,32 @@ Sinon Miningcore est redémarré, ce qui <strong>déconnecte tous les mineurs, d
     page("Ajouter une monnaie", &body).into_response()
 }
 
-async fn coin_new_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Response {
+async fn coin_new_page(
+    AxumState(app): AxumState<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
     let Some(csrf) = session_csrf(&app, &headers) else {
         return Redirect::to("/admin/login").into_response();
     };
     let loaded = ops::load_base(&app.settings)
         .and_then(|(_, model)| Ok((model, coins::load_coin_defs(&app.settings)?)));
     match loaded {
-        Ok((model, defs)) => coin_form(&csrf, &defs, &model, &HashMap::new(), None),
+        Ok((model, defs)) => {
+            // Only the choice of the coin travels in the address of the page.
+            let mut values = HashMap::new();
+            let mut error = None;
+            if let Some(coin) = query.get("coin").filter(|c| !c.is_empty()) {
+                if defs.contains_key(coin) && !model.coins.contains(coin) {
+                    values.insert("coin".to_string(), coin.clone());
+                } else {
+                    error = Some(
+                        "Monnaie inconnue, d'une famille non prise en charge, ou déjà déclarée.",
+                    );
+                }
+            }
+            coin_form(&csrf, &defs, &model, &values, error)
+        }
         Err(e) => message_page(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Configuration illisible",
@@ -978,7 +1156,11 @@ async fn coin_new_save(
     typed.remove("csrf");
     let back = |text: &str| coin_form(&csrf, &defs, &model, &typed, Some(text));
 
-    let mut new = match nodes::from_form(&form, None)
+    let family = coins::family_of(
+        &defs,
+        form.get("coin").map(String::as_str).unwrap_or_default(),
+    );
+    let mut new = match nodes::from_form(&form, None, family)
         .and_then(|node| coins::from_form(&form, &defs, &model, node))
     {
         Ok(n) => n,
@@ -996,21 +1178,27 @@ async fn coin_new_save(
     // Everything the node can refuse is asked before Miningcore is touched.
     let unchanged = "Rien n'a été changé et Miningcore n'a pas été redémarré";
     let mut first_steps = Vec::new();
-    match nodes::probe(&new.node).await {
-        Ok(text) => first_steps.push(text),
-        Err(e) => return back(&format!("{unchanged} : {e}.")),
-    }
-    let info = match nodes::address_info(&new.node, &new.address).await {
-        Ok(i) => i,
-        Err(e) => return back(&format!("{unchanged} : {e}.")),
-    };
-    let Some(kind) = info.kind else {
-        return back(&format!(
+    if new.family == Family::Cryptonote {
+        match monero_checks(&new).await {
+            Ok(steps) => first_steps = steps,
+            Err(e) => return back(&format!("{unchanged} : {e}.")),
+        }
+    } else {
+        match nodes::probe(&new.node).await {
+            Ok(text) => first_steps.push(text),
+            Err(e) => return back(&format!("{unchanged} : {e}.")),
+        }
+        let info = match nodes::address_info(&new.node, &new.address).await {
+            Ok(i) => i,
+            Err(e) => return back(&format!("{unchanged} : {e}.")),
+        };
+        let Some(kind) = info.kind else {
+            return back(&format!(
             "{unchanged} : l'adresse de la pool est d'une forme que Miningcore ne sait pas payer correctement (adresse de script ou taproot). Utiliser une adresse classique d'une clé (P2PKH) ou bech32 d'une clé (P2WPKH)."
         ));
-    };
-    let holds_rewards = new.pplns.is_some() || (new.solo.is_some() && !new.direct_solo);
-    match info.owned {
+        };
+        let holds_rewards = new.pplns.is_some() || (new.solo.is_some() && !new.direct_solo);
+        match info.owned {
         Some(true) => first_steps
             .push("Adresse de la pool : valide, détenue par le portefeuille du nœud.".to_string()),
         Some(false) if holds_rewards => {
@@ -1027,13 +1215,14 @@ async fn coin_new_save(
                 .to_string(),
         ),
     }
-    if let Some(fee_address) = &new.fee_address {
-        match nodes::address_info(&new.node, fee_address).await {
-            Ok(_) => first_steps.push("Adresse des frais : valide.".to_string()),
-            Err(e) => return back(&format!("{unchanged} : {e}.")),
+        if let Some(fee_address) = &new.fee_address {
+            match nodes::address_info(&new.node, fee_address).await {
+                Ok(_) => first_steps.push("Adresse des frais : valide.".to_string()),
+                Err(e) => return back(&format!("{unchanged} : {e}.")),
+            }
         }
+        new.address_kind = kind;
     }
-    new.address_kind = kind;
 
     let prefix = coins::pool_prefix(&defs, &new.coin);
     let pools = coins::build_pools(&new, &prefix);
