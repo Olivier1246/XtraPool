@@ -1,0 +1,10 @@
+// Lets the xtrapool-admin account restart Miningcore, and nothing else.
+// Install as /etc/polkit-1/rules.d/50-xtrapool-admin.rules (owner root, mode 0644).
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") == "miningcore.service" &&
+        action.lookup("verb") == "restart" &&
+        subject.user == "xtrapool-admin") {
+        return polkit.Result.YES;
+    }
+});

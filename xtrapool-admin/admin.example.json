@@ -1,0 +1,22 @@
+{
+  "listen": "127.0.0.1:4100",
+  "password_hash": "REMPLACER_PAR_LA_SORTIE_DE_hash-password",
+  "cookie_secure": true,
+  "miningcore_base_config": "/etc/xtrapool-admin/config.base.json",
+  "miningcore_config": "/var/lib/xtrapool-admin/miningcore/config.json",
+  "restart_command": ["/usr/bin/systemctl", "--no-ask-password", "restart", "miningcore.service"],
+  "miningcore_api": "http://127.0.0.1:4000",
+  "health_timeout_secs": 150,
+  "state_file": "/var/lib/xtrapool-admin/state/state.json",
+  "site_file": "/var/lib/xtrapool-admin/public/site.json",
+  "coin_labels": { "bitcoin": "Bitcoin", "litecoin": "Litecoin", "dogecoin": "Dogecoin" },
+  "default_pool_name": "XtraPool",
+  "stratum_host": "pool.example.org",
+  "database": {
+    "host": "127.0.0.1",
+    "port": 5432,
+    "user": "xtrapool_admin_ro",
+    "password": "REMPLACER_PAR_LE_MOT_DE_PASSE_DU_COMPTE_EN_LECTURE_SEULE",
+    "database": "miningcore"
+  }
+}

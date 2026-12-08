@@ -1,0 +1,135 @@
+{
+  "clusterName": "regtest-lab",
+  "logging": {
+    "level": "info",
+    "enableConsoleLog": true,
+    "enableConsoleColors": false,
+    "logFile": "miningcore.log",
+    "logBaseDirectory": "/home/claude/pool/run/logs",
+    "perPoolLogFile": false
+  },
+  "banning": {
+    "manager": "Integrated",
+    "banOnJunkReceive": false,
+    "banOnInvalidShares": false
+  },
+  "api": {
+    "enabled": true,
+    "listenAddress": "127.0.0.1",
+    "port": 4000,
+    "adminPort": 4001,
+    "metricsPort": 4002,
+    "adminIpWhitelist": [
+      "127.0.0.1"
+    ],
+    "metricsIpWhitelist": [
+      "127.0.0.1"
+    ],
+    "rateLimiting": {
+      "disabled": true
+    }
+  },
+  "persistence": {
+    "postgres": {
+      "host": "127.0.0.1",
+      "port": 5432,
+      "user": "miningcore",
+      "password": "test-only-regtest-pw",
+      "database": "miningcore"
+    }
+  },
+  "paymentProcessing": {
+    "enabled": true,
+    "interval": 30,
+    "coinbaseString": "RegtestLab"
+  },
+  "shareRecoveryFile": "/home/claude/pool/run/recovered-shares.txt",
+  "pools": [
+    {
+      "id": "btc-solo",
+      "enabled": true,
+      "coin": "bitcoin",
+      "address": "bcrt1qs7u3l9fprssxp5fnf2d79wc4cfxhug54g6fx0t",
+      "soloCoinbasePayout": true,
+      "rewardRecipients": [
+        {
+          "address": "bcrt1q8208g9scare3h5s6um4tldeuuwz8ul2tcqnms2",
+          "percentage": 1
+        }
+      ],
+      "enableInternalStratum": true,
+      "blockRefreshInterval": 1000,
+      "jobRebroadcastTimeout": 10,
+      "clientConnectionTimeout": 600,
+      "ports": {
+        "3032": {
+          "name": "BTC-SOLO",
+          "listenAddress": "127.0.0.1",
+          "difficulty": 1e-06
+        }
+      },
+      "daemons": [
+        {
+          "host": "127.0.0.1",
+          "port": 18443,
+          "user": "poolrpc",
+          "password": "test-only-regtest-rpc",
+          "zmqBlockNotifySocket": "tcp://127.0.0.1:28332"
+        }
+      ],
+      "banning": {
+        "enabled": false
+      },
+      "paymentProcessing": {
+        "enabled": true,
+        "minimumPayment": 0.001,
+        "payoutScheme": "SOLO"
+      }
+    },
+    {
+      "id": "btc-pplns",
+      "enabled": true,
+      "coin": "bitcoin",
+      "address": "bcrt1qs7u3l9fprssxp5fnf2d79wc4cfxhug54g6fx0t",
+      "rewardRecipients": [
+        {
+          "address": "bcrt1q8208g9scare3h5s6um4tldeuuwz8ul2tcqnms2",
+          "percentage": 1
+        }
+      ],
+      "enableInternalStratum": true,
+      "blockRefreshInterval": 1000,
+      "jobRebroadcastTimeout": 10,
+      "clientConnectionTimeout": 600,
+      "ports": {
+        "3042": {
+          "name": "BTC-PPLNS",
+          "listenAddress": "127.0.0.1",
+          "difficulty": 1e-06
+        }
+      },
+      "daemons": [
+        {
+          "host": "127.0.0.1",
+          "port": 18443,
+          "user": "poolrpc",
+          "password": "test-only-regtest-rpc",
+          "zmqBlockNotifySocket": "tcp://127.0.0.1:28332"
+        }
+      ],
+      "banning": {
+        "enabled": false
+      },
+      "paymentProcessing": {
+        "enabled": true,
+        "minimumPayment": 0.001,
+        "payoutScheme": "PPLNS",
+        "payoutSchemeConfig": {
+          "factor": 30.0
+        }
+      },
+      "addressType": "BechSegwit",
+      "bechPrefix": "bcrt"
+    }
+  ]
+}

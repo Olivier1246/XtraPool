@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XtraPool</title>
+<meta name="claude:search" content="Site public d'une pool de minage : liste des monnaies minables en solo ou en PPLNS, statistiques de chaque pool, adresses de connexion des mineurs, derniers blocs et paiements, et suivi d'un mineur par son adresse. Tableau de bord sobre, en français.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#" id="brand">XtraPool</a>
+  <nav aria-label="Navigation principale">
+    <a href="#" data-nav="home">Monnaies</a>
+    <a href="#mineur" data-nav="mineur">Mon mineur</a>
+  </nav>
+</header>
+<div id="banner" class="banner" hidden></div>
+<main id="view" aria-live="polite">
+  <p class="muted">Chargement…</p>
+</main>
+<footer class="foot">
+  <span id="updated" class="muted"></span>
+</footer>
+<noscript><p class="banner bad">Ce site a besoin de JavaScript pour afficher les statistiques de la pool.</p></noscript>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,195 @@
+# Installation sur un serveur — XtraPool
+
+Fichiers et commandes pour installer le site public, l'administration et le proxy HTTPS autour de Miningcore.
+
+État au 08/12/2026 : **essayé sur le laboratoire regtest (Ubuntu 24.04, nginx 1.24, PostgreSQL 16), pas sur un vrai serveur.** Le laboratoire n'a ni systemd, ni IPv6, ni nom de domaine : ce qui en dépend est listé au point 9.
+
+Choix faits ici, à confirmer :
+
+- **nginx** comme proxy HTTPS (le cadrage ne nommait pas de logiciel). Mesuré : environ 19 Mo de mémoire. Comparaison avec les alternatives sous l'angle sécurité : `Choix_proxy_securite.md`.
+- **polkit** pour autoriser le service d'administration à redémarrer Miningcore.
+
+## 1. Vue d'ensemble
+
+| Élément | Compte | Écoute | Exposé à Internet |
+| --- | --- | --- | --- |
+| nginx | `www-data` | 80 et 443 | Oui |
+| Site public (3 fichiers) | — | servi par nginx | Oui |
+| API publique Miningcore | `miningcore` | 127.0.0.1:4000 | Par nginx, sous `/api/`, lecture seule |
+| API d'administration Miningcore | `miningcore` | 127.0.0.1:4001 | Non |
+| Métriques Miningcore | `miningcore` | 127.0.0.1:4002 | Non |
+| xtrapool-admin | `xtrapool-admin` | 127.0.0.1:4100 | Par nginx, sous `/admin/`, adresses autorisées seulement |
+| PostgreSQL | `postgres` | local | Non |
+| Ports de minage (stratum) | `miningcore` | un par pool | Oui, directement |
+
+## 2. Comptes et dossiers
+
+| Chemin | Propriétaire:groupe | Droits | Contenu |
+| --- | --- | --- | --- |
+| `/etc/miningcore/` | `root:miningcore` | 0750 | Disposition du fork, inchangée |
+| `/etc/miningcore/config.json` | lien | — | Lien vers le fichier écrit par l'administration |
+| `/var/lib/miningcore/`, `/var/log/miningcore/` | `miningcore:miningcore` | 0750 | État et journaux de Miningcore |
+| `/etc/xtrapool-admin/` | `root:xtrapool-admin` | 0750 | Réglages du service |
+| `/etc/xtrapool-admin/admin.json` | `root:xtrapool-admin` | 0640 | Réglages, hachage du mot de passe, compte de base en lecture seule |
+| `/etc/xtrapool-admin/config.base.json` | `root:xtrapool-admin` | 0640 | Configuration Miningcore de référence (contient des mots de passe) |
+| `/var/lib/xtrapool-admin/state/` | `xtrapool-admin:xtrapool-admin` | 0750 | `state.json` |
+| `/var/lib/xtrapool-admin/miningcore/` | `xtrapool-admin:miningcore` | 2750 | `config.json` lu par Miningcore, et sa copie précédente |
+| `/var/lib/xtrapool-admin/public/` | `xtrapool-admin:www-data` | 2750 | `site.json` lu par nginx |
+| `/var/www/xtrapool/` | `root:root` | 0755 | `index.html`, `style.css`, `app.js` |
+| `/usr/local/bin/xtrapool-admin` | `root:root` | 0755 | Programme |
+
+Le « 2 » de 2750 fait hériter le groupe du dossier aux fichiers créés : le service écrit ses fichiers en 0640, Miningcore lit `config.json` par le groupe `miningcore`, nginx lit `site.json` par le groupe `www-data`.
+
+Vérifié sur le laboratoire, compte par compte :
+
+| Compte | `config.json` | Configuration de référence | `admin.json` | `site.json` |
+| --- | --- | --- | --- | --- |
+| `miningcore` | lit | refusé | refusé | refusé |
+| `xtrapool-admin` | écrit | lit, ne peut pas modifier | lit | écrit |
+| `www-data` (nginx) | refusé | refusé | refusé | lit |
+| autre compte | refusé | refusé | refusé | refusé |
+
+Le compte `xtrapool-admin` ne peut pas modifier les fichiers du site. Pendant deux changements appliqués, il n'a écrit que dans ses trois dossiers.
+
+Conséquence à connaître : `config.json` n'est plus un fichier de `root` comme dans la disposition du fork. C'est inhérent à la case à cocher : le service d'administration doit pouvoir le réécrire.
+
+```bash
+# Comptes (miningcore : commande du README du fork)
+sudo useradd --system --home-dir /var/lib/miningcore --shell /usr/sbin/nologin miningcore
+sudo useradd --system --home-dir /var/lib/xtrapool-admin --shell /usr/sbin/nologin xtrapool-admin
+
+# Disposition du fork
+sudo install -d -m 0750 -o root -g miningcore /etc/miningcore
+sudo install -d -m 0750 -o miningcore -g miningcore /var/lib/miningcore /var/log/miningcore
+
+# Administration
+sudo install -d -m 0750 -o root -g xtrapool-admin /etc/xtrapool-admin
+sudo install -d -m 0755 -o root -g root /var/lib/xtrapool-admin
+sudo install -d -m 0750 -o xtrapool-admin -g xtrapool-admin /var/lib/xtrapool-admin/state
+sudo install -d -m 2750 -o xtrapool-admin -g miningcore /var/lib/xtrapool-admin/miningcore
+sudo install -d -m 2750 -o xtrapool-admin -g www-data /var/lib/xtrapool-admin/public
+sudo ln -sfn /var/lib/xtrapool-admin/miningcore/config.json /etc/miningcore/config.json
+
+# Programme et site
+sudo install -m 0755 -o root -g root xtrapool-admin /usr/local/bin/xtrapool-admin
+sudo install -d -m 0755 -o root -g root /var/www/xtrapool
+sudo install -m 0644 -o root -g root index.html style.css app.js /var/www/xtrapool/
+```
+
+## 3. Miningcore
+
+Installation et unité systemd : celles du fork (`packaging/systemd/miningcore.service`, `README.md`, `docs/systemd-postgresql-ordering.md`). Rien n'est réécrit ici.
+
+Quatre points constatés en lançant Miningcore sous le compte `miningcore` :
+
+1. **`shareRecoveryFile`** (journal de secours des parts) doit pointer vers un dossier où `miningcore` peut écrire, par exemple `/var/lib/miningcore/recovered-shares.txt`. Sinon Miningcore s'arrête au démarrage **sans message d'erreur** (code de sortie 1).
+2. **Variable `STATE_DIRECTORY`** : sans elle, Miningcore cherche à écrire son état à côté du programme et s'arrête (code 74). L'unité du fork la fournit (`StateDirectory=miningcore`) ; à ne pas retirer.
+3. Miningcore accepte un `config.json` qui est un lien. L'assistant d'installation du fork pour l'exemple « solo direct » refuse en revanche un lien : il ne s'utilise pas avec cette disposition.
+
+4. **Après un arrêt brutal, ou après toute coupure de PostgreSQL (même un simple redémarrage de 2 secondes), Miningcore s'arrête et ne repart pas seul** : code de sortie 78, message `A durable payout-manager ownership marker remains`. C'est une protection voulue du fork contre un double paiement. La reprise est manuelle (import du journal de secours, puis assistant du fork) ; elle a été essayée quatre fois avec succès. Procédure et mesures : `Rapport_test_pannes_charge.md`.
+
+La configuration de référence se place dans `/etc/xtrapool-admin/config.base.json`, toutes monnaies activées. `/etc/miningcore/config.json` n'existe qu'après la première application d'un changement depuis l'administration.
+
+## 4. Compte PostgreSQL en lecture seule
+
+```bash
+sudo -u postgres psql -d miningcore -v ON_ERROR_STOP=1 \
+     -v role_password='MOT_DE_PASSE_LONG_ET_ALÉATOIRE' \
+     -f postgres/admin_readonly_role.sql
+```
+
+Le même mot de passe se reporte dans `admin.json`, bloc `database`. Le script peut être relancé sans dommage.
+
+Vérifié : le compte lit `blocks` et `balances` ; lecture refusée sur `shares`, `payments`, `minerstats`, `poolstats`, `miner_settings` ; écriture, création de table et accès au contrôle des paiements refusés, y compris après avoir levé le mode lecture seule de la session. Le tableau de bord affiche bien l'état d'extinction d'une monnaie avec ce compte.
+
+## 5. xtrapool-admin
+
+```bash
+printf '%s\n' 'mot de passe administrateur' | /usr/local/bin/xtrapool-admin hash-password
+sudo install -m 0640 -o root -g xtrapool-admin admin.example.json /etc/xtrapool-admin/admin.json
+sudo nano /etc/xtrapool-admin/admin.json        # password_hash, stratum_host, database.password
+
+sudo install -m 0644 systemd/xtrapool-admin.service /etc/systemd/system/
+sudo install -m 0644 polkit/50-xtrapool-admin.rules /etc/polkit-1/rules.d/
+sudo systemctl daemon-reload
+sudo systemctl enable --now xtrapool-admin
+```
+
+La règle polkit autorise le compte `xtrapool-admin` à faire une seule chose : `restart` de `miningcore.service`.
+
+## 6. nginx
+
+```bash
+sudo install -m 0644 nginx/xtrapool.conf /etc/nginx/conf.d/xtrapool.conf
+sudo rm /etc/nginx/sites-enabled/default     # site par défaut d'Ubuntu
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+À adapter dans le fichier : le nom `pool.example.org`, les deux fichiers du certificat, et les lignes `allow` de `/admin/`. **Par défaut l'administration n'est joignable que depuis le serveur lui-même** (par exemple par un tunnel SSH) ; ajouter l'adresse fixe ou la plage VPN de l'administrateur.
+
+Ce que fait la configuration :
+
+| Chemin | Traitement |
+| --- | --- |
+| `/` | Fichiers du site |
+| `/site.json` | Fichier écrit par l'administration ; le navigateur le revérifie à chaque lecture |
+| `/api/pools` | Une seule copie pour tous, renouvelée toutes les 5 s |
+| `/api/...` | Transmis à Miningcore : lecture seule, 10 requêtes/s par adresse (rafale de 40), 16 requêtes en cours au plus, réponses gardées 5 s |
+| `/api/admin`, `/metrics` | Toujours 404 (règle donnée par le fork) |
+| `/admin/` | Transmis à xtrapool-admin pour les adresses autorisées, 403 pour les autres |
+| port 80 | Redirigé vers HTTPS |
+
+Réduction de la surface exposée : HTTP/2, HTTP/3, résolveur DNS, tickets de session TLS, `alias`, `map` et les modules annexes ne sont pas utilisés. La plupart des avis de sécurité nginx de 2026 portent sur ces fonctions ; la liste est en tête du fichier. **Les mises à jour de sécurité automatiques d'Ubuntu doivent être actives** sur le serveur, **sauf pour PostgreSQL** : son redémarrage arrête la pool jusqu'à une intervention manuelle (point 3). PostgreSQL se met à jour à la main, Miningcore arrêté avant. Réglage non écrit ni testé ici.
+
+Un message `gzip filter failed to use preallocated memory` apparaît une fois par processus dans le journal d'erreurs de nginx 1.24 : sans effet constaté sur les réponses.
+
+## 7. Ordre du premier démarrage
+
+1. PostgreSQL, schéma Miningcore, contrôle des paiements (documentation du fork), compte en lecture seule.
+2. Nœuds des monnaies, synchronisés.
+3. `xtrapool-admin`, puis nginx.
+4. Connexion à `/admin/`, vérifier les changements, appliquer : le service écrit `config.json`, démarre Miningcore et contrôle qu'il répond.
+
+## 8. Tests réalisés
+
+Tous sur le laboratoire, à travers nginx en HTTPS (certificat auto-signé), Miningcore lancé sous le compte `miningcore`, l'administration sous `xtrapool-admin`.
+
+| Test | Résultat |
+| --- | --- |
+| Site public, 19 contrôles dans Chrome (script `ui_check.py`), en-têtes de sécurité actifs | 19 réussis, aucune erreur de console |
+| Connexion à l'administration, cookie `Secure`, application d'un changement, retour | Réussi ; Miningcore redémarré en 5 à 6 s sans mineur connecté. Avec des mineurs connectés : environ une minute (64 s mesurés), voir `xtrapool-admin/README.md` |
+| Décocher puis recocher Dogecoin depuis l'administration | Réussi ; site mis à jour |
+| Administration depuis une adresse non autorisée | 403 sur toutes les pages ; site et API restent accessibles |
+| `/api/admin`, `/metrics`, variantes de casse | 404 |
+| `POST`, `PUT`, `DELETE` sur l'API | 403 |
+| 200 requêtes d'un coup depuis une adresse | 58 servies, 142 refusées (429) ; une autre adresse servie normalement au même moment |
+| 30 clients × 30 requêtes identiques | 900 servies, une seule transmise à Miningcore |
+| 30 clients × 30 requêtes toutes différentes, sur 9 familles de routes | Pic de 7 à 15 connexions PostgreSQL sur 100, au plus 7 refus (503) sur 900, aucune erreur Miningcore |
+| Redirection du port 80 | Réussi |
+| Mineur de test sur le port Litecoin PPLNS, Miningcore sous le compte `miningcore` | 40 parts acceptées |
+| Syntaxe de l'unité systemd (`systemd-analyze verify`) | Aucune remarque |
+| Logique de la règle polkit (9 cas simulés) | Seul `restart miningcore.service` par `xtrapool-admin` est accepté |
+
+## 9. Non testé
+
+- **systemd et polkit en fonctionnement** : démarrage du service par l'unité, effet des protections de l'unité, redémarrage réel de Miningcore par `systemctl` depuis le service. À valider en premier sur le vrai serveur.
+- Lignes IPv6 de nginx (`listen [::]`).
+- Obtention et renouvellement d'un vrai certificat ; l'emplacement prévu pour le défi HTTP n'a pas été essayé.
+- Version de nginx et de polkit d'Ubuntu 26.04 (système visé par les archives du fork). polkit 124 est présent sur Ubuntu 24.04.
+- Pare-feu, sauvegardes, supervision : non traités, ils dépendent de l'hébergement.
+- Les limites de débit sont des valeurs de départ ; les mesures viennent d'une base presque vide et d'un réseau local.
+
+## 10. Constat : l'API publique peut épuiser les connexions PostgreSQL
+
+Sans protection, 40 requêtes simultanées sur `/api/pools` ont consommé les 100 connexions de PostgreSQL : l'API a répondu par des erreurs 500 (`ConnectionLimit` dans le journal de Miningcore). Chaque requête de cette route en cours tient 5 à 6 connexions, et le fork n'a pas de réglage pour plafonner les siennes (vérifié dans son code). Miningcore utilise ces mêmes connexions pour enregistrer les parts et payer.
+
+La configuration nginx traite ce point : une seule copie de `/api/pools` pour tous, et un plafond de requêtes en cours pour les autres routes. Avec elle, le pic mesuré est de 15 connexions. L'API ne doit donc jamais être exposée sans ce proxy.
+
+## Fichiers
+
+| Fichier | Rôle |
+| --- | --- |
+| `nginx/xtrapool.conf` | Configuration nginx |
+| `systemd/xtrapool-admin.service` | Unité du service d'administration |
+| `polkit/50-xtrapool-admin.rules` | Droit de redémarrer Miningcore |
+| `postgres/admin_readonly_role.sql` | Compte PostgreSQL en lecture seule |

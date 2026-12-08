@@ -1,0 +1,33 @@
+[Unit]
+Description=XtraPool administration service
+After=network.target
+ConditionPathExists=/etc/xtrapool-admin/admin.json
+
+[Service]
+Type=simple
+User=xtrapool-admin
+Group=xtrapool-admin
+ExecStart=/usr/local/bin/xtrapool-admin serve /etc/xtrapool-admin/admin.json
+Restart=on-failure
+RestartSec=5
+# Files are created 0640; the group comes from the set-group-ID directories below
+# (miningcore for the generated configuration, www-data for site.json).
+UMask=0027
+
+# The service only needs to write these three directories.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/xtrapool-admin/state /var/lib/xtrapool-admin/miningcore /var/lib/xtrapool-admin/public
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+# AF_UNIX is needed by "systemctl restart miningcore.service" (system bus).
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

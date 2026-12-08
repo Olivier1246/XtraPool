@@ -1,0 +1,12 @@
+# Rust build output
+target/
+
+# Real settings and generated files: never commit them (passwords, RPC credentials)
+admin.json
+nodes.json
+state.json
+config.base.json
+config.json
+config.json.previous
+*.pem
+*.key

@@ -1,0 +1,703 @@
+//! Side effects: settings and state files, the read-only database queries, and the
+//! apply / health-check / rollback sequence around a Miningcore restart.
+
+use crate::rules::{generate, CoinState, Expected, Model};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::process::Stdio;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+fn default_listen() -> String {
+    "127.0.0.1:4100".into()
+}
+fn default_api() -> String {
+    "http://127.0.0.1:4000".into()
+}
+/// Miningcore may need up to 90 seconds to get its mining ports back after a restart
+/// while miners were connected (measured: 64 s), so the check has to wait longer.
+fn default_health_timeout() -> u64 {
+    150
+}
+fn default_pool_name() -> String {
+    "XtraPool".into()
+}
+
+/// The service's own settings file (JSON).
+#[derive(Deserialize, Clone)]
+pub struct Settings {
+    /// Address to listen on. Keep it on loopback and put an HTTPS proxy in front.
+    #[serde(default = "default_listen")]
+    pub listen: String,
+    /// Argon2id hash produced by `xtrapool-admin hash-password`.
+    pub password_hash: String,
+    /// Set to true behind HTTPS so the session cookie is never sent in clear.
+    #[serde(default)]
+    pub cookie_secure: bool,
+    /// Operator-maintained Miningcore configuration with every coin enabled.
+    pub miningcore_base_config: String,
+    /// Configuration file Miningcore actually runs with (generated here).
+    pub miningcore_config: String,
+    /// Program and arguments that restart Miningcore. Never built from user input.
+    pub restart_command: Vec<String>,
+    #[serde(default = "default_api")]
+    pub miningcore_api: String,
+    #[serde(default = "default_health_timeout")]
+    pub health_timeout_secs: u64,
+    /// Where this service remembers the pool name and the state of each coin.
+    pub state_file: String,
+    /// Public settings file read by the website.
+    pub site_file: String,
+    #[serde(default)]
+    pub coin_labels: BTreeMap<String, String>,
+    #[serde(default = "default_pool_name")]
+    pub default_pool_name: String,
+    /// Public host name miners connect to, shown on the website (optional: the site
+    /// falls back to its own host name).
+    #[serde(default)]
+    pub stratum_host: Option<String>,
+    /// Optional read-only PostgreSQL account for this service. When absent, the
+    /// account found in the Miningcore configuration is used.
+    #[serde(default)]
+    pub database: Option<Database>,
+    /// Where the node accesses typed in the administration page are kept. Defaults to
+    /// `nodes.json` next to the state file. Contains RPC passwords.
+    #[serde(default)]
+    pub nodes_file: Option<String>,
+}
+
+/// PostgreSQL account used for the read-only queries of this service.
+#[derive(Deserialize, Clone)]
+pub struct Database {
+    #[serde(default = "default_db_host")]
+    pub host: String,
+    #[serde(default = "default_db_port")]
+    pub port: u16,
+    pub user: String,
+    #[serde(default)]
+    pub password: Option<String>,
+    pub database: String,
+}
+
+fn default_db_host() -> String {
+    "127.0.0.1".into()
+}
+fn default_db_port() -> u16 {
+    5432
+}
+
+impl Settings {
+    pub fn load(path: &str) -> Result<Settings, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("lecture de {path} : {e}"))?;
+        let settings: Settings =
+            serde_json::from_str(&text).map_err(|e| format!("{path} invalide : {e}"))?;
+        if settings.restart_command.is_empty() {
+            return Err("restart_command est vide".into());
+        }
+        if !settings.password_hash.starts_with("$argon2") {
+            return Err("password_hash n'est pas un hachage Argon2".into());
+        }
+        api_authority(&settings.miningcore_api)?;
+        Ok(settings)
+    }
+
+    pub fn label(&self, coin: &str) -> String {
+        self.coin_labels.get(coin).cloned().unwrap_or_else(|| {
+            let mut chars = coin.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+    }
+}
+
+/// What the operator last applied.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct State {
+    #[serde(rename = "poolName")]
+    pub pool_name: String,
+    pub coins: BTreeMap<String, CoinState>,
+}
+
+/// Base configuration and the model derived from it.
+pub fn load_base(settings: &Settings) -> Result<(Value, Model), String> {
+    let path = &settings.miningcore_base_config;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("lecture de {path} : {e}"))?;
+    let base: Value = serde_json::from_str(&crate::rules::strip_json_comments(&text))
+        .map_err(|e| format!("{path} n'est pas un JSON valide : {e}"))?;
+    let model = Model::from_base(&base)?;
+    Ok((base, model))
+}
+
+/// Saved state, completed with any coin that appeared in the base configuration
+/// since (new coins start active) and trimmed of coins that left it.
+pub fn load_state(settings: &Settings, model: &Model) -> Result<State, String> {
+    let mut state = match std::fs::read_to_string(&settings.state_file) {
+        Ok(text) => serde_json::from_str::<State>(&text)
+            .map_err(|e| format!("{} invalide : {e}", settings.state_file))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => State {
+            pool_name: settings.default_pool_name.clone(),
+            coins: BTreeMap::new(),
+        },
+        Err(e) => return Err(format!("lecture de {} : {e}", settings.state_file)),
+    };
+    state.coins.retain(|coin, _| model.coins.contains(coin));
+    for coin in &model.coins {
+        state.coins.entry(coin.clone()).or_insert(CoinState::On);
+    }
+    Ok(state)
+}
+
+/// Writes through a temporary file and a rename, so a reader never sees half a file.
+pub fn write_atomic(path: &str, contents: &str) -> Result<(), String> {
+    let target = Path::new(path);
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("chemin de fichier invalide")?;
+    let tmp = target.with_file_name(format!(".{name}.tmp"));
+    std::fs::write(&tmp, contents).map_err(|e| format!("écriture de {} : {e}", tmp.display()))?;
+    std::fs::rename(&tmp, target).map_err(|e| format!("remplacement de {path} : {e}"))
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Public file for the website: pool name, which coins are listed, and for each pool
+/// whether it can be mined directly, through a parent pool, or not at all right now.
+/// It holds nothing secret: only what the website shows anyway.
+pub fn site_json(settings: &Settings, model: &Model, state: &State) -> String {
+    let coins: Vec<Value> = model
+        .coins
+        .iter()
+        .map(|coin| {
+            let pools: Vec<Value> = model
+                .pools_of(coin)
+                .map(|pool| {
+                    let own = model.effective(pool, &state.coins).ok();
+                    // An auxiliary pool is mined through its parent while the parent
+                    // is merged-mining; it has no port of its own.
+                    let via = model.parent_of(&pool.id).filter(|parent| {
+                        model.effective(parent, &state.coins).map(|e| e.merged).unwrap_or(false)
+                    });
+                    json!({
+                        "id": pool.id,
+                        "scheme": pool.scheme,
+                        "directSolo": pool.direct_solo,
+                        "stratum": own.map(|e| e.stratum).unwrap_or(false),
+                        "ports": if own.map(|e| e.stratum).unwrap_or(false) {
+                            pool.ports.iter().map(|(_, port)| *port).collect::<Vec<u16>>()
+                        } else {
+                            Vec::new()
+                        },
+                        "mergedWith": if own.map(|e| e.merged).unwrap_or(false) { pool.merged_aux.clone() } else { None },
+                        "mergedParam": if own.map(|e| e.merged).unwrap_or(false) { pool.merged_param.clone() } else { None },
+                        "minedVia": via.map(|parent| parent.id.clone()),
+                    })
+                })
+                .collect();
+            json!({
+                "coin": coin,
+                "label": settings.label(coin),
+                "state": state.coins[coin],
+                "pools": pools,
+            })
+        })
+        .collect();
+    let doc = json!({
+        "poolName": state.pool_name,
+        "stratumHost": settings.stratum_host,
+        "updated": unix_now(),
+        "coins": coins,
+    });
+    serde_json::to_string_pretty(&doc).unwrap_or_default() + "\n"
+}
+
+pub fn config_text(config: &Value) -> String {
+    serde_json::to_string_pretty(config).unwrap_or_default() + "\n"
+}
+
+// ---------------------------------------------------------------- database
+
+/// What is still owed for a draining coin.
+#[derive(Clone, Debug, Default)]
+pub struct DrainInfo {
+    pub pending_blocks: i64,
+    pub payable_balances: i64,
+    /// Sum of balances below the minimum payment: they never pay out by themselves.
+    pub dust: Vec<(String, String)>,
+}
+
+impl DrainInfo {
+    pub fn complete(&self) -> bool {
+        self.pending_blocks == 0 && self.payable_balances == 0
+    }
+}
+
+fn pg_config(own: Option<&Database>, base: &Value) -> Result<tokio_postgres::Config, String> {
+    let mut config = tokio_postgres::Config::new();
+    config
+        .connect_timeout(Duration::from_secs(5))
+        .application_name("xtrapool-admin");
+    if let Some(db) = own {
+        config
+            .host(&db.host)
+            .port(db.port)
+            .user(&db.user)
+            .dbname(&db.database);
+        if let Some(password) = &db.password {
+            config.password(password);
+        }
+        return Ok(config);
+    }
+    let pg = base
+        .get("persistence")
+        .and_then(|p| p.get("postgres"))
+        .ok_or("persistence.postgres absent de la configuration de base")?;
+    let text = |key: &str| pg.get(key).and_then(Value::as_str).map(str::to_string);
+    config
+        .host(text("host").as_deref().unwrap_or("127.0.0.1"))
+        .port(pg.get("port").and_then(Value::as_u64).unwrap_or(5432) as u16)
+        .user(
+            text("user")
+                .as_deref()
+                .ok_or("persistence.postgres.user absent")?,
+        )
+        .dbname(
+            text("database")
+                .as_deref()
+                .ok_or("persistence.postgres.database absent")?,
+        );
+    if let Some(password) = text("password") {
+        config.password(password);
+    }
+    Ok(config)
+}
+
+/// Reads, without writing anything, what the pool still owes for one coin.
+/// Direct SOLO pools are skipped: the block already paid the miner.
+pub async fn drain_info(
+    own: Option<&Database>,
+    base: &Value,
+    model: &Model,
+    coin: &str,
+) -> Result<DrainInfo, String> {
+    let config = pg_config(own, base)?;
+    let work = async {
+        let (client, connection) = config
+            .connect(tokio_postgres::NoTls)
+            .await
+            .map_err(|e| format!("connexion à la base : {e}"))?;
+        let driver = tokio::spawn(connection);
+        let mut info = DrainInfo::default();
+        for pool in model.pools_of(coin).filter(|p| !p.direct_solo) {
+            let row = client
+                .query_one(
+                    "SELECT count(*) FROM blocks WHERE poolid = $1 AND status = 'pending'",
+                    &[&pool.id],
+                )
+                .await
+                .map_err(|e| format!("lecture des blocs : {e}"))?;
+            info.pending_blocks += row.get::<_, i64>(0);
+            let row = client
+                .query_one(
+                    "SELECT count(*) FILTER (WHERE amount >= ($2::text)::numeric), \
+                            coalesce(sum(amount) FILTER (WHERE amount > 0 AND amount < ($2::text)::numeric), 0)::text \
+                     FROM balances WHERE poolid = $1",
+                    &[&pool.id, &pool.min_payment],
+                )
+                .await
+                .map_err(|e| format!("lecture des soldes : {e}"))?;
+            info.payable_balances += row.get::<_, i64>(0);
+            let dust: String = row.get(1);
+            if dust.trim_end_matches('0').trim_end_matches('.') != "0" && dust != "0" {
+                info.dust.push((pool.id.clone(), dust));
+            }
+        }
+        drop(client);
+        let _ = driver.await;
+        Ok::<DrainInfo, String>(info)
+    };
+    tokio::time::timeout(Duration::from_secs(10), work)
+        .await
+        .map_err(|_| "la base n'a pas répondu en 10 s".to_string())?
+}
+
+// ---------------------------------------------------------------- Miningcore
+
+/// `host:port` of a plain `http://host:port` address. The Miningcore API is only
+/// ever reached on loopback, so nothing else is supported.
+pub fn api_authority(api: &str) -> Result<&str, String> {
+    let rest = api
+        .strip_prefix("http://")
+        .ok_or("miningcore_api doit commencer par http:// (accès local uniquement)")?;
+    let authority = rest.trim_end_matches('/');
+    if authority.is_empty() || authority.contains('/') || !authority.contains(':') {
+        return Err("miningcore_api doit avoir la forme http://hôte:port".into());
+    }
+    Ok(authority)
+}
+
+/// Splits a raw HTTP/1.1 response into status code and decoded body. Handles the two
+/// framings Miningcore's web server uses: `Content-Length` and chunked.
+pub fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("réponse HTTP incomplète")?;
+    let head = std::str::from_utf8(&raw[..split]).map_err(|_| "en-têtes HTTP illisibles")?;
+    let mut body = &raw[split + 4..];
+    let mut lines = head.split("\r\n");
+    let status: u16 = lines
+        .next()
+        .and_then(|l| l.split(' ').nth(1))
+        .and_then(|code| code.parse().ok())
+        .ok_or("ligne d'état HTTP illisible")?;
+    let chunked = lines.any(|l| {
+        let lower = l.to_ascii_lowercase();
+        lower.starts_with("transfer-encoding:") && lower.contains("chunked")
+    });
+    if !chunked {
+        return Ok((status, body.to_vec()));
+    }
+    let mut decoded = Vec::new();
+    loop {
+        let end = body
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .ok_or("bloc HTTP tronqué")?;
+        let size_text =
+            std::str::from_utf8(&body[..end]).map_err(|_| "taille de bloc illisible")?;
+        let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)
+            .map_err(|_| "taille de bloc illisible")?;
+        body = &body[end + 2..];
+        if size == 0 {
+            return Ok((status, decoded));
+        }
+        if body.len() < size + 2 {
+            return Err("bloc HTTP tronqué".into());
+        }
+        decoded.extend_from_slice(&body[..size]);
+        body = &body[size + 2..];
+    }
+}
+
+/// Minimal `GET` on the local Miningcore API. A full HTTP client would pull in far
+/// more code than this one loopback request justifies.
+async fn api_get(settings: &Settings, path: &str) -> Result<Value, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let authority = api_authority(&settings.miningcore_api)?;
+    let exchange = async {
+        let mut stream = tokio::net::TcpStream::connect(authority)
+            .await
+            .map_err(|e| format!("API Miningcore injoignable : {e}"))?;
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+        );
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .map_err(|e| format!("envoi à l'API : {e}"))?;
+        let mut raw = Vec::new();
+        // Bounded read: the pool list is a few kilobytes.
+        stream
+            .take(4 * 1024 * 1024)
+            .read_to_end(&mut raw)
+            .await
+            .map_err(|e| format!("lecture de l'API : {e}"))?;
+        Ok::<Vec<u8>, String>(raw)
+    };
+    let raw = tokio::time::timeout(Duration::from_secs(3), exchange)
+        .await
+        .map_err(|_| "l'API Miningcore n'a pas répondu en 3 s".to_string())??;
+    let (status, body) = parse_http_response(&raw)?;
+    if status != 200 {
+        return Err(format!("l'API Miningcore a répondu {status}"));
+    }
+    serde_json::from_slice(&body).map_err(|e| format!("réponse de l'API illisible : {e}"))
+}
+
+/// Pool ids Miningcore currently serves on its public API.
+pub async fn api_pools(settings: &Settings) -> Result<BTreeSet<String>, String> {
+    let body = api_get(settings, "/api/pools").await?;
+    Ok(body
+        .get("pools")
+        .and_then(Value::as_array)
+        .map(|pools| {
+            pools
+                .iter()
+                .filter_map(|p| p.get("id").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+async fn port_open(listen: &str, port: u16) -> bool {
+    let host = match listen {
+        "*" | "0.0.0.0" | "" => "127.0.0.1",
+        "::" | "[::]" => "::1",
+        other => other,
+    };
+    matches!(
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            tokio::net::TcpStream::connect((host, port))
+        )
+        .await,
+        Ok(Ok(_))
+    )
+}
+
+/// One health probe: the API lists exactly the expected pools and every expected
+/// mining port accepts a connection.
+async fn healthy(settings: &Settings, expected: &Expected) -> Result<(), String> {
+    let want: BTreeSet<String> = expected.enabled_pools.iter().cloned().collect();
+    let have = api_pools(settings).await?;
+    if have != want {
+        return Err(format!("pools servies {have:?}, attendues {want:?}"));
+    }
+    for (listen, port) in &expected.stratum_ports {
+        if !port_open(listen, *port).await {
+            return Err(format!("le port de minage {port} n'est pas ouvert"));
+        }
+    }
+    Ok(())
+}
+
+async fn wait_healthy(settings: &Settings, expected: &Expected) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(settings.health_timeout_secs);
+    loop {
+        let last = match healthy(settings, expected).await {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        };
+        if Instant::now() >= deadline {
+            return Err(format!("{last} (après {} s)", settings.health_timeout_secs));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+async fn restart(settings: &Settings) -> Result<(), String> {
+    let (program, args) = settings
+        .restart_command
+        .split_first()
+        .ok_or("restart_command est vide")?;
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let status = tokio::time::timeout(Duration::from_secs(120), command.status())
+        .await
+        .map_err(|_| "la commande de redémarrage n'a pas rendu la main en 120 s".to_string())?
+        .map_err(|e| format!("lancement de {program} : {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("la commande de redémarrage a échoué ({status})"))
+    }
+}
+
+/// Result of an apply, in the order things happened.
+#[derive(Debug, Default)]
+pub struct Outcome {
+    pub ok: bool,
+    pub restarted: bool,
+    pub rolled_back: bool,
+    pub seconds: f64,
+    pub steps: Vec<String>,
+}
+
+/// Applies a new state.
+///
+/// 1. generate the configuration; if the file on disk is already identical, only the
+///    state and the public site file are written (a pool rename needs no restart);
+/// 2. otherwise keep the current file as `<config>.previous`, write the new one,
+///    restart Miningcore and wait until it serves exactly what is expected;
+/// 3. if it does not, put the previous file back, restart again, and leave the saved
+///    state untouched.
+pub async fn apply(
+    settings: &Settings,
+    base: &Value,
+    model: &Model,
+    previous: &State,
+    wanted: &State,
+) -> Outcome {
+    let started = Instant::now();
+    let mut out = Outcome::default();
+    let finish = |mut out: Outcome| {
+        out.seconds = started.elapsed().as_secs_f64();
+        out
+    };
+
+    let (config, expected) = match generate(base, model, &wanted.coins) {
+        Ok(v) => v,
+        Err(e) => {
+            out.steps.push(format!("Refusé : {e}."));
+            return finish(out);
+        }
+    };
+    let new_text = config_text(&config);
+    let current_text = std::fs::read_to_string(&settings.miningcore_config).ok();
+    let save = |out: &mut Outcome| -> bool {
+        let state_text = serde_json::to_string_pretty(wanted).unwrap_or_default() + "\n";
+        let saved = write_atomic(&settings.state_file, &state_text)
+            .and_then(|_| write_atomic(&settings.site_file, &site_json(settings, model, wanted)));
+        match saved {
+            Ok(()) => {
+                out.steps
+                    .push("État et réglages du site enregistrés.".into());
+                true
+            }
+            Err(e) => {
+                out.steps
+                    .push(format!("Enregistrement de l'état impossible : {e}."));
+                false
+            }
+        }
+    };
+
+    if current_text.as_deref() == Some(new_text.as_str()) {
+        out.steps
+            .push("Configuration Miningcore inchangée : pas de redémarrage.".into());
+        out.ok = save(&mut out);
+        return finish(out);
+    }
+
+    let previous_path = format!("{}.previous", settings.miningcore_config);
+    if let Some(text) = &current_text {
+        if let Err(e) = write_atomic(&previous_path, text) {
+            out.steps.push(format!(
+                "Sauvegarde de la configuration impossible : {e}. Rien n'a été changé."
+            ));
+            return finish(out);
+        }
+    }
+    if let Err(e) = write_atomic(&settings.miningcore_config, &new_text) {
+        out.steps.push(format!(
+            "Écriture de la configuration impossible : {e}. Rien n'a été changé."
+        ));
+        return finish(out);
+    }
+    out.steps.push("Nouvelle configuration écrite.".into());
+
+    out.restarted = true;
+    let result = match restart(settings).await {
+        Ok(()) => wait_healthy(settings, &expected).await,
+        Err(e) => Err(e),
+    };
+    match result {
+        Ok(()) => {
+            out.steps.push(format!(
+                "Miningcore redémarré : {} pool(s) servie(s), {} port(s) de minage ouvert(s).",
+                expected.enabled_pools.len(),
+                expected.stratum_ports.len()
+            ));
+            out.ok = save(&mut out);
+            finish(out)
+        }
+        Err(e) => {
+            out.steps.push(format!("Échec après redémarrage : {e}."));
+            out.rolled_back = true;
+            let Some(text) = current_text else {
+                out.steps
+                    .push("Aucune configuration précédente à rétablir.".into());
+                return finish(out);
+            };
+            if let Err(e) = write_atomic(&settings.miningcore_config, &text) {
+                out.steps.push(format!(
+                    "Retour arrière impossible : {e}. Intervention manuelle nécessaire."
+                ));
+                return finish(out);
+            }
+            out.steps.push("Configuration précédente rétablie.".into());
+            let back = match generate(base, model, &previous.coins) {
+                Ok((_, expected_before)) => match restart(settings).await {
+                    Ok(()) => wait_healthy(settings, &expected_before).await,
+                    Err(e) => Err(e),
+                },
+                Err(e) => Err(e),
+            };
+            match back {
+                Ok(()) => out.steps.push("Miningcore est revenu à l'état précédent.".into()),
+                Err(e) => out.steps.push(format!(
+                    "Miningcore n'est PAS revenu à l'état précédent : {e}. Intervention manuelle nécessaire."
+                )),
+            }
+            finish(out)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_address_must_be_plain_local_http() {
+        assert_eq!(api_authority("http://127.0.0.1:4000"), Ok("127.0.0.1:4000"));
+        assert_eq!(
+            api_authority("http://127.0.0.1:4000/"),
+            Ok("127.0.0.1:4000")
+        );
+        assert!(api_authority("https://pool.example:443").is_err());
+        assert!(api_authority("http://127.0.0.1").is_err());
+        assert!(api_authority("http://127.0.0.1:4000/api").is_err());
+    }
+
+    #[test]
+    fn response_with_content_length() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 12\r\n\r\n{\"pools\":[]}";
+        assert_eq!(
+            parse_http_response(raw),
+            Ok((200, b"{\"pools\":[]}".to_vec()))
+        );
+    }
+
+    #[test]
+    fn chunked_response_is_reassembled() {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{\"poo\r\n7;x=1\r\nls\":[]}\r\n0\r\n\r\n";
+        assert_eq!(
+            parse_http_response(raw),
+            Ok((200, b"{\"pools\":[]}".to_vec()))
+        );
+    }
+
+    #[test]
+    fn broken_responses_are_refused() {
+        assert!(parse_http_response(b"HTTP/1.1 200 OK\r\n").is_err());
+        assert!(parse_http_response(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\nabc"
+        )
+        .is_err());
+        assert_eq!(
+            parse_http_response(b"HTTP/1.1 503 Busy\r\n\r\n").map(|r| r.0),
+            Ok(503)
+        );
+    }
+
+    #[test]
+    fn drain_is_complete_only_when_nothing_is_owed() {
+        let mut info = DrainInfo::default();
+        assert!(info.complete());
+        info.dust.push(("btc-pplns".into(), "0.0004".into()));
+        assert!(
+            info.complete(),
+            "dust below the minimum payment never pays by itself"
+        );
+        info.payable_balances = 1;
+        assert!(!info.complete());
+        info.payable_balances = 0;
+        info.pending_blocks = 2;
+        assert!(!info.complete());
+    }
+}

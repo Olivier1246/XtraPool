@@ -1,0 +1,315 @@
+{
+  "clusterName": "regtest-lab-multicoin",
+  "logging": {
+    "level": "info",
+    "enableConsoleLog": true,
+    "enableConsoleColors": false,
+    "logFile": "miningcore.log",
+    "logBaseDirectory": "/home/claude/pool/run/logs",
+    "perPoolLogFile": false
+  },
+  "banning": {
+    "manager": "Integrated",
+    "banOnJunkReceive": false,
+    "banOnInvalidShares": false
+  },
+  "api": {
+    "enabled": true,
+    "listenAddress": "127.0.0.1",
+    "port": 4000,
+    "adminPort": 4001,
+    "metricsPort": 4002,
+    "adminIpWhitelist": [
+      "127.0.0.1"
+    ],
+    "metricsIpWhitelist": [
+      "127.0.0.1"
+    ],
+    "rateLimiting": {
+      "disabled": true
+    }
+  },
+  "persistence": {
+    "postgres": {
+      "host": "127.0.0.1",
+      "port": 5432,
+      "user": "miningcore",
+      "password": "test-only-regtest-pw",
+      "database": "miningcore"
+    }
+  },
+  "paymentProcessing": {
+    "enabled": true,
+    "interval": 30,
+    "coinbaseString": "RegtestLab"
+  },
+  "shareRecoveryFile": "/home/claude/pool/run/recovered-shares.txt",
+  "pools": [
+    {
+      "id": "btc-solo",
+      "enabled": true,
+      "coin": "bitcoin",
+      "address": "bcrt1qchmlew03adfxpnfyw6lc3ltkdntssfc5a466r9",
+      "rewardRecipients": [
+        {
+          "address": "bcrt1qpz9r53c99t7an39rkxlhz2ahrygr3kzskj3zcx",
+          "percentage": 1
+        }
+      ],
+      "enableInternalStratum": true,
+      "blockRefreshInterval": 1000,
+      "jobRebroadcastTimeout": 10,
+      "clientConnectionTimeout": 600,
+      "ports": {
+        "3032": {
+          "name": "BTC-SOLO",
+          "listenAddress": "127.0.0.1",
+          "difficulty": 1e-06
+        }
+      },
+      "daemons": [
+        {
+          "host": "127.0.0.1",
+          "port": 18443,
+          "user": "poolrpc",
+          "password": "test-only-regtest-rpc",
+          "zmqBlockNotifySocket": "tcp://127.0.0.1:28332"
+        }
+      ],
+      "banning": {
+        "enabled": false
+      },
+      "paymentProcessing": {
+        "enabled": true,
+        "minimumPayment": 0.001,
+        "payoutScheme": "SOLO"
+      },
+      "soloCoinbasePayout": true
+    },
+    {
+      "id": "btc-pplns",
+      "enabled": true,
+      "coin": "bitcoin",
+      "address": "bcrt1qchmlew03adfxpnfyw6lc3ltkdntssfc5a466r9",
+      "rewardRecipients": [
+        {
+          "address": "bcrt1qpz9r53c99t7an39rkxlhz2ahrygr3kzskj3zcx",
+          "percentage": 1
+        }
+      ],
+      "enableInternalStratum": true,
+      "blockRefreshInterval": 1000,
+      "jobRebroadcastTimeout": 10,
+      "clientConnectionTimeout": 600,
+      "ports": {
+        "3042": {
+          "name": "BTC-PPLNS",
+          "listenAddress": "127.0.0.1",
+          "difficulty": 1e-06
+        }
+      },
+      "daemons": [
+        {
+          "host": "127.0.0.1",
+          "port": 18443,
+          "user": "poolrpc",
+          "password": "test-only-regtest-rpc",
+          "zmqBlockNotifySocket": "tcp://127.0.0.1:28332"
+        }
+      ],
+      "banning": {
+        "enabled": false
+      },
+      "paymentProcessing": {
+        "enabled": true,
+        "minimumPayment": 0.001,
+        "payoutScheme": "PPLNS",
+        "payoutSchemeConfig": {
+          "factor": 30.0
+        }
+      },
+      "addressType": "BechSegwit",
+      "bechPrefix": "bcrt"
+    },
+    {
+      "id": "ltc-solo",
+      "enabled": true,
+      "coin": "litecoin",
+      "address": "rltc1qq9nxr3nag44a37gv2kuyxlpsgrukexyz6sujew",
+      "rewardRecipients": [
+        {
+          "address": "rltc1q4qaes8xyf8a6gkf228h40va8ckxjwgda6xwpkp",
+          "percentage": 1
+        }
+      ],
+      "enableInternalStratum": true,
+      "blockRefreshInterval": 1000,
+      "jobRebroadcastTimeout": 10,
+      "clientConnectionTimeout": 600,
+      "ports": {
+        "3052": {
+          "name": "LTC-SOLO",
+          "listenAddress": "127.0.0.1",
+          "difficulty": 0.001
+        }
+      },
+      "daemons": [
+        {
+          "host": "127.0.0.1",
+          "port": 19443,
+          "user": "ltcrpc",
+          "password": "test-only-regtest-ltc"
+        }
+      ],
+      "banning": {
+        "enabled": false
+      },
+      "paymentProcessing": {
+        "enabled": true,
+        "minimumPayment": 0.001,
+        "payoutScheme": "SOLO"
+      },
+      "addressType": "Litecoin",
+      "bechPrefix": "rltc",
+      "mergedMining": {
+        "enabled": true,
+        "auxPoolId": "doge-solo",
+        "addressParameter": "doge",
+        "requireAuxAddress": true,
+        "auxiliaryTemplatePollTimeoutMs": 500
+      }
+    },
+    {
+      "id": "ltc-pplns",
+      "enabled": true,
+      "coin": "litecoin",
+      "address": "rltc1qq9nxr3nag44a37gv2kuyxlpsgrukexyz6sujew",
+      "rewardRecipients": [
+        {
+          "address": "rltc1q4qaes8xyf8a6gkf228h40va8ckxjwgda6xwpkp",
+          "percentage": 1
+        }
+      ],
+      "enableInternalStratum": true,
+      "blockRefreshInterval": 1000,
+      "jobRebroadcastTimeout": 10,
+      "clientConnectionTimeout": 600,
+      "ports": {
+        "3062": {
+          "name": "LTC-PPLNS",
+          "listenAddress": "127.0.0.1",
+          "difficulty": 0.001
+        }
+      },
+      "daemons": [
+        {
+          "host": "127.0.0.1",
+          "port": 19443,
+          "user": "ltcrpc",
+          "password": "test-only-regtest-ltc"
+        }
+      ],
+      "banning": {
+        "enabled": false
+      },
+      "paymentProcessing": {
+        "enabled": true,
+        "minimumPayment": 0.001,
+        "payoutScheme": "PPLNS",
+        "payoutSchemeConfig": {
+          "factor": 30.0
+        }
+      },
+      "addressType": "Litecoin",
+      "bechPrefix": "rltc",
+      "mergedMining": {
+        "enabled": true,
+        "auxPoolId": "doge-pplns",
+        "addressParameter": "doge",
+        "requireAuxAddress": true,
+        "auxiliaryTemplatePollTimeoutMs": 500
+      }
+    },
+    {
+      "id": "doge-solo",
+      "enabled": true,
+      "coin": "dogecoin",
+      "address": "msfbMSCVWUruvWKA9YWfjfv3ERu6HzD3Zd",
+      "rewardRecipients": [
+        {
+          "address": "muHqZVwLz2cdrhSnrnPm6YUxdBtK3JZYho",
+          "percentage": 1
+        }
+      ],
+      "enableInternalStratum": false,
+      "blockRefreshInterval": 1000,
+      "jobRebroadcastTimeout": 10,
+      "clientConnectionTimeout": 600,
+      "ports": {
+        "3072": {
+          "name": "DOGE-SOLO",
+          "listenAddress": "127.0.0.1",
+          "difficulty": 0.001
+        }
+      },
+      "daemons": [
+        {
+          "host": "127.0.0.1",
+          "port": 18532,
+          "user": "dogerpc",
+          "password": "test-only-regtest-doge"
+        }
+      ],
+      "banning": {
+        "enabled": false
+      },
+      "paymentProcessing": {
+        "enabled": true,
+        "minimumPayment": 1.0,
+        "payoutScheme": "SOLO"
+      }
+    },
+    {
+      "id": "doge-pplns",
+      "enabled": true,
+      "coin": "dogecoin",
+      "address": "msfbMSCVWUruvWKA9YWfjfv3ERu6HzD3Zd",
+      "rewardRecipients": [
+        {
+          "address": "muHqZVwLz2cdrhSnrnPm6YUxdBtK3JZYho",
+          "percentage": 1
+        }
+      ],
+      "enableInternalStratum": false,
+      "blockRefreshInterval": 1000,
+      "jobRebroadcastTimeout": 10,
+      "clientConnectionTimeout": 600,
+      "ports": {
+        "3082": {
+          "name": "DOGE-PPLNS",
+          "listenAddress": "127.0.0.1",
+          "difficulty": 0.001
+        }
+      },
+      "daemons": [
+        {
+          "host": "127.0.0.1",
+          "port": 18532,
+          "user": "dogerpc",
+          "password": "test-only-regtest-doge"
+        }
+      ],
+      "banning": {
+        "enabled": false
+      },
+      "paymentProcessing": {
+        "enabled": true,
+        "minimumPayment": 1.0,
+        "payoutScheme": "PPLNS",
+        "payoutSchemeConfig": {
+          "factor": 30.0
+        }
+      }
+    }
+  ]
+}
