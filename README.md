@@ -49,6 +49,8 @@ sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168
 
 Le script installe les prérequis (nginx, PostgreSQL, .NET, Rust), compile Miningcore et le service d'administration, crée la base et met le site en place. Il n'installe pas les nœuds des monnaies. Détail, options et limites : [`installation/README.md`](installation/README.md).
 
+Pour mettre à jour une pool installée : `git pull`, puis `sudo installation/install.sh` sans option (Miningcore et les mineurs ne sont pas touchés).
+
 Ensuite, tout se fait dans la page d'administration, sans fichier à modifier : « Ajouter une monnaie » (accès au nœud, adresses, frais, ports de minage en solo et en PPLNS). Miningcore démarre à l'ajout de la première monnaie.
 
 ## Compiler le service d'administration

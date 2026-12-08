@@ -31,7 +31,8 @@ sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168
 Options : `--host` (obligatoire), `--self-signed`, `--admin-allow` (répétable), `--adopt-config`, `--binary`, `--db`, `--skip-packages`, `--skip-miningcore`, `--miningcore-tag`. Détail : `install.sh --help`.
 
 - Le mot de passe administrateur est demandé au clavier, avant toute modification de la machine.
-- Le script peut être relancé : ce qui existe est gardé, aucun fichier de réglages n'est écrasé.
+- Le script peut être relancé : ce qui existe est gardé, aucun fichier de réglages n'est écrasé. Relancé sans option, il sert de mise à jour (voir plus bas).
+- Le site activé par défaut par Ubuntu dans nginx est désactivé (son fichier reste dans `/etc/nginx/sites-available`). Sans cela, il répondrait à la place de la pool sur le port 80 pour tout nom que la configuration ne liste pas, par exemple l'adresse IP du serveur.
 - Si `/etc/miningcore/config.json` existe déjà, il faut `--adopt-config` : son contenu devient la configuration de référence et une copie de l'original est gardée.
 
 **Ce que le script ne fait pas :**
@@ -42,6 +43,26 @@ Options : `--host` (obligatoire), `--self-signed`, `--admin-allow` (répétable)
 **Après le script, il n'y a plus de fichier à modifier** : ouvrir l'administration, « Ajouter une monnaie », saisir l'accès au nœud, les adresses et les ports. Miningcore démarre à l'ajout de la première monnaie. Détail : `Ajouter_une_monnaie.md`.
 
 Deux cas où la configuration de référence n'est pas écrite par le script : elle existe déjà (elle n'est jamais écrasée), ou le compte PostgreSQL `miningcore` existait avant le script (son mot de passe n'est alors pas connu du script ; le fichier est à écrire à la main).
+
+## Mettre à jour depuis GitHub
+
+Sur le serveur, dans la copie du dépôt qui a servi à l'installation :
+
+```bash
+git pull
+sudo installation/install.sh
+```
+
+Sans `--host` sur une machine déjà installée, le script fait une mise à jour : il reprend le nom du site dans la configuration nginx en place et le nom de la base dans `admin.json`, recompile `xtrapool-admin`, remplace le programme et les fichiers du site, puis redémarre le service d'administration et vérifie qu'il répond. S'il ne répond pas, les dernières lignes de son journal sont affichées.
+
+- Aucun réglage n'est touché : `admin.json`, la configuration de référence, la configuration nginx, le certificat, les monnaies ajoutées depuis la page et la base restent tels quels.
+- **Miningcore n'est ni recompilé ni redémarré** : les mineurs ne sont pas déconnectés. Seule la session de l'administrateur est fermée (il faut se reconnecter à `/admin/`).
+- Si la configuration de référence manque (installation faite avec une version du script antérieure au 08/12/2026 au soir), elle est créée à ce moment-là, sans monnaie.
+- Passer à une autre version du fork Miningcore n'est pas couvert par cette commande : le script garde le Miningcore déjà installé.
+
+Essayé sur le laboratoire : le nom et la base en place sont bien repris (aucune base créée par erreur), le programme est réinstallé quand les sources ont changé et laissé tel quel sinon. **Non essayé : le redémarrage du service par systemd et le contrôle qui le suit** (pas de systemd sur le laboratoire).
+
+## Essais du script
 
 Essayé le 08/12/2026 sur le laboratoire (Ubuntu 24.04), sur un état remis à neuf :
 
