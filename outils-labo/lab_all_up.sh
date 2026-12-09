@@ -3,6 +3,7 @@
 cd /home/claude/pool
 bash tools/lab_up.sh | tail -1
 bash tools/xmr_lab_up.sh
+bash tools/rvn_lab_up.sh
 LAB_DB=${LAB_DB:-xtrapool_fresh2} bash tools/lab_release_marker.sh >/dev/null 2>&1
 sudo -n /home/claude/pool/tools/mc_restart_prodlike.sh
 pgrep -x nginx >/dev/null || nginx

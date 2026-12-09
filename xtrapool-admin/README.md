@@ -60,7 +60,7 @@ Règles particulières (établies par test, voir `Specification_activation_monna
 
 Page « Ajouter une monnaie » (`/admin/coins/new`), ajoutée le 08/12/2026. Elle demande d'abord la monnaie (liste tirée de `coins.json` de Miningcore, rangée par famille), puis affiche le formulaire de sa famille. Pour la famille Bitcoin, décrite ici, le formulaire demande : l'accès à son nœud, l'adresse de la pool, les frais et leur adresse, l'adresse d'écoute, puis pour chaque mode coché (solo, PPLNS) le port de minage, les difficultés et le paiement minimum.
 
-- **Monnaies proposées** : celles des familles « bitcoin » (149 des 225 définitions du fork : Bitcoin, Litecoin, Dogecoin et leurs dérivés) et « cryptonote » (7 définitions : Monero et six autres) de Miningcore, minées séparément, et les monnaies définies depuis la page « Définir une monnaie » (voir plus bas), rangées en tête de liste. Ce sont les deux familles dont la disposition des pools a été essayée sur le laboratoire. Les 69 autres définitions (familles Ethereum, Kaspa, Equihash, ProgPow…) ne sont pas proposées.
+- **Monnaies proposées** : celles des familles « bitcoin » (149 des 225 définitions du fork : Bitcoin, Litecoin, Dogecoin et leurs dérivés), « progpow » (19 définitions : Ravencoin, Firo et leurs dérivés, voir plus bas) et « cryptonote » (7 définitions : Monero et six autres) de Miningcore, minées séparément, et les monnaies définies depuis la page « Définir une monnaie » (voir plus bas), rangées en tête de liste. Ce sont les trois familles dont la disposition des pools a été essayée sur le laboratoire. Les 50 autres définitions (familles Ethereum, Kaspa, Equihash…) ne sont pas proposées.
 - **Rien n'est écrit dans la configuration de référence.** Les pools créées sont gardées dans `pools.json` (dossier d'état du service) avec le nom d'affichage de la monnaie, et ajoutées à la suite à chaque génération.
 - **Avant tout redémarrage**, le service interroge le nœud : il doit répondre, reconnaître l'adresse de la pool et celle des frais. Le nœud indique aussi la forme de l'adresse de la pool : seules une adresse classique d'une clé (P2PKH) et une adresse bech32 d'une clé (P2WPKH) sont acceptées, parce que ce sont les deux que Miningcore décode correctement pour cette famille (lu dans son code : `BitcoinUtils.cs`). Pour une adresse bech32, `addressType` et `bechPrefix` sont renseignés automatiquement.
 - **L'adresse de la pool doit appartenir au portefeuille du nœud** dès qu'un mode où la pool détient les récompenses est coché (PPLNS, ou solo non direct). Miningcore se contente d'un avertissement dans ce cas ; le service refuse, parce que la pool ne pourrait pas payer.
@@ -87,6 +87,36 @@ Essais sur le laboratoire, à travers nginx, sur une installation neuve (configu
 | Même cas pour une première monnaie (contrôle réglé à 30 s pour l'essai) | Configuration retirée, Miningcore à l'arrêt, rien d'enregistré |
 
 **Constat : rien ne vérifie que le nœud est bien celui de la monnaie choisie.** Sur le laboratoire, « Dogecoin » pointé sur le nœud Bitcoin a été accepté, par le service comme par Miningcore. La page affiche le nom que le nœud se donne (« Satoshi », « LitecoinCore »…) pour aider à le remarquer ; une monnaie ajoutée par erreur se retire par la page ci-dessous.
+
+### Ravencoin et sa famille (progpow)
+
+Ajouté le 09/12/2026. Les 19 monnaies de la famille « progpow » de Miningcore (Ravencoin, Firo, Neurai, Clore, Meowcoin…) figurent dans la liste, dans leur propre groupe.
+
+- **Même formulaire, mêmes contrôles et mêmes pools que pour la famille Bitcoin.** Dans Miningcore, une pool progpow parle à son nœud comme une pool de la famille Bitcoin (lu : `ProgpowJobManager` hérite de `BitcoinJobManagerBase`, la définition de `BitcoinTemplate`) : un nœud qui est aussi le portefeuille, identifiant et mot de passe RPC, mêmes formes d'adresse. Le service ne fait donc aucune différence, sauf le groupe où la monnaie est rangée.
+- Pas de solo direct : en solo, la récompense arrive à la pool, qui la reverse au mineur (constaté sur le laboratoire).
+- Identifiants des pools : `rvn-solo`, `rvn-pplns`.
+- Le calculateur du site propose ces monnaies avec le même calcul que pour Bitcoin (une difficulté de 1 vaut 2³² hachages).
+
+Essais sur le laboratoire, à travers nginx (Ravencoin 4.6.1, chaîne de test privée en KawPow, Miningcore `xtrapool-1`) :
+
+| Essai | Résultat |
+| --- | --- |
+| Mauvais mot de passe RPC ; adresse de la pool hors du portefeuille du nœud ; solo direct demandé | Refusé avec la raison, rien de changé |
+| Ajout de Ravencoin, solo + PPLNS, 1 % de frais | Ajouté en 8,6 s ; nœud reconnu (« Ravencoin:4.6.1 », chaîne « regtest ») ; l'API annonce la famille progpow et l'algorithme KawPow |
+| Minage sur les deux ports (mineur de test KawPow) | 5 parts acceptées par port, aucune refusée. 4 blocs par pool acceptés par le nœud sous les identifiants enregistrés par la pool, récompense à l'adresse de la pool. Sur chaque port, un candidat de trop : la pool travaillait encore sur la hauteur précédente (« block was not found after submission ») |
+| Après maturité | 8 blocs confirmés. Paiements reçus par le portefeuille des mineurs : 19 800 RVN en solo (99 % des 4 blocs), 19 787,6766 RVN en PPLNS (effet de démarrage du PPLNS déjà relevé) ; 400 RVN à l'adresse des frais |
+| Retrait de Ravencoin (rien de dû), puis nouvel ajout | Retiré en 9,9 s, ajouté de nouveau |
+| Pages « Accès aux nœuds » et « Difficultés » | Ravencoin y figure, avec le formulaire de la famille Bitcoin |
+| Site public dans Chrome sans affichage (`outils-labo/ui_progpow_check.py`) | 7 contrôles passés : carte, page de la monnaie, page mineur, calculateur égal au calcul refait à part |
+
+Ce que le laboratoire ne reproduit pas, et limites :
+
+- **La chaîne de test de Ravencoin ne passe à KawPow qu'à une date de 2083** (lu dans son code : `nKAAAWWWPOWActivationTime`). Les deux nœuds du laboratoire tournent donc avec une horloge décalée de 58 ans (`outils-labo/rvn_lab_up.sh`). Miningcore, lui, garde l'heure réelle.
+- Le nœud refuse de fournir du travail sans pair (« Raven is not connected! ») : un second nœud lui sert de pair. Sur un vrai réseau, le nœud doit être connecté et synchronisé.
+- Le mineur de test calcule KawPow avec la bibliothèque de Miningcore (`outils-labo/kawpow_miner.py`) ; c'est le nœud Ravencoin, programme indépendant, qui a validé les blocs.
+- **Seul Ravencoin a été essayé.** Les 18 autres monnaies sont proposées sans essai. Certaines utilisent une autre variante (FiroPoW, Meraki, PhiHash, MeowPoW, SccPoW) ou ont des particularités (masternodes de Firo) que cet essai ne couvre pas.
+- Aucun essai sur un vrai réseau, ni avec un vrai logiciel de minage (carte graphique).
+- L'annonce des blocs par ZMQ n'a pas été essayée pour cette famille : le laboratoire interroge le nœud chaque seconde, d'où le candidat de trop relevé ci-dessus.
 
 ### Monero et sa famille (cryptonote)
 
@@ -304,7 +334,7 @@ Mesures complémentaires du même jour, pendant les essais d'ajout de monnaie : 
 ## Compilation
 
 ```bash
-cargo test                # 59 tests
+cargo test                # 60 tests
 cargo build --release     # binaire : target/release/xtrapool-admin
 ```
 
@@ -373,11 +403,11 @@ Par construction :
 - Quand la commande de redémarrage échoue, la page affiche son message (par exemple `Failed to restart miningcore.service: Access denied`).
 - Sessions en mémoire : redémarrer le service déconnecte l'administrateur.
 - Un seul compte administrateur.
-- Ajout de monnaie : familles « bitcoin » et « cryptonote » seulement, minage séparé seulement. Le minage fusionné et les autres familles (Ethereum, Kaspa, Equihash…) se déclarent encore dans la configuration de référence, à la main.
+- Ajout de monnaie : familles « bitcoin », « progpow » et « cryptonote » seulement, minage séparé seulement. Le minage fusionné et les autres familles (Ethereum, Kaspa, Equihash…) se déclarent encore dans la configuration de référence, à la main.
 - Une monnaie absente de `coins.json` de Miningcore doit d'abord être définie (« Définir une monnaie ») : famille « bitcoin » seulement, d'après un modèle, avec un algorithme que Miningcore possède. Aucune monnaie réelle n'a été définie ainsi ; limites des essais dans cette section.
 - Monero : essayé sur une chaîne de test privée derrière un relais de laboratoire. Sur le vrai réseau, seuls le travail et les parts ont été constatés (premier essai réel, section Monero) : ni bloc, ni paiement. Réseau de test public et connexion chiffrée vers le nœud non essayés.
-- Ajout de monnaie essayé avec Bitcoin, Litecoin, Dogecoin et Monero sur des chaînes de test ; les autres monnaies de la liste ne l'ont pas été (une monnaie Bitcoin de la liste a servi à vérifier le formulaire, pointée sur le nœud Bitcoin du laboratoire). Les adresses au format « cashaddr » de Bitcoin Cash ne sont pas prises en charge par le formulaire.
-- Une monnaie ajoutée ne se modifie que pour ses difficultés (page « Difficultés », essayée sans Miningcore) ; pas de contrôle que le nœud est celui de la monnaie choisie (voir plus haut).
+- Ajout de monnaie essayé avec Bitcoin, Litecoin, Dogecoin, Ravencoin et Monero sur des chaînes de test ; les autres monnaies de la liste ne l'ont pas été (une monnaie Bitcoin de la liste a servi à vérifier le formulaire, pointée sur le nœud Bitcoin du laboratoire). Les adresses au format « cashaddr » de Bitcoin Cash ne sont pas prises en charge par le formulaire.
+- Une monnaie ajoutée ne se modifie que pour ses difficultés (page « Difficultés ») ; pas de contrôle que le nœud est celui de la monnaie choisie (voir plus haut).
 - Sous systemd, le service doit pouvoir lire les autorités de certification du système et `coins.json` : l'unité fournie ne l'empêche pas, mais ce n'a pas été essayé (pas de systemd sur le laboratoire).
 - Les commentaires de `config.base.json` ne sont pas recopiés dans `config.json`.
 - Un solde inférieur au paiement minimum ne bloque pas l'extinction d'une monnaie ; il est signalé comme « reliquat » sur la page. Ce reliquat reste dû aux mineurs concernés.

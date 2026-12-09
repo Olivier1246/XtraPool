@@ -928,12 +928,13 @@ fn coin_form(
             .filter(|(id, _)| !model.coins.contains(id))
             .collect();
         choices.sort_by_key(|(id, def)| (def.name.to_lowercase(), id.to_string()));
-        let group = |family: Family, defined_here: bool, label: &str| {
+        // `listed_as`: the family as Miningcore names it; `None` for the coins defined here.
+        let group = |listed_as: Option<&str>, label: &str| {
             let mut options = String::new();
-            for (id, def) in choices
-                .iter()
-                .filter(|(_, d)| d.family == family && d.defined_here == defined_here)
-            {
+            for (id, def) in choices.iter().filter(|(_, d)| match listed_as {
+                Some(family) => !d.defined_here && d.listed_as == family,
+                None => d.defined_here,
+            }) {
                 options.push_str(&format!(
                     r#"<option value="{id}">{name} ({symbol}) — {id}</option>"#,
                     id = esc(id),
@@ -950,16 +951,17 @@ fn coin_form(
         let body = format!(
             r#"<header><h1>Ajouter une monnaie</h1><p><a href="/admin/">Retour</a></p></header>
 {error}
-<div class="note">Monnaies proposées : celles des familles « bitcoin » (Bitcoin, Litecoin, Dogecoin et leurs dérivés) et « cryptonote » (Monero et ses dérivés) de Miningcore, minées séparément. Le minage fusionné n'est pas créé ici.<br>
-Essayées sur le laboratoire : Bitcoin, Litecoin, Dogecoin et Monero.<br>
+<div class="note">Monnaies proposées : celles des familles « bitcoin » (Bitcoin, Litecoin, Dogecoin et leurs dérivés), « progpow » (Ravencoin, Firo et leurs dérivés) et « cryptonote » (Monero et ses dérivés) de Miningcore, minées séparément. Le minage fusionné n'est pas créé ici.<br>
+Essayées sur le laboratoire : Bitcoin, Litecoin, Dogecoin, Ravencoin et Monero.<br>
 Une monnaie absente de cette liste mais qui fonctionne comme l'une d'elles se déclare d'abord dans <a href="/admin/coins/define">Définir une monnaie</a>.</div>
 <form method="get" action="/admin/coins/new">
-<p><label>Monnaie<br><select name="coin" required><option value="">— choisir —</option>{defined}{bitcoin}{cryptonote}</select></label></p>
+<p><label>Monnaie<br><select name="coin" required><option value="">— choisir —</option>{defined}{bitcoin}{progpow}{cryptonote}</select></label></p>
 <p class="row"><button type="submit">Continuer</button></p>
 </form>"#,
-            defined = group(Family::Bitcoin, true, "Monnaies définies ici"),
-            bitcoin = group(Family::Bitcoin, false, "Famille Bitcoin"),
-            cryptonote = group(Family::Cryptonote, false, "Famille Monero (cryptonote)"),
+            defined = group(None, "Monnaies définies ici"),
+            bitcoin = group(Some("bitcoin"), "Famille Bitcoin"),
+            progpow = group(Some("progpow"), "Famille Ravencoin (progpow)"),
+            cryptonote = group(Some("cryptonote"), "Famille Monero (cryptonote)"),
         );
         return page("Ajouter une monnaie", &body).into_response();
     };

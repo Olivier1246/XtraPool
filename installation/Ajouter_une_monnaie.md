@@ -69,7 +69,7 @@ Appliquer un accès redémarre Miningcore : de quelques secondes à une minute e
 
 ## Étapes pour ajouter une monnaie
 
-**Depuis la page d'administration (ajouté le 08/12/2026), sans fichier à modifier** — pour les monnaies des familles « bitcoin » (Bitcoin, Litecoin, Dogecoin et leurs dérivés : 149 des 225 définitions de `coins.json`) et « cryptonote » (Monero et ses dérivés : 7 définitions) de Miningcore, minées séparément. Les étapes ci-dessous sont celles de la famille Bitcoin ; celles de Monero suivent.
+**Depuis la page d'administration (ajouté le 08/12/2026), sans fichier à modifier** — pour les monnaies des familles « bitcoin » (Bitcoin, Litecoin, Dogecoin et leurs dérivés : 149 des 225 définitions de `coins.json`), « progpow » (Ravencoin, Firo et leurs dérivés : 19 définitions) et « cryptonote » (Monero et ses dérivés : 7 définitions) de Miningcore, minées séparément. Les étapes ci-dessous sont celles de la famille Bitcoin, et valent telles quelles pour la famille progpow ; celles de Monero suivent.
 
 1. Installer le nœud de la monnaie et son portefeuille.
 2. Créer dans ce portefeuille l'adresse de la pool : une adresse classique d'une clé (P2PKH) ou une adresse bech32 d'une clé (P2WPKH). Sur Bitcoin Core : `getnewaddress "" legacy` ou `getnewaddress "" bech32`. Les adresses de script (P2SH) et taproot sont refusées par la page, parce que Miningcore ne les décode pas correctement.
@@ -122,7 +122,7 @@ Trois réglages sont à regarder, sinon rien n'est joignable depuis une autre ma
 
 - Une vraie seconde machine, un vrai lien Internet, un VPN.
 - Un nœud distant pour Litecoin et Dogecoin (même code côté Miningcore que Bitcoin, mais non joué), et le minage fusionné avec des nœuds sur deux machines différentes.
-- L'ajout par la page d'une monnaie autre que Bitcoin, Litecoin, Dogecoin et Monero, et l'ajout sur un vrai réseau (les essais sont sur des chaînes de test).
+- L'ajout par la page d'une monnaie autre que Bitcoin, Litecoin, Dogecoin, Ravencoin et Monero, et l'ajout sur un vrai réseau (les essais sont sur des chaînes de test ; seuls Bitcoin et Monero ont été ajoutés sur leur vrai réseau, sur le serveur d'Olivier).
 - Une monnaie réelle définie depuis la page, et une pool complète sur une monnaie quark, c11, nist5 ou x15 (aucun nœud d'une telle monnaie sur le laboratoire).
 - Monero : le réseau de test public ; sur le vrai réseau, un bloc et un paiement (le travail et les parts y ont été constatés le 09/12/2026 sur le serveur d'Olivier). Un nœud et un service de portefeuille sur une autre machine : cet essai réel n'a pas relevé où ils tournent.
 - La page « Difficultés » avec Miningcore (essayée sur un banc sans lui).
