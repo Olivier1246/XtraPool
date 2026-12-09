@@ -6,7 +6,8 @@ Service d'administration de la pool, en Rust. Une page protégée par mot de pas
 - définir une monnaie absente de la liste de Miningcore, d'après une monnaie de cette liste ;
 - cocher ou décocher une monnaie (elle disparaît du site et son minage s'arrête) ;
 - changer le nom de la pool ;
-- régler l'accès au nœud de chaque monnaie (adresse, port, identifiants, chiffrement).
+- régler l'accès au nœud de chaque monnaie (adresse, port, identifiants, chiffrement) ;
+- modifier les difficultés des ports de minage d'une monnaie ajoutée, sans la retirer.
 
 Aucune de ces opérations ne demande de modifier un fichier.
 
