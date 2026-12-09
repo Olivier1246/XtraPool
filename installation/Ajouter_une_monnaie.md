@@ -86,7 +86,7 @@ Joué sur le laboratoire sur une installation neuve : Bitcoin, Litecoin puis Dog
 4. Page d'administration, « Ajouter une monnaie », choisir Monero : adresse et port du nœud, adresse et port du service de portefeuille, adresse de la pool (l'adresse principale du portefeuille), frais, puis les modes.
 5. « Vérifier et ajouter » : mêmes garanties que pour les autres monnaies.
 
-**Difficulté de départ d'un port Monero : ne pas saisir 1.** Une difficulté de 1 vaut un seul hachage : un mineur envoie alors plus de parts que Miningcore n'en traite, et sa connexion est coupée chaque seconde (constaté le 09/12/2026 avec un vrai mineur ; détail dans `xtrapool-admin/README.md`, section « Monero et sa famille »). Valeurs de l'exemple Monero du fork : 7 500 (minimale 1 000) pour de petites machines, 25 000 (10 000) pour des machines moyennes, 200 000 (100 000) pour de grosses machines.
+**Difficulté de départ d'un port Monero : ne pas saisir 1.** Une difficulté de 1 vaut un seul hachage : un mineur envoie alors plus de parts que Miningcore n'en traite, et sa connexion est coupée chaque seconde (constaté le 09/12/2026 avec un vrai mineur ; détail dans `Service_administration_xtrapool-admin.md`, section « Monero et sa famille »). Valeurs de l'exemple Monero du fork : 7 500 (minimale 1 000) pour de petites machines, 25 000 (10 000) pour des machines moyennes, 200 000 (100 000) pour de grosses machines.
 
 **Changer les difficultés d'une monnaie déjà ajoutée** : page d'administration, « Difficultés ». La monnaie n'a pas à être retirée ; Miningcore est redémarré.
 
