@@ -21,14 +21,14 @@ sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168
 | --- | --- |
 | Paquets | nginx, PostgreSQL, .NET 10, git, polkit (`polkitd`), outils de compilation et bibliothèques nécessaires à Miningcore (`apt`) |
 | Rust | Installe rustup et cargo dans `/opt/rust` si cargo est absent, puis compile `xtrapool-admin` |
-| Miningcore | Récupère le fork NINJAK1DD (v0.4.0-rc.3), le compile dans `/opt/miningcore`, installe son unité systemd et crée son jeton d'administration |
+| Miningcore | Récupère la copie de Miningcore propre à XtraPool (`Olivier1246/miningcore`, version `xtrapool-1` : le fork NINJAK1DD v0.4.0-rc.3 et les ajouts de la pool), la compile dans `/opt/miningcore`, installe son unité systemd et crée son jeton d'administration |
 | Base de données | Crée le compte et la base `miningcore`, applique le schéma et le contrôle des paiements du fork (paiements suspendus au départ) |
 | Configuration de référence | Écrit `/etc/xtrapool-admin/config.base.json` : réglages généraux de Miningcore (valeurs de l'exemple du fork, journaux et état dans les dossiers de l'unité systemd, accès à la base créée) et **aucune monnaie** |
 | Comptes et dossiers | Ceux du point 2 |
 | Administration | Programme, réglages (`admin.json`), compte PostgreSQL en lecture seule, unité systemd, règle polkit, puis contrôle auprès de polkit que le compte du service a bien le droit de redémarrer Miningcore (rien n'est redémarré par ce contrôle) |
 | Site et nginx | Fichiers du site, configuration nginx adaptée au nom donné, certificat privé avec `--self-signed` |
 
-Options : `--host` (obligatoire), `--self-signed`, `--admin-allow` (répétable), `--adopt-config`, `--binary`, `--db`, `--skip-packages`, `--skip-miningcore`, `--miningcore-tag`. Détail : `install.sh --help`.
+Options : `--host` (obligatoire), `--self-signed`, `--admin-allow` (répétable), `--adopt-config`, `--binary`, `--db`, `--skip-packages`, `--skip-miningcore`, `--miningcore-tag`, `--upgrade-miningcore`. Détail : `install.sh --help`.
 
 - Le mot de passe administrateur est demandé au clavier, avant toute modification de la machine.
 - Le script peut être relancé : ce qui existe est gardé, aucun fichier de réglages n'est écrasé. Relancé sans option, il sert de mise à jour (voir plus bas).
@@ -58,9 +58,29 @@ Sans `--host` sur une machine déjà installée, le script fait une mise à jour
 - Aucun réglage n'est touché : `admin.json`, la configuration de référence, la configuration nginx, le certificat, les monnaies ajoutées depuis la page et la base restent tels quels.
 - **Miningcore n'est ni recompilé ni redémarré** : les mineurs ne sont pas déconnectés. Seule la session de l'administrateur est fermée (il faut se reconnecter à `/admin/`).
 - Si la configuration de référence manque (installation faite avec une version du script antérieure au 08/12/2026 au soir), elle est créée à ce moment-là, sans monnaie.
-- Passer à une autre version du fork Miningcore n'est pas couvert par cette commande : le script garde le Miningcore déjà installé.
+- Le Miningcore déjà installé est gardé tel quel. S'il ne vient pas de la version que le script propose, le script le signale et indique l'option pour le remplacer (voir ci-dessous).
 
 Essayé sur le laboratoire : le nom et la base en place sont bien repris (aucune base créée par erreur), le programme est réinstallé quand les sources ont changé et laissé tel quel sinon. **Non essayé : le redémarrage du service par systemd et le contrôle qui le suit** (pas de systemd sur le laboratoire).
+
+### Mettre à jour Miningcore
+
+Miningcore n'est remplacé que sur demande, parce que cela coupe le minage :
+
+```bash
+git pull
+sudo installation/install.sh --upgrade-miningcore
+```
+
+1. La nouvelle version est récupérée et compilée à part (plusieurs minutes) ; le Miningcore en place continue de tourner.
+2. Miningcore est arrêté, remplacé, puis redémarré : **les mineurs sont déconnectés pendant ce redémarrage seulement**.
+3. Le script attend que Miningcore réponde (150 s au plus). Sinon il remet la version précédente en place, la relance, et garde la nouvelle dans `/opt/miningcore.failed`.
+4. La version précédente reste dans `/opt/miningcore.previous`.
+
+Le script note à côté du programme de quelle version il vient (`/opt/miningcore/.xtrapool-source`). Un Miningcore installé avant cette note est traité comme « version d'origine du fork NINJAK1DD ».
+
+Pourquoi une copie de Miningcore : ajouter un algorithme de minage modifie Miningcore lui-même. La copie `Olivier1246/miningcore` garde le dépôt d'origine dans sa branche `dev` et empile les ajouts de la pool sur sa branche `xtrapool`, qui part de la version v0.4.0-rc.3. Chaque version publiée est une branche figée, `xtrapool-1`, `xtrapool-2`… : c'est ce nom que le script compile et note. Liste des algorithmes et état des ajouts : `Algorithmes_de_minage.md`.
+
+Essayé sur le laboratoire le 09/12/2026, deux fois (d'abord la branche de travail, puis la version `xtrapool-1` proposée par défaut) : nouvelle version récupérée, compilée à part et mise en place, ancienne gardée ; le Miningcore obtenu sert les 6 pools du laboratoire et accepte des parts ; relancé ensuite, le script ne trouve plus rien à faire. **Non essayé : l'arrêt et le redémarrage par systemd, l'attente de la réponse et le retour à la version précédente** (pas de systemd sur le laboratoire).
 
 ## Essais du script
 
