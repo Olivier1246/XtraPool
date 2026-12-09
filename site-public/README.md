@@ -6,7 +6,7 @@ Site web des mineurs : trois fichiers statiques, sans dépendance et sans requê
 
 - La version avec courbes, page mineur détaillée et calculateur a été testée sur le laboratoire regtest, dans Chrome sans affichage, à travers nginx avec les en-têtes de sécurité de l'installation.
 - Les courbes sur 24 heures et 30 jours ont été regardées avec un **historique fabriqué pour le laboratoire** (`outils-labo/lab_history.sql`), pas avec 30 jours de minage réel.
-- La version précédente du site est installée sur un premier serveur réel (réseau local) ; aucun mineur n'y est encore connecté.
+- Le site est installé sur un premier serveur réel (réseau local). Le 09/12/2026, d'après Olivier, la page « Mon mineur » y affiche la puissance de calcul d'un mineur Monero, sa courbe et le nombre de machines connectées. Rien d'autre n'a été rapporté sur les autres pages de ce serveur.
 
 ## Ce que le site affiche
 
