@@ -66,7 +66,7 @@ Calcul : `hashrate × 86 400 ÷ (difficulté × 2³²)` donne le nombre moyen de
 
 - La difficulté et les frais viennent de l'API.
 - **La récompense d'un bloc est un champ à remplir.** Elle est préremplie quand la pool a déjà un bloc confirmé pour cette monnaie ; sinon la page demande de la saisir. Miningcore ne donne pas la récompense courante du réseau.
-- Proposé pour les pools dont la monnaie est de la famille Bitcoin (une difficulté de 1 vaut 2³² hachages) ou de la famille Monero (une difficulté de 1 vaut 1 hachage) dans Miningcore. Les autres familles ne sont pas proposées.
+- Proposé pour les pools dont la monnaie est de la famille Bitcoin ou de la famille progpow (Ravencoin : une difficulté de 1 vaut 2³² hachages), ou de la famille Monero (une difficulté de 1 vaut 1 hachage) dans Miningcore. Les autres familles ne sont pas proposées.
 - Aucun prix, aucun service extérieur : le résultat est en monnaie.
 - C'est une moyenne sur une longue durée, à difficulté constante.
 
@@ -117,6 +117,8 @@ Script `outils-labo/ui_charts_check.py`, Chrome sans affichage, à travers nginx
 - téléphone (390 px de large) : pas de défilement horizontal.
 
 Regardé sur captures d'écran : les trois pages en thème clair, la page mineur en thème sombre, la page d'une monnaie à la largeur d'un téléphone.
+
+Ravencoin (famille progpow, ajouté le 09/12/2026) : script `outils-labo/ui_progpow_check.py`, 7 contrôles réussis, aucune erreur de console — carte de l'accueil, page de la monnaie, page mineur avec une adresse Ravencoin, calculateur égal au calcul refait à part.
 
 Monero (ajouté le 08/12/2026) : script `outils-labo/ui_xmr_check.py`, 7 contrôles réussis, aucune erreur de console — carte de l'accueil, page de la monnaie (onglets, indicateurs, courbes, adresse de connexion, blocs), page mineur avec une adresse Monero, calculateur égal au calcul refait à part.
 

@@ -3,7 +3,8 @@
 //! The reference Miningcore configuration stays read-only. The pools created here are kept
 //! in a separate file and appended to the reference configuration each time the Miningcore
 //! configuration is generated. Only the families whose pool layout was exercised on the lab
-//! are offered: "bitcoin" and "cryptonote" (Monero).
+//! are offered: "bitcoin", "progpow" (Ravencoin: declared and checked like the Bitcoin
+//! family) and "cryptonote" (Monero).
 
 use crate::nodes::{valid_host, AddressKind, Family, NodeAccess};
 use crate::ops::{write_atomic, Settings};
@@ -19,6 +20,8 @@ pub struct CoinDef {
     pub name: String,
     pub symbol: String,
     pub family: Family,
+    /// The family as Miningcore names it in the definition ("bitcoin", "progpow", ...).
+    pub listed_as: String,
     /// Defined from the administration page, not part of Miningcore's own list.
     pub defined_here: bool,
 }
@@ -104,9 +107,12 @@ fn coin_defs(
     let field = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
     all.into_iter()
         .filter_map(|(id, v)| {
-            let family = match v.get("family").and_then(Value::as_str) {
-                Some("bitcoin") => Family::Bitcoin,
-                Some("cryptonote") => Family::Cryptonote,
+            let listed_as = v.get("family").and_then(Value::as_str)?;
+            let family = match listed_as {
+                // A progpow pool talks to its node like a Bitcoin-family pool does
+                // (Miningcore: ProgpowJobManager is a BitcoinJobManagerBase).
+                "bitcoin" | "progpow" => Family::Bitcoin,
+                "cryptonote" => Family::Cryptonote,
                 _ => return None,
             };
             Some((
@@ -115,6 +121,7 @@ fn coin_defs(
                     name: field(&v, "name")?,
                     symbol: field(&v, "symbol")?,
                     family,
+                    listed_as: listed_as.to_string(),
                     defined_here,
                 },
             ))
@@ -602,6 +609,21 @@ mod tests {
                 "monero":{"name":"Monero","symbol":"XMR","family":"cryptonote"}}"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_progpow_coin_is_declared_like_a_bitcoin_family_coin_but_listed_apart() {
+        let all = parse_coin_defs(
+            r#"{"ravencoin":{"name":"Ravencoin","symbol":"RVN","family":"progpow","progpower":"kawpow"},
+                "bitcoin":{"name":"Bitcoin","symbol":"BTC","family":"bitcoin"},
+                "kaspa":{"name":"Kaspa","symbol":"KAS","family":"kaspa"}}"#,
+        )
+        .unwrap();
+        assert_eq!(all["ravencoin"].family, Family::Bitcoin);
+        assert_eq!(all["ravencoin"].listed_as, "progpow");
+        assert_eq!(all["bitcoin"].listed_as, "bitcoin");
+        assert!(!all.contains_key("kaspa"));
+        assert_eq!(pool_prefix(&all, "ravencoin"), "rvn");
     }
 
     #[test]

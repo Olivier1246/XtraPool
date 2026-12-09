@@ -709,11 +709,11 @@
 
   /**
    * Hashes that a difficulty of 1 stands for, on average, per family of Miningcore coins:
-   * 2^32 for the Bitcoin family, 1 for the Monero family (its difficulty is the number of
-   * hashes itself). The blocks a miner finds per day are
+   * 2^32 for the Bitcoin family and for the progpow family (Ravencoin), 1 for the Monero
+   * family (its difficulty is the number of hashes itself). The blocks a miner finds per day are
    * hashrate x 86400 / (difficulty x that number). Other families are not offered.
    */
-  const HASHES_PER_DIFFICULTY = { bitcoin: 4294967296, cryptonote: 1 };
+  const HASHES_PER_DIFFICULTY = { bitcoin: 4294967296, progpow: 4294967296, cryptonote: 1 };
   const familyOf = (poolId) => {
     const api = S.pools.get(poolId);
     return api && api.coin ? api.coin.family : undefined;
