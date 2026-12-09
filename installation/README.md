@@ -122,7 +122,7 @@ Non essayé sur le laboratoire : tout ce qui passe par systemd (démarrage des s
 | `/etc/xtrapool-admin/admin.json` | `root:xtrapool-admin` | 0640 | Réglages, hachage du mot de passe, compte de base en lecture seule |
 | `/etc/xtrapool-admin/config.base.json` | `root:xtrapool-admin` | 0640 | Configuration Miningcore de référence (contient des mots de passe) |
 | `/var/lib/xtrapool-admin/state/` | `xtrapool-admin:xtrapool-admin` | 0750 | `state.json`, et les saisies de la page : `pools.json` (monnaies ajoutées) et `nodes.json` (accès aux nœuds), qui contiennent des mots de passe RPC |
-| `/var/lib/xtrapool-admin/miningcore/` | `xtrapool-admin:miningcore` | 2750 | `config.json` lu par Miningcore, et sa copie précédente |
+| `/var/lib/xtrapool-admin/miningcore/` | `xtrapool-admin:miningcore` | 2750 | `config.json` lu par Miningcore, et sa copie précédente ; `coins.custom.json`, les monnaies définies depuis la page (non régénérable : à sauvegarder) |
 | `/var/lib/xtrapool-admin/public/` | `xtrapool-admin:www-data` | 2750 | `site.json` lu par nginx |
 | `/var/www/xtrapool/` | `root:root` | 0755 | `index.html`, `style.css`, `app.js` |
 | `/usr/local/bin/xtrapool-admin` | `root:root` | 0755 | Programme |

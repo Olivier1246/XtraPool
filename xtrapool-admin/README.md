@@ -3,6 +3,7 @@
 Service d'administration de la pool, en Rust. Une page protégée par mot de passe pour :
 
 - ajouter une monnaie (ses pools solo et PPLNS, son nœud, ses adresses, ses frais), ou en retirer une ;
+- définir une monnaie absente de la liste de Miningcore, d'après une monnaie de cette liste ;
 - cocher ou décocher une monnaie (elle disparaît du site et son minage s'arrête) ;
 - changer le nom de la pool ;
 - régler l'accès au nœud de chaque monnaie (adresse, port, identifiants, chiffrement).
@@ -11,7 +12,7 @@ Aucune de ces opérations ne demande de modifier un fichier.
 
 Il ne parle jamais aux mineurs et n'envoie aucun ordre aux portefeuilles : ses seules demandes à un nœud sont des questions de lecture (`getblockchaininfo`, `getnetworkinfo`, `validateaddress`, `getaddressinfo` ; pour la famille Monero `get_info` au nœud, `get_address` et `validate_address` au service de portefeuille), pour vérifier un accès et des adresses avant de les appliquer. Il modifie le fichier de configuration de Miningcore, redémarre Miningcore, vérifie le résultat et revient en arrière si la vérification échoue.
 
-État : version 0.1.0, testée les 07 et 08/12/2026 sur le laboratoire regtest (Miningcore fork NINJAK1DD v0.4.0-rc.3). Installée le 08/12/2026 sur un premier serveur réel (Ubuntu 26.04.1, réseau local) : Bitcoin y a été ajouté depuis la page et Miningcore redémarré par le service ; aucun mineur n'y a encore été connecté. Détail : `installation/README.md`, point 8 bis.
+État : version 0.1.0, testée les 07 et 08/12/2026 sur le laboratoire regtest (Miningcore fork NINJAK1DD v0.4.0-rc.3). Installée le 08/12/2026 sur un premier serveur réel (Ubuntu 26.04.1, réseau local) : Bitcoin y a été ajouté depuis la page et Miningcore redémarré par le service ; aucun mineur n'y a encore été connecté. Détail : `installation/README.md`, point 8 bis. La page « Définir une monnaie » a été ajoutée et essayée sur le laboratoire le 09/12/2026, avec la copie de Miningcore de la pool (`xtrapool-1`).
 
 Le site public (`site-public/`) lit le fichier `site.json` produit ici : la chaîne complète administration → `site.json` → site a été vérifiée dans un navigateur le 08/12/2026.
 
@@ -24,6 +25,8 @@ config.base.json   configuration de référence : réglages généraux de Mining
         │  + nodes.json   accès aux nœuds saisis depuis la page
         ▼  règles (src/rules.rs) + état de chaque monnaie
 config.json        fichier réellement utilisé par Miningcore, généré par ce service
+coins.custom.json  monnaies définies depuis la page, au format de Miningcore ; à côté de
+                   config.json, qui ne le nomme que si une pool mine l'une d'elles
 state.json         nom de la pool et état de chaque monnaie (mémoire du service)
 site.json          fichier public lu par le site : nom de la pool, monnaies affichées,
                    mode de minage de chaque pool, nom d'hôte de connexion
@@ -56,7 +59,7 @@ Règles particulières (établies par test, voir `Specification_activation_monna
 
 Page « Ajouter une monnaie » (`/admin/coins/new`), ajoutée le 08/12/2026. Elle demande d'abord la monnaie (liste tirée de `coins.json` de Miningcore, rangée par famille), puis affiche le formulaire de sa famille. Pour la famille Bitcoin, décrite ici, le formulaire demande : l'accès à son nœud, l'adresse de la pool, les frais et leur adresse, l'adresse d'écoute, puis pour chaque mode coché (solo, PPLNS) le port de minage, les difficultés et le paiement minimum.
 
-- **Monnaies proposées** : celles des familles « bitcoin » (149 des 225 définitions du fork : Bitcoin, Litecoin, Dogecoin et leurs dérivés) et « cryptonote » (7 définitions : Monero et ses dérivés) de Miningcore, minées séparément. Ce sont les deux familles dont la disposition des pools a été essayée sur le laboratoire. Les 69 autres définitions (familles Ethereum, Kaspa, Equihash, ProgPow…) ne sont pas proposées.
+- **Monnaies proposées** : celles des familles « bitcoin » (149 des 225 définitions du fork : Bitcoin, Litecoin, Dogecoin et leurs dérivés) et « cryptonote » (7 définitions : Monero et six autres) de Miningcore, minées séparément, et les monnaies définies depuis la page « Définir une monnaie » (voir plus bas), rangées en tête de liste. Ce sont les deux familles dont la disposition des pools a été essayée sur le laboratoire. Les 69 autres définitions (familles Ethereum, Kaspa, Equihash, ProgPow…) ne sont pas proposées.
 - **Rien n'est écrit dans la configuration de référence.** Les pools créées sont gardées dans `pools.json` (dossier d'état du service) avec le nom d'affichage de la monnaie, et ajoutées à la suite à chaque génération.
 - **Avant tout redémarrage**, le service interroge le nœud : il doit répondre, reconnaître l'adresse de la pool et celle des frais. Le nœud indique aussi la forme de l'adresse de la pool : seules une adresse classique d'une clé (P2PKH) et une adresse bech32 d'une clé (P2WPKH) sont acceptées, parce que ce sont les deux que Miningcore décode correctement pour cette famille (lu dans son code : `BitcoinUtils.cs`). Pour une adresse bech32, `addressType` et `bechPrefix` sont renseignés automatiquement.
 - **L'adresse de la pool doit appartenir au portefeuille du nœud** dès qu'un mode où la pool détient les récompenses est coché (PPLNS, ou solo non direct). Miningcore se contente d'un avertissement dans ce cas ; le service refuse, parce que la pool ne pourrait pas payer.
@@ -133,7 +136,76 @@ Essais sur le laboratoire, à travers nginx (Monero 0.18.3.1, paquet Ubuntu ; ch
 - **Les paiements Monero ne partent que si le nœud a au moins deux pairs** (lu dans le code du fork ; son message d'erreur dit « 4 required »).
 - Un bloc est confirmé après 60 confirmations.
 - Miningcore utilisait 559 Mo de mémoire sur le laboratoire avec 6 pools dont les 2 pools Monero. La part de Monero n'a pas été isolée.
-- Les autres monnaies de la famille (7 définitions dans le fork) sont proposées mais n'ont pas été essayées.
+- Les six autres monnaies de la famille (7 définitions dans le fork, Monero compris) sont proposées mais n'ont pas été essayées.
+
+## Définir une monnaie
+
+Page « Définir une monnaie » (`/admin/coins/define`), ajoutée le 09/12/2026. Elle sert pour une monnaie absente de la liste de Miningcore (`coins.json`) mais qui fonctionne comme une monnaie de cette liste : une dérivée. Une fois définie, la monnaie figure en tête de la liste de « Ajouter une monnaie ».
+
+Une monnaie dont l'algorithme n'existe pas dans Miningcore ne se définit pas ici : l'algorithme doit d'abord être ajouté au programme (copie `Olivier1246/miningcore`, voir `Algorithmes_de_minage.md`).
+
+### Fonctionnement
+
+- Miningcore lit sa propre liste, puis chaque fichier nommé par le réglage `coinTemplates` de sa configuration ; la définition lue en dernier l'emporte (lu dans son code : `Program.LoadCoinTemplates`, `CoinTemplateLoader.Load`).
+- Le service écrit les définitions dans `coins.custom.json`, dans le dossier de `config.json` (le seul dossier du service que Miningcore peut lire), au format exact de Miningcore.
+- **`config.json` ne nomme ce fichier que lorsqu'une pool mine une monnaie définie ici.** Définir une monnaie, ou supprimer une définition, ne change donc pas la configuration de Miningcore et ne redémarre rien. Sur un serveur sans monnaie définie, la configuration générée reste identique à celle d'avant cette version.
+- `coins.custom.json` n'est pas régénérable : il est à sauvegarder avec le dossier d'état du service.
+
+### Ce que contient une définition
+
+- **Un modèle** : une monnaie de la famille « bitcoin » de la liste de Miningcore (149 monnaies). Tous ses réglages techniques sont repris et affichés tels quels dans le formulaire : algorithmes de hachage, multiplicateur de parts, et les particularités que Miningcore gère par réglage (masternodes, MWEB, version de la transaction de récompense, etc.). Ils doivent être aussi ceux de la nouvelle monnaie.
+- **Une identité propre** : identifiant, nom, symbole, et, facultatifs, le site et les liens vers un explorateur de blocs. Le site, les réseaux sociaux et les liens du modèle ne sont pas repris.
+- **L'identifiant, le nom et le symbole ne doivent pas être ceux d'une monnaie de la liste de Miningcore ni d'une autre définition.** Pour le symbole, c'est une protection : Miningcore change de comportement sur certains symboles (BTC, LTC, DOGE, HNS, KCN, SCASH… relevés dans son code), qui appartiennent tous à des monnaies de sa liste.
+- Une copie de Bitcoin n'est pas « Bitcoin » pour Miningcore : le solo direct et les règles réservées à Bitcoin lui-même ne s'appliquent qu'à l'identité `bitcoin` / BTC (lu : `BitcoinJob.IsCanonicalBitcoin`).
+- **Liens** : celui d'un bloc doit contenir `$hash$` ou `$height$` ; ceux d'une transaction et d'une adresse doivent contenir `{0}` une seule fois et aucune autre accolade, parce que Miningcore les remplit avec `string.Format` et échouerait sur une autre accolade.
+
+### Changer l'algorithme
+
+Le formulaire permet de garder l'algorithme de preuve de travail du modèle, ou d'en choisir un autre parmi :
+
+- ceux qu'utilisent les monnaies de la famille « bitcoin » de la liste de Miningcore, écrits comme ils le sont dans cette liste, paramètres compris (44 sur le laboratoire, par exemple `scrypt (1024, 1)`) ;
+- ceux que la copie de Miningcore de la pool ajoute et qu'aucune monnaie de la liste n'utilise : `quark`, `c11`, `nist5`, `x15` à partir de la version `xtrapool-1`. Le service lit la version installée dans la note que le script d'installation laisse à côté du programme (`.xtrapool-source`) ; avec un autre Miningcore, ces quatre algorithmes ne sont pas proposés. La correspondance version → algorithmes est écrite dans le code du service (`src/define.rs`) et sera complétée à chaque version de la copie.
+
+`odocrypt` n'est pas proposé : Miningcore le lie à d'autres réglages de la définition (hauteurs d'activation par réseau) et refuse de démarrer sinon. Pour une monnaie odocrypt, prendre pour modèle une monnaie qui l'utilise, sans changer l'algorithme.
+
+Quand l'algorithme est changé, deux réglages sont à donner :
+
+- **L'identifiant de bloc** : SHA-256d de l'en-tête, ou le même algorithme que la preuve de travail. Aucune valeur par défaut : c'est une règle de la monnaie, et les deux se rencontrent dans la liste de Miningcore (74 et 67 monnaies de la famille). Après avoir soumis un bloc, Miningcore le recherche auprès du nœud sous cet identifiant ; avec le mauvais choix, il compte comme échoués des blocs que le nœud a acceptés (constaté, voir les essais). Le réglage `posBlockHasher` du modèle n'est alors pas repris : Miningcore utilise l'identifiant choisi (lu : `PoSBlockHasherValue ?? BlockHasherValue`).
+- **Le multiplicateur de parts** : convention entre la pool et les logiciels de minage d'un algorithme. Le champ est rempli avec la valeur du modèle ; un tableau dans la page donne, pour chaque algorithme, les valeurs des monnaies de la liste. Pour `quark`, `c11`, `nist5` et `x15`, la liste ne donne aucune valeur.
+
+### Supprimer une définition
+
+Depuis la même page, tant que la monnaie n'est pas minée. Sinon, il faut d'abord retirer la monnaie (« Retirer une monnaie »). Il n'y a pas d'écran de modification : supprimer puis définir de nouveau.
+
+### Ce qui est vérifié, et quand
+
+Le formulaire contrôle la forme de la saisie. **Il ne peut pas vérifier que la définition correspond à la monnaie** : elle n'est mise à l'épreuve qu'à « Ajouter une monnaie », quand Miningcore démarre la pool sur le nœud. Si Miningcore ne démarre pas avec elle, l'ajout échoue et l'état précédent est rétabli, comme pour tout autre ajout ; les mineurs sont déconnectés pendant ce temps.
+
+### Essais sur le laboratoire (09/12/2026)
+
+Miningcore `xtrapool-1`, nœud Bitcoin de la chaîne de test privée (regtest). Aucune monnaie réelle n'a été définie : les monnaies d'essai sont des copies de Bitcoin pointées sur ce nœud.
+
+| Essai | Résultat |
+| --- | --- |
+| 15 saisies refusées : identifiant, nom ou symbole déjà pris, identifiant mal formé, modèle d'une autre famille, liens mal formés, adresse `javascript:`, algorithme changé sans identifiant de bloc et l'inverse, algorithme inconnu, multiplicateur nul, modèle odocrypt avec changement d'algorithme, jeton faux, pas de session | Refusées, aucun fichier écrit |
+| « Labcoin », copie de Bitcoin avec site et liens | Fichier écrit (0640, `xtrapool-admin:miningcore`), lisible par le compte de Miningcore ; `config.json` inchangé ; aucune alerte au tableau de bord |
+| Ajout de Labcoin, solo et PPLNS | 7,0 s. Journal de Miningcore : 226 monnaies chargées depuis les deux fichiers. Pools `lab-solo` et `lab-pplns` servies |
+| Minage de Labcoin | 3 parts par port, 6 blocs acceptés par le nœud sous les identifiants enregistrés par la pool, confirmés après maturité. Paiements : 148,5003 au mineur du solo (99 % des 3 blocs) ; 123,75 au mineur du PPLNS (une partie des premiers blocs n'est attribuée à personne au démarrage d'une pool PPLNS : effet déjà relevé dans `Rapport_test_regtest.md`). Liens de l'API construits avec ceux de la définition |
+| Algorithme `quark`, identifiant de bloc SHA-256d | La pool démarre, l'API annonce « Quark ». Mineur de test en quark : 6 parts acceptées, 0 refusée. Les 5 blocs que le nœud a acceptés pendant cet essai et le suivant sont enregistrés sous l'identifiant que le nœud leur donne |
+| Même pool, mineur en SHA-256d | Sur 3 parts, 1 refusée (« low difficulty », difficulté calculée 2,3 × 10⁻¹⁰) et 2 acceptées. Sur cette chaîne de test, un hachage quelconque satisfait la cible du réseau une fois sur deux, et Miningcore traite à part une part candidate au bloc. Sur la pool SHA-256d, le même mineur n'a aucun refus |
+| Algorithme `quark`, identifiant de bloc quark (faux pour ce nœud) | 8 parts acceptées. Le nœud a accepté 4 blocs, payés à l'adresse de la pool ; la pool en a enregistré 0 (« block was not found after submission ») |
+| Suppression d'une définition minée, ou inconnue | Refusée |
+| Retrait d'une monnaie définie qui doit encore des blocs | Refusé |
+| Retrait d'une monnaie définie, puis suppression de sa définition | Retirée en 6,0 s ; `coinTemplates` reste dans `config.json` tant qu'une autre monnaie définie est minée |
+| Définition que Miningcore ne peut pas faire tourner (`verthash`, sans son fichier de données) | Ajout en échec après le délai de contrôle, retour arrière : `config.json` identique à celui d'avant, les 9 pools de nouveau servies. Interruption : 158 s |
+| Pages pilotées dans Chrome sans affichage (`outils-labo/ui_define_check.py`) | 16 contrôles passés, aucune erreur de console ; un nom contenant des balises est affiché comme du texte |
+
+Limites de ces essais :
+
+- Le mineur de test calcule quark avec la bibliothèque de Miningcore : l'essai montre que Miningcore valide les parts avec l'algorithme de la définition, pas que la fonction est juste. Sa justesse a été établie à part, contre les blocs d'origine de Dimecoin et de Quark (voir `Algorithmes_de_minage.md`).
+- **Aucun nœud d'une monnaie quark, c11, nist5 ou x15 n'a été utilisé** : une pool complète sur une telle monnaie reste à essayer. `c11`, `nist5` et `x15` n'ont pas été essayés en pool du tout.
+- Seul le modèle Bitcoin a servi à miner. Les modèles à masternodes, MWEB, etc. sont copiés tels quels, sans essai.
+- `verthash` demande un fichier de données que les pages ne règlent pas : une pool sur cet algorithme ne démarre pas (constaté ci-dessus ; vrai aussi pour Vertcoin dans « Ajouter une monnaie »).
 
 ## Retirer une monnaie
 
@@ -192,7 +264,7 @@ Mesures complémentaires du même jour, pendant les essais d'ajout de monnaie : 
 ## Compilation
 
 ```bash
-cargo test                # 41 tests
+cargo test                # 54 tests
 cargo build --release     # binaire : target/release/xtrapool-admin
 ```
 
@@ -219,7 +291,8 @@ printf '%s\n' 'votre mot de passe' | ./xtrapool-admin hash-password
 | `health_timeout_secs` | Durée maximale du contrôle après redémarrage (150 par défaut : après un redémarrage avec des mineurs connectés, Miningcore met environ une minute à rouvrir ses ports de minage). |
 | `nodes_file` | Fichier où sont gardés les accès aux nœuds saisis dans la page (facultatif ; par défaut `nodes.json` à côté de `state_file`). Contient des mots de passe RPC. |
 | `pools_file` | Fichier où sont gardées les pools des monnaies ajoutées depuis la page (facultatif ; par défaut `pools.json` à côté de `state_file`). Contient des mots de passe RPC. |
-| `coins_file` | Liste des monnaies connues de Miningcore (facultatif ; par défaut `/opt/miningcore/coins.json`). |
+| `coins_file` | Liste des monnaies connues de Miningcore (facultatif ; par défaut `/opt/miningcore/coins.json`). La version de la copie de Miningcore est lue dans `.xtrapool-source`, dans le même dossier. |
+| `custom_coins_file` | Fichier des monnaies définies depuis la page (facultatif ; par défaut `coins.custom.json` dans le dossier de `miningcore_config`). Miningcore doit pouvoir le lire. |
 | `state_file` | Fichier d'état du service. |
 | `site_file` | Fichier public pour le site. |
 | `coin_labels` | Noms affichés des monnaies (facultatif). |
@@ -261,14 +334,14 @@ Par construction :
 - Sessions en mémoire : redémarrer le service déconnecte l'administrateur.
 - Un seul compte administrateur.
 - Ajout de monnaie : familles « bitcoin » et « cryptonote » seulement, minage séparé seulement. Le minage fusionné et les autres familles (Ethereum, Kaspa, Equihash…) se déclarent encore dans la configuration de référence, à la main.
-- Une monnaie absente de `coins.json` de Miningcore ne peut pas être ajoutée depuis la page.
+- Une monnaie absente de `coins.json` de Miningcore doit d'abord être définie (« Définir une monnaie ») : famille « bitcoin » seulement, d'après un modèle, avec un algorithme que Miningcore possède. Aucune monnaie réelle n'a été définie ainsi ; limites des essais dans cette section.
 - Monero : essayé sur une chaîne de test privée derrière un relais de laboratoire, pas sur le vrai réseau ni sur son réseau de test public (voir plus haut). Connexion chiffrée vers le nœud non essayée.
 - Ajout de monnaie essayé avec Bitcoin, Litecoin, Dogecoin et Monero sur des chaînes de test ; les autres monnaies de la liste ne l'ont pas été (une monnaie Bitcoin de la liste a servi à vérifier le formulaire, pointée sur le nœud Bitcoin du laboratoire). Les adresses au format « cashaddr » de Bitcoin Cash ne sont pas prises en charge par le formulaire.
 - Pas d'écran de modification d'une monnaie ajoutée, et pas de contrôle que le nœud est celui de la monnaie choisie (voir plus haut).
 - Sous systemd, le service doit pouvoir lire les autorités de certification du système et `coins.json` : l'unité fournie ne l'empêche pas, mais ce n'a pas été essayé (pas de systemd sur le laboratoire).
 - Les commentaires de `config.base.json` ne sont pas recopiés dans `config.json`.
 - Un solde inférieur au paiement minimum ne bloque pas l'extinction d'une monnaie ; il est signalé comme « reliquat » sur la page. Ce reliquat reste dû aux mineurs concernés.
-- Les pages ont été vues dans un navigateur (captures du 08/12/2026), mais pilotées en test par requêtes HTTP, pas par des clics.
+- Les pages ont été vues dans un navigateur (captures du 08/12/2026), mais pilotées en test par requêtes HTTP, pas par des clics ; seule « Définir une monnaie » a été pilotée par des clics (09/12/2026).
 - Les dépendances n'ont pas été passées à un outil d'audit (`cargo audit`).
 
 ## Mesures (laboratoire)
@@ -289,6 +362,7 @@ Par construction :
 | `src/ops.rs` | Fichiers, lectures en base, redémarrage, contrôle, retour arrière. |
 | `src/nodes.rs` | Accès aux nœuds : fichier `nodes.json`, contrôle de la saisie, interrogation du nœud (avec ou sans TLS), forme des adresses ; pour la famille Monero, interrogation du nœud et du service de portefeuille. Tests unitaires. |
 | `src/coins.rs` | Monnaies ajoutées depuis la page : fichier `pools.json`, famille de chaque monnaie, contrôle du formulaire, construction des pools. Tests unitaires. |
+| `src/define.rs` | Monnaies définies depuis la page : fichier `coins.custom.json`, modèle, algorithmes proposés, contrôle du formulaire, réglage `coinTemplates`. Tests unitaires. |
 | `src/main.rs` | Serveur web, sessions, pages. |
 | `admin.example.json` | Modèle de réglages. |
 | `lab/` | Scripts utilisés pour le test sur le laboratoire. |

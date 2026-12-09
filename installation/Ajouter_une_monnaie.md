@@ -88,9 +88,18 @@ Joué sur le laboratoire sur une installation neuve : Bitcoin, Litecoin puis Dog
 
 Joué sur le laboratoire avec Monero 0.18.3.1 sur une chaîne de test privée : blocs minés en solo et en PPLNS, soldes répartis, paiements reçus par les portefeuilles du mineur et des frais. Le laboratoire passe par un relais pour que Miningcore accepte cette chaîne privée ; détail et limites : `Service_administration_xtrapool-admin.md`, section « Monero et sa famille ».
 
+**Une monnaie absente de la liste de Miningcore, depuis la page (ajouté le 09/12/2026)** — pour une monnaie de la famille « bitcoin » qui fonctionne comme une monnaie de la liste (une dérivée), avec un algorithme que Miningcore possède :
+
+1. Page d'administration, « Définir une monnaie » : choisir le modèle, c'est-à-dire la monnaie de la liste qui fonctionne de la même façon. Ses réglages techniques sont affichés ; ils doivent être aussi ceux de la nouvelle monnaie.
+2. Donner un identifiant, un nom et un symbole qui ne sont ceux d'aucune monnaie de la liste, et, si l'on veut, le site et les liens vers un explorateur de blocs.
+3. Garder l'algorithme du modèle, ou en choisir un autre dans la liste proposée. Dans ce second cas, indiquer aussi comment la monnaie calcule l'identifiant de ses blocs (SHA-256d de l'en-tête, ou le même algorithme) et le multiplicateur de parts. Ces deux réglages se lisent dans la documentation ou le code de la monnaie ; la page ne peut pas les deviner.
+4. « Enregistrer la définition ». Rien n'est redémarré. La monnaie figure ensuite en tête de la liste de « Ajouter une monnaie » : poursuivre avec les étapes de la famille Bitcoin ci-dessus.
+
+Joué sur le laboratoire avec des monnaies d'essai (copies de Bitcoin pointées sur le nœud Bitcoin de test), y compris avec l'algorithme `quark` ; **aucune monnaie réelle n'a été définie ainsi**. La définition n'est mise à l'épreuve qu'à l'ajout : si Miningcore ne démarre pas avec elle, l'ajout échoue et l'état précédent est rétabli. Un identifiant de bloc mal choisi ne se voit pas à l'ajout : la pool compte alors comme échoués des blocs que le nœud a acceptés. Essais et limites : `Service_administration_xtrapool-admin.md`, section « Définir une monnaie ».
+
 **À la main, dans la configuration de référence** — seule voie pour le minage fusionné (Litecoin + Dogecoin) et pour les autres familles de monnaies :
 
-1. Vérifier que la monnaie figure dans `coins.json` du fork. Sinon sa définition est à écrire et à tester d'abord.
+1. Vérifier que la monnaie figure dans `coins.json` du fork. Sinon, pour la famille « bitcoin », la définir depuis la page (ci-dessus) ; pour une autre famille, sa définition est à écrire et à tester d'abord.
 2. Ajouter ses pools dans `/etc/xtrapool-admin/config.base.json` : `id`, `coin`, `address`, `daemons`, `ports`, `paymentProcessing`.
 3. Ajouter son nom d'affichage dans `/etc/xtrapool-admin/admin.json` (`coin_labels`) et redémarrer `xtrapool-admin`.
 4. Ouvrir la page d'administration : la monnaie apparaît avec sa case à cocher. Appliquer.
@@ -110,5 +119,6 @@ Trois réglages sont à regarder, sinon rien n'est joignable depuis une autre ma
 - Une vraie seconde machine, un vrai lien Internet, un VPN.
 - Un nœud distant pour Litecoin et Dogecoin (même code côté Miningcore que Bitcoin, mais non joué), et le minage fusionné avec des nœuds sur deux machines différentes.
 - L'ajout par la page d'une monnaie autre que Bitcoin, Litecoin, Dogecoin et Monero, et l'ajout sur un vrai réseau (les essais sont sur des chaînes de test).
+- Une monnaie réelle définie depuis la page, et une pool complète sur une monnaie quark, c11, nist5 ou x15 (aucun nœud d'une telle monnaie sur le laboratoire).
 - Monero : un nœud et un service de portefeuille sur une autre machine ; le réseau de test public ; le vrai réseau.
 - PostgreSQL sur une autre machine (le fork le prévoit, avec chiffrement : `docs/postgres-tls.md`).
