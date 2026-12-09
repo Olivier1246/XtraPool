@@ -32,7 +32,8 @@ SKIP_PACKAGES=0
 SKIP_MININGCORE=0
 UPGRADE_MININGCORE=0
 # XtraPool's own copy of the NINJAK1DD fork: its "xtrapool" branch starts from the fork's
-# v0.4.0-rc.3 and carries the pool's additions (hash algorithms). Tags are named xtrapool-N.
+# v0.4.0-rc.3 and carries the pool's additions (hash algorithms). Each version is a branch
+# named xtrapool-N that is never moved once published.
 MININGCORE_TAG="xtrapool-1"
 MININGCORE_REPO="https://github.com/Olivier1246/miningcore"
 # Rust installed by a previous run of this script lives in /opt/rust.

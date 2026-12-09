@@ -78,9 +78,9 @@ sudo installation/install.sh --upgrade-miningcore
 
 Le script note à côté du programme de quelle version il vient (`/opt/miningcore/.xtrapool-source`). Un Miningcore installé avant cette note est traité comme « version d'origine du fork NINJAK1DD ».
 
-Pourquoi une copie de Miningcore : ajouter un algorithme de minage modifie Miningcore lui-même. La copie `Olivier1246/miningcore` garde le dépôt d'origine dans sa branche `dev` et empile les ajouts de la pool sur sa branche `xtrapool`, qui part de la version v0.4.0-rc.3. Liste des algorithmes et état des ajouts : `Algorithmes_de_minage.md`.
+Pourquoi une copie de Miningcore : ajouter un algorithme de minage modifie Miningcore lui-même. La copie `Olivier1246/miningcore` garde le dépôt d'origine dans sa branche `dev` et empile les ajouts de la pool sur sa branche `xtrapool`, qui part de la version v0.4.0-rc.3. Chaque version publiée est une branche figée, `xtrapool-1`, `xtrapool-2`… : c'est ce nom que le script compile et note. Liste des algorithmes et état des ajouts : `Algorithmes_de_minage.md`.
 
-Essayé sur le laboratoire le 09/12/2026 : nouvelle version récupérée, compilée à part et mise en place, ancienne gardée ; le Miningcore obtenu sert les 6 pools du laboratoire et accepte des parts. **Non essayé : l'arrêt et le redémarrage par systemd, l'attente de la réponse et le retour à la version précédente** (pas de systemd sur le laboratoire).
+Essayé sur le laboratoire le 09/12/2026, deux fois (d'abord la branche de travail, puis la version `xtrapool-1` proposée par défaut) : nouvelle version récupérée, compilée à part et mise en place, ancienne gardée ; le Miningcore obtenu sert les 6 pools du laboratoire et accepte des parts ; relancé ensuite, le script ne trouve plus rien à faire. **Non essayé : l'arrêt et le redémarrage par systemd, l'attente de la réponse et le retour à la version précédente** (pas de systemd sur le laboratoire).
 
 ## Essais du script
 
