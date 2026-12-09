@@ -278,7 +278,9 @@ Constats tirés des sorties envoyées par Olivier ; je n'ai pas accès à ce ser
 
 Suite du 09/12/2026, d'après les journaux envoyés par Olivier et l'API publique du serveur : Monero ajouté depuis la page sur le réseau principal ; un mineur XMRig a reçu du travail et a eu 479 parts acceptées, aucune refusée, mais sa connexion était coupée chaque seconde parce que les ports avaient été créés avec une difficulté de départ de 1. Détail et cause : `xtrapool-admin/README.md`, section « Monero et sa famille ». La page « Difficultés » a été ajoutée pour corriger ce réglage sans retirer la monnaie.
 
-Reste à constater sur ce serveur : un bloc trouvé et les paiements, pour chaque monnaie ; la page « Difficultés » (essayée sans Miningcore).
+Suite, d'après les messages d'Olivier du même jour (aucun journal relu) : difficulté de départ portée à 10 000 pour toutes les pools (Bitcoin et Monero) depuis la page « Difficultés » ; un mineur Monero tourne, sa difficulté a augmenté, et la page « Mon mineur » du site affiche sa puissance de calcul, sa courbe et le nombre de machines.
+
+Reste à constater sur ce serveur : un bloc trouvé et les paiements, pour chaque monnaie ; un mineur Bitcoin.
 
 ## 9. Non testé
 
