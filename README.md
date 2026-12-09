@@ -9,7 +9,7 @@ Le moteur est [Miningcore](https://github.com/NINJAK1DD/miningcore), fork NINJAK
 **En cours de mise au point. Rien n'est en production.**
 
 - Les essais ont été faits sur un laboratoire privé (chaînes de test « regtest » de Bitcoin, Litecoin et Dogecoin), jamais avec de l'argent réel.
-- Une première installation sur un serveur réel du réseau local a été faite le 08/12/2026 : Bitcoin y est ajouté, aucun mineur n'y a encore été connecté (voir `installation/README.md`, point 8 bis).
+- Une première installation sur un serveur réel du réseau local a été faite le 08/12/2026 : Bitcoin y est ajouté, Monero y a été ajouté le 09/12/2026 et un mineur y a eu ses parts acceptées ; ni bloc ni paiement à ce jour (voir `installation/README.md`, point 8 bis, et `xtrapool-admin/README.md`, section Monero).
 - Chaque document indique ce qui a été vérifié et ce qui ne l'a pas été.
 - Le volet légal (garde des fonds des mineurs en mode partagé) n'est pas traité : voir le point 9 bis du dossier de cadrage avant toute ouverture au public.
 - Les mots de passe présents dans les dossiers de test sont des valeurs de laboratoire, sans usage ailleurs.
@@ -52,7 +52,7 @@ Le script installe les prérequis (nginx, PostgreSQL, .NET, Rust), compile Minin
 
 Pour mettre à jour une pool installée : `git pull`, puis `sudo installation/install.sh` sans option (Miningcore et les mineurs ne sont pas touchés).
 
-Ensuite, tout se fait dans la page d'administration, sans fichier à modifier : « Ajouter une monnaie » (accès au nœud, adresses, frais, ports de minage en solo et en PPLNS). Miningcore démarre à l'ajout de la première monnaie. Une monnaie absente de la liste de Miningcore mais dérivée d'une monnaie de cette liste se déclare d'abord dans « Définir une monnaie ».
+Ensuite, tout se fait dans la page d'administration, sans fichier à modifier : « Ajouter une monnaie » (accès au nœud, adresses, frais, ports de minage en solo et en PPLNS). Miningcore démarre à l'ajout de la première monnaie. Une monnaie absente de la liste de Miningcore mais dérivée d'une monnaie de cette liste se déclare d'abord dans « Définir une monnaie ». Les difficultés d'une monnaie ajoutée se modifient dans « Difficultés ».
 
 ## Compiler le service d'administration
 

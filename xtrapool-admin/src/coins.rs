@@ -172,6 +172,31 @@ fn valid_address(address: &str) -> bool {
     (20..=110).contains(&address.len()) && address.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
+/// What Miningcore requires of a starting difficulty and of the floor of its automatic
+/// adjustment (`VarDiffConfigValidator`, and `CryptonoteDifficulty` for the Monero family).
+fn check_difficulties(
+    label: &str,
+    family: Family,
+    difficulty: f64,
+    min_difficulty: f64,
+) -> Result<(), String> {
+    if difficulty <= 0.0 || min_difficulty <= 0.0 || min_difficulty > difficulty {
+        return Err(format!(
+            "{label} : les difficultés doivent être positives, la minimale au plus égale à celle de départ."
+        ));
+    }
+    if family == Family::Cryptonote
+        && [difficulty, min_difficulty]
+            .iter()
+            .any(|d| d.fract() != 0.0 || *d < 1.0 || *d > CRYPTONOTE_MAX_DIFFICULTY)
+    {
+        return Err(format!(
+            "{label} : pour cette famille, les difficultés sont des nombres entiers de 1 à 42 524 428."
+        ));
+    }
+    Ok(())
+}
+
 fn mode(
     form: &HashMap<String, String>,
     prefix: &str,
@@ -201,20 +226,7 @@ fn mode(
         &format!("{prefix}_minpay"),
         &format!("{label}, paiement minimum"),
     )?;
-    if difficulty <= 0.0 || min_difficulty <= 0.0 || min_difficulty > difficulty {
-        return Err(format!(
-            "{label} : les difficultés doivent être positives, la minimale au plus égale à celle de départ."
-        ));
-    }
-    if family == Family::Cryptonote
-        && [difficulty, min_difficulty]
-            .iter()
-            .any(|d| d.fract() != 0.0 || *d < 1.0 || *d > CRYPTONOTE_MAX_DIFFICULTY)
-    {
-        return Err(format!(
-            "{label} : pour cette famille, les difficultés sont des nombres entiers de 1 à 42 524 428."
-        ));
-    }
+    check_difficulties(label, family, difficulty, min_difficulty)?;
     if minimum_payment <= 0.0 {
         return Err(format!("{label} : le paiement minimum doit être positif."));
     }
@@ -468,6 +480,115 @@ pub fn build_pools(new: &NewCoin, prefix: &str) -> Vec<Value> {
         pools.push(pool(new, prefix, &format!("{prefix}-pplns"), "PPLNS", mode));
     }
     pools
+}
+
+// ------------------------------------------------------------ difficulties of a port
+
+/// Difficulties of one mining port of a pool added from the page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PortDifficulty {
+    pub pool: String,
+    pub port: String,
+    pub difficulty: f64,
+    /// Floor of the automatic adjustment; `None` when the port has no automatic adjustment.
+    pub min_difficulty: Option<f64>,
+}
+
+/// Name of the form field that carries a difficulty (`kind`: `diff` or `mindiff`).
+pub fn difficulty_field(kind: &str, pool: &str, port: &str) -> String {
+    format!("{kind}_{pool}_{port}")
+}
+
+fn is_pool_of(pool: &Value, coin: &str) -> bool {
+    pool.get("coin").and_then(Value::as_str) == Some(coin)
+}
+
+/// The mining ports of `coin` among the pools added from the page, in file order.
+pub fn port_difficulties(added: &Added, coin: &str) -> Vec<PortDifficulty> {
+    let mut out = Vec::new();
+    for pool in added.pools.iter().filter(|p| is_pool_of(p, coin)) {
+        let id = pool.get("id").and_then(Value::as_str).unwrap_or_default();
+        let Some(ports) = pool.get("ports").and_then(Value::as_object) else {
+            continue;
+        };
+        for (port, settings) in ports {
+            let Some(difficulty) = settings.get("difficulty").and_then(Value::as_f64) else {
+                continue;
+            };
+            out.push(PortDifficulty {
+                pool: id.to_string(),
+                port: port.clone(),
+                difficulty,
+                min_difficulty: settings
+                    .get("varDiff")
+                    .and_then(|v| v.get("minDiff"))
+                    .and_then(Value::as_f64),
+            });
+        }
+    }
+    out
+}
+
+/// Replaces the difficulties of the mining ports of `coin` by those of the form, after the
+/// checks made when a coin is added. Nothing else of the pools is touched. Returns one line
+/// per port that changed: none when the form holds the values already in place.
+pub fn set_difficulties(
+    added: &mut Added,
+    coin: &str,
+    family: Family,
+    form: &HashMap<String, String>,
+) -> Result<Vec<String>, String> {
+    let current = port_difficulties(added, coin);
+    if current.is_empty() {
+        return Err("Cette monnaie n'a pas de port de minage ajouté depuis cette page.".into());
+    }
+    let mut changed = Vec::new();
+    for was in &current {
+        let label = format!("Pool {}, port {}", was.pool, was.port);
+        let difficulty = number(
+            form,
+            &difficulty_field("diff", &was.pool, &was.port),
+            &format!("{label}, difficulté de départ"),
+        )?;
+        let min_difficulty = match was.min_difficulty {
+            Some(_) => number(
+                form,
+                &difficulty_field("mindiff", &was.pool, &was.port),
+                &format!("{label}, difficulté minimale"),
+            )?,
+            None => difficulty,
+        };
+        check_difficulties(&label, family, difficulty, min_difficulty)?;
+        let settings = added
+            .pools
+            .iter_mut()
+            .filter(|p| is_pool_of(p, coin))
+            .find(|p| p.get("id").and_then(Value::as_str) == Some(was.pool.as_str()))
+            .and_then(|p| p.get_mut("ports"))
+            .and_then(|ports| ports.get_mut(&was.port))
+            .ok_or(format!("{label} : port introuvable."))?;
+        // Miningcore refuses a starting difficulty above the ceiling of the adjustment.
+        let ceiling = settings
+            .get("varDiff")
+            .and_then(|v| v.get("maxDiff"))
+            .and_then(Value::as_f64);
+        if let Some(ceiling) = ceiling.filter(|c| difficulty > *c) {
+            return Err(format!(
+                "{label} : la difficulté de départ dépasse la difficulté maximale de ce port ({ceiling})."
+            ));
+        }
+        if difficulty == was.difficulty && was.min_difficulty.is_none_or(|m| m == min_difficulty) {
+            continue;
+        }
+        settings["difficulty"] = json!(difficulty);
+        let mut line = format!("{label} : départ {} → {difficulty}", was.difficulty);
+        if let Some(min_was) = was.min_difficulty {
+            settings["varDiff"]["minDiff"] = json!(min_difficulty);
+            line.push_str(&format!(", minimale {min_was} → {min_difficulty}"));
+        }
+        changed.push(line + ".");
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]
@@ -775,6 +896,184 @@ mod tests {
         .unwrap();
         assert_eq!(pool_prefix(&defs, "bitcoin"), "btc");
         assert_eq!(pool_prefix(&defs, "digibyte-scrypt"), "digibyte-scrypt");
+    }
+
+    /// Monero added from the page, next to a Litecoin pool that must never be touched.
+    fn added_with_monero() -> Added {
+        let empty = Model::from_base(&json!({"pools": []})).unwrap();
+        let monero = from_form(&monero_form(), &defs(), &empty, monero_node()).unwrap();
+        let litecoin = from_form(&ok_form(), &defs(), &empty, node()).unwrap();
+        let mut pools = build_pools(&monero, "xmr");
+        pools.extend(build_pools(&litecoin, "ltc"));
+        Added {
+            labels: BTreeMap::new(),
+            pools,
+        }
+    }
+
+    fn difficulty_form(solo: (&str, &str), pplns: (&str, &str)) -> HashMap<String, String> {
+        form(&[
+            ("diff_xmr-solo_3082", solo.0),
+            ("mindiff_xmr-solo_3082", solo.1),
+            ("diff_xmr-pplns_3092", pplns.0),
+            ("mindiff_xmr-pplns_3092", pplns.1),
+        ])
+    }
+
+    #[test]
+    fn the_ports_of_a_coin_are_listed_with_their_difficulties() {
+        let added = added_with_monero();
+        let ports = port_difficulties(&added, "monero");
+        assert_eq!(
+            ports,
+            [
+                PortDifficulty {
+                    pool: "xmr-solo".into(),
+                    port: "3082".into(),
+                    difficulty: 25000.0,
+                    min_difficulty: Some(10000.0),
+                },
+                PortDifficulty {
+                    pool: "xmr-pplns".into(),
+                    port: "3092".into(),
+                    difficulty: 7500.0,
+                    min_difficulty: Some(1000.0),
+                },
+            ]
+        );
+        assert_eq!(port_difficulties(&added, "litecoin").len(), 2);
+        assert!(port_difficulties(&added, "bitcoin").is_empty());
+        assert_eq!(
+            difficulty_field("mindiff", "xmr-pplns", "3092"),
+            "mindiff_xmr-pplns_3092"
+        );
+    }
+
+    #[test]
+    fn new_difficulties_replace_the_old_ones_and_nothing_else() {
+        let before = added_with_monero();
+        let mut added = before.clone();
+        let changed = set_difficulties(
+            &mut added,
+            "monero",
+            Family::Cryptonote,
+            &difficulty_form(("25000", "10000"), ("200000", "100000")),
+        )
+        .unwrap();
+        // The solo port holds its values already: one line, for the PPLNS port.
+        assert_eq!(
+            changed,
+            ["Pool xmr-pplns, port 3092 : départ 7500 → 200000, minimale 1000 → 100000."]
+        );
+        let pplns = &added.pools[1];
+        assert_eq!(pplns["ports"]["3092"]["difficulty"], json!(200000.0));
+        assert_eq!(
+            pplns["ports"]["3092"]["varDiff"]["minDiff"],
+            json!(100000.0)
+        );
+        // Every other setting of the pool, and every other pool, is as it was.
+        let mut expected = before.clone();
+        expected.pools[1]["ports"]["3092"]["difficulty"] = json!(200000.0);
+        expected.pools[1]["ports"]["3092"]["varDiff"]["minDiff"] = json!(100000.0);
+        assert_eq!(added, expected);
+
+        // The same form again changes nothing.
+        let again = set_difficulties(
+            &mut added,
+            "monero",
+            Family::Cryptonote,
+            &difficulty_form(("25000", "10000"), ("200000", "100000")),
+        )
+        .unwrap();
+        assert!(again.is_empty());
+        assert_eq!(added, expected);
+    }
+
+    #[test]
+    fn difficulties_miningcore_would_refuse_are_refused() {
+        let before = added_with_monero();
+        for (solo, pplns) in [
+            // Monero family: whole numbers from 1 to 42 524 428.
+            (("25000.5", "10000"), ("7500", "1000")),
+            (("25000", "0.5"), ("7500", "1000")),
+            (("25000", "10000"), ("50000000", "1000")),
+            (("0", "0"), ("7500", "1000")),
+            (("-5", "-5"), ("7500", "1000")),
+            // Floor above the starting difficulty.
+            (("25000", "10000"), ("1000", "7500")),
+            // Not numbers.
+            (("abc", "10000"), ("7500", "1000")),
+            (("25000", ""), ("7500", "1000")),
+            (("inf", "10000"), ("7500", "1000")),
+            (("NaN", "10000"), ("7500", "1000")),
+        ] {
+            let mut added = before.clone();
+            let result = set_difficulties(
+                &mut added,
+                "monero",
+                Family::Cryptonote,
+                &difficulty_form(solo, pplns),
+            );
+            assert!(result.is_err(), "{solo:?} {pplns:?} should be refused");
+        }
+        // A field left out of the form is refused as well.
+        let mut added = before.clone();
+        let mut partial = difficulty_form(("25000", "10000"), ("7500", "1000"));
+        partial.remove("diff_xmr-pplns_3092");
+        assert!(set_difficulties(&mut added, "monero", Family::Cryptonote, &partial).is_err());
+        // A coin without a pool added from the page.
+        assert!(set_difficulties(
+            &mut added,
+            "bitcoin",
+            Family::Bitcoin,
+            &difficulty_form(("1", "1"), ("1", "1"))
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn the_bitcoin_family_keeps_fractional_difficulties_and_its_ceiling() {
+        let mut added = added_with_monero();
+        let ltc = form(&[
+            ("diff_ltc-solo_3052", "0,5"),
+            ("mindiff_ltc-solo_3052", "0.25"),
+            ("diff_ltc-pplns_3062", "1024"),
+            ("mindiff_ltc-pplns_3062", "512"),
+        ]);
+        let changed = set_difficulties(&mut added, "litecoin", Family::Bitcoin, &ltc).unwrap();
+        assert_eq!(
+            changed,
+            ["Pool ltc-solo, port 3052 : départ 1024 → 0.5, minimale 512 → 0.25."]
+        );
+        assert_eq!(added.pools[2]["ports"]["3052"]["difficulty"], json!(0.5));
+
+        // A ceiling written in the file bounds the starting difficulty.
+        added.pools[3]["ports"]["3062"]["varDiff"]["maxDiff"] = json!(4096);
+        let mut above = ltc.clone();
+        above.insert("diff_ltc-pplns_3062".into(), "8192".into());
+        assert!(set_difficulties(&mut added, "litecoin", Family::Bitcoin, &above).is_err());
+        above.insert("diff_ltc-pplns_3062".into(), "4096".into());
+        assert_eq!(
+            set_difficulties(&mut added, "litecoin", Family::Bitcoin, &above).unwrap(),
+            ["Pool ltc-pplns, port 3062 : départ 1024 → 4096, minimale 512 → 512."]
+        );
+    }
+
+    #[test]
+    fn a_port_without_automatic_adjustment_only_has_a_starting_difficulty() {
+        let mut added = added_with_monero();
+        added.pools[0]["ports"]["3082"]
+            .as_object_mut()
+            .unwrap()
+            .remove("varDiff");
+        assert_eq!(port_difficulties(&added, "monero")[0].min_difficulty, None);
+        let mut form = difficulty_form(("60000", "10000"), ("7500", "1000"));
+        form.remove("mindiff_xmr-solo_3082");
+        assert_eq!(
+            set_difficulties(&mut added, "monero", Family::Cryptonote, &form).unwrap(),
+            ["Pool xmr-solo, port 3082 : départ 25000 → 60000."]
+        );
+        assert!(added.pools[0]["ports"]["3082"].get("varDiff").is_none());
     }
 
     #[test]

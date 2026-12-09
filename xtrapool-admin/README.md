@@ -12,7 +12,7 @@ Aucune de ces opérations ne demande de modifier un fichier.
 
 Il ne parle jamais aux mineurs et n'envoie aucun ordre aux portefeuilles : ses seules demandes à un nœud sont des questions de lecture (`getblockchaininfo`, `getnetworkinfo`, `validateaddress`, `getaddressinfo` ; pour la famille Monero `get_info` au nœud, `get_address` et `validate_address` au service de portefeuille), pour vérifier un accès et des adresses avant de les appliquer. Il modifie le fichier de configuration de Miningcore, redémarre Miningcore, vérifie le résultat et revient en arrière si la vérification échoue.
 
-État : version 0.1.0, testée les 07 et 08/12/2026 sur le laboratoire regtest (Miningcore fork NINJAK1DD v0.4.0-rc.3). Installée le 08/12/2026 sur un premier serveur réel (Ubuntu 26.04.1, réseau local) : Bitcoin y a été ajouté depuis la page et Miningcore redémarré par le service ; aucun mineur n'y a encore été connecté. Détail : `installation/README.md`, point 8 bis. La page « Définir une monnaie » a été ajoutée et essayée sur le laboratoire le 09/12/2026, avec la copie de Miningcore de la pool (`xtrapool-1`).
+État : version 0.1.0, testée les 07 et 08/12/2026 sur le laboratoire regtest (Miningcore fork NINJAK1DD v0.4.0-rc.3). Installée le 08/12/2026 sur un premier serveur réel (Ubuntu 26.04.1, réseau local) : Bitcoin y a été ajouté depuis la page et Miningcore redémarré par le service ; Monero y a été ajouté le 09/12/2026 et un premier mineur Monero y a eu ses parts acceptées (section Monero). Détail : `installation/README.md`, point 8 bis. La page « Définir une monnaie » a été ajoutée et essayée sur le laboratoire le 09/12/2026, avec la copie de Miningcore de la pool (`xtrapool-1`). La page « Difficultés » a été ajoutée le même jour, après le premier essai d'un vrai mineur sur ce serveur ; elle n'a été essayée que sur un banc sans Miningcore (voir sa section).
 
 Le site public (`site-public/`) lit le fichier `site.json` produit ici : la chaîne complète administration → `site.json` → site a été vérifiée dans un navigateur le 08/12/2026.
 
@@ -137,6 +137,16 @@ Essais sur le laboratoire, à travers nginx (Monero 0.18.3.1, paquet Ubuntu ; ch
 - Un bloc est confirmé après 60 confirmations.
 - Miningcore utilisait 559 Mo de mémoire sur le laboratoire avec 6 pools dont les 2 pools Monero. La part de Monero n'a pas été isolée.
 - Les six autres monnaies de la famille (7 définitions dans le fork, Monero compris) sont proposées mais n'ont pas été essayées.
+- **Une difficulté de 1 vaut un seul hachage.** La difficulté de départ d'un port Monero doit donc être choisie d'après les machines attendues : voir le premier essai réel ci-dessous. Valeurs de l'exemple du fork (`examples/monero_pool.json`, trois ports) : 7 500 (minimale 1 000), 25 000 (10 000), 200 000 (100 000).
+
+**Premier essai réel (09/12/2026, serveur d'Olivier, réseau principal de Monero).** Constats tirés du journal du mineur et du journal de Miningcore envoyés par Olivier, et de l'API publique du serveur.
+
+- Monero ajouté depuis la page, les deux ports avec une difficulté de départ et une difficulté minimale de 1. L'API annonce le réseau principal, 42 pairs, la hauteur du réseau.
+- Mineur XMRig 6.26.0 (processeur 16 cœurs, 32 fils) sur le port PPLNS : travail reçu, **479 parts acceptées, aucune refusée**. C'est la première fois que les contrôles de Miningcore sur le réseau et sur les pairs sont franchis sans le relais du laboratoire.
+- **Connexion coupée environ une seconde après chaque connexion**, neuf fois de suite ; le mineur se reconnecte cinq secondes plus tard et retrouve la difficulté 1. Les réponses de la pool arrivent de plus en plus tard : 32 ms pour la première part, 1 091 ms pour la 83ᵉ, soit environ 75 parts traitées par seconde.
+- Journal de Miningcore : une ligne `ConnectionError`, `"failure":"invalid-data"`, sur `xmr-pplns`, pour sept de ces neuf coupures (les deux horloges sont décalées de 2,5 s). Pour les deux autres, le mineur signale une erreur d'écriture et le journal n'a pas de ligne.
+- Lu dans le code de Miningcore (`xtrapool-1`) : une connexion est fermée par cette erreur quand plus de 32 768 octets de demandes y attendent (`StratumConnection.cs`, « Incoming data exceeds maximum ») ; le journal n'en garde que la catégorie. L'ajustement automatique de la difficulté ne fait rien avant `retargetTime` (90 s) : une connexion coupée après une seconde ne l'atteint jamais.
+- Non constaté à ce jour sur ce serveur : un bloc Monero, un paiement, le mode solo.
 
 ## Définir une monnaie
 
@@ -215,7 +225,7 @@ Page « Retirer une monnaie » (`/admin/coins/remove`). Seules les monnaies ajou
 - Une case de confirmation est exigée.
 - Les pools sont retirées de `pools.json`, l'accès au nœud de `nodes.json`, puis la séquence habituelle s'applique. L'historique (parts, blocs, paiements) reste dans la base.
 - Retirer la dernière monnaie retire la configuration de Miningcore et l'arrête.
-- **Il n'y a pas d'écran pour modifier une monnaie ajoutée** (frais, ports, paiement minimum) : il faut la retirer puis l'ajouter de nouveau, ce qui n'est possible que lorsque la pool ne lui doit plus rien.
+- **Seules les difficultés d'une monnaie ajoutée se modifient sans la retirer** (page « Difficultés », ci-dessous). Pour le reste (frais, ports, paiement minimum), il n'y a pas d'écran : il faut la retirer puis l'ajouter de nouveau, ce qui n'est possible que lorsque la pool ne lui doit plus rien.
 
 Essais sur le laboratoire :
 
@@ -226,6 +236,32 @@ Essais sur le laboratoire :
 | Monnaie ajoutée par erreur, un mineur connecté sur une autre pool | Retirée en 7,2 s ; les autres pools de nouveau servies |
 | Dernière monnaie | Configuration retirée, Miningcore arrêté, tableau de bord et `site.json` sans monnaie |
 | Changer le nom de la pool sans aucune monnaie | Accepté, sans redémarrage |
+
+## Modifier les difficultés
+
+Page « Difficultés » (`/admin/coins/difficulty`), ajoutée le 09/12/2026. Pour chaque monnaie ajoutée depuis la page et chacun de ses ports de minage : la difficulté de départ (celle qu'un mineur reçoit à sa connexion) et la difficulté minimale de l'ajustement automatique. Les monnaies écrites dans la configuration de référence n'y figurent pas.
+
+- Mêmes contrôles qu'à l'ajout : nombres positifs, minimale au plus égale à celle de départ ; pour la famille Monero, nombres entiers de 1 à 42 524 428. Une difficulté de départ au-dessus de la difficulté maximale du port (`maxDiff`, quand le fichier en porte une) est refusée : Miningcore ne démarrerait pas.
+- Seuls `difficulty` et `varDiff.minDiff` des ports sont réécrits dans `pools.json`. Le reste de la pool n'est pas touché.
+- Saisie identique aux valeurs en place : « Aucun changement », rien n'est redémarré.
+- Sinon, séquence habituelle : écriture, redémarrage de Miningcore, contrôle, retour arrière automatique. En cas d'échec, les difficultés précédentes sont rétablies dans `pools.json`.
+- **Appliquer redémarre Miningcore : tous les mineurs sont déconnectés**, de quelques secondes à une minute environ. C'est aussi le cas pour une monnaie décochée : ses pools restent déclarées tant qu'elles doivent quelque chose, et le fichier de Miningcore change.
+- La page ne refuse pas une difficulté de départ basse : elle rappelle seulement, pour la famille Monero, ce qu'une difficulté trop basse provoque (essai réel de la section Monero) et les valeurs de l'exemple du fork.
+
+Essais du 09/12/2026, sur un banc sans nœud ni Miningcore (`outils-labo/difficulty_bench.sh`) : le vrai service, les pools d'un serveur où Bitcoin et Monero ont été ajoutés avec toutes les difficultés à 1, et un programme qui tient la place de Miningcore (`outils-labo/fake_miningcore.py` : il liste les pools activées et ouvre leurs ports, rien de plus). Pages pilotées dans Chrome sans affichage (`outils-labo/ui_difficulty_check.py`), 29 contrôles passés :
+
+| Essai | Résultat |
+| --- | --- |
+| Page | Un formulaire par monnaie ajoutée, un bloc par port, valeurs en place affichées |
+| Saisie identique | « Aucun changement », aucun redémarrage |
+| Monero : nombre à virgule, au-dessus de 42 524 428, minimale au-dessus du départ, zéro, texte | Refusé avec la raison, `pools.json` inchangé, aucun redémarrage |
+| Champ vide ou absent, monnaie non ajoutée depuis la page, monnaie absente, jeton faux, pas de session | Refusé |
+| Monero, les deux ports de 1 / 1 à 25 000 / 1 000 | Appliqué, un redémarrage ; valeurs dans `pools.json`, dans `config.json` et annoncées par le programme de remplacement ; configuration précédente gardée dans `config.json.previous` ; rien d'autre de changé dans `pools.json` ; aucune alerte au tableau de bord |
+| Le programme de remplacement refuse de démarrer avec la nouvelle valeur | Échec après le délai de contrôle, retour arrière : valeurs précédentes dans `pools.json` et `config.json`, pools de nouveau servies |
+| Bitcoin, un port à 0,5 / 0,25 (saisi avec une virgule) | Appliqué |
+| Monnaie décochée au tableau de bord | Valeurs enregistrées et écrites ; ses ports de minage restent fermés |
+
+**Non essayé : avec Miningcore.** Ce banc montre que la page écrit les valeurs là où « Ajouter une monnaie » les écrit, et que la séquence de redémarrage et de retour arrière fonctionne ; il ne montre pas que Miningcore redémarre avec elles ni qu'un mineur reçoit la nouvelle difficulté. Les réglages modifiés sont ceux que Miningcore a déjà lus sur le laboratoire à chaque ajout de monnaie, et les contrôles de la page reprennent ceux de son code (`VarDiffConfigValidator`, `CryptonoteDifficulty.ValidatePool`). Reste à constater sur un serveur réel.
 
 ## Accès aux nœuds des monnaies
 
@@ -264,7 +300,7 @@ Mesures complémentaires du même jour, pendant les essais d'ajout de monnaie : 
 ## Compilation
 
 ```bash
-cargo test                # 54 tests
+cargo test                # 59 tests
 cargo build --release     # binaire : target/release/xtrapool-admin
 ```
 
@@ -335,13 +371,13 @@ Par construction :
 - Un seul compte administrateur.
 - Ajout de monnaie : familles « bitcoin » et « cryptonote » seulement, minage séparé seulement. Le minage fusionné et les autres familles (Ethereum, Kaspa, Equihash…) se déclarent encore dans la configuration de référence, à la main.
 - Une monnaie absente de `coins.json` de Miningcore doit d'abord être définie (« Définir une monnaie ») : famille « bitcoin » seulement, d'après un modèle, avec un algorithme que Miningcore possède. Aucune monnaie réelle n'a été définie ainsi ; limites des essais dans cette section.
-- Monero : essayé sur une chaîne de test privée derrière un relais de laboratoire, pas sur le vrai réseau ni sur son réseau de test public (voir plus haut). Connexion chiffrée vers le nœud non essayée.
+- Monero : essayé sur une chaîne de test privée derrière un relais de laboratoire. Sur le vrai réseau, seuls le travail et les parts ont été constatés (premier essai réel, section Monero) : ni bloc, ni paiement. Réseau de test public et connexion chiffrée vers le nœud non essayés.
 - Ajout de monnaie essayé avec Bitcoin, Litecoin, Dogecoin et Monero sur des chaînes de test ; les autres monnaies de la liste ne l'ont pas été (une monnaie Bitcoin de la liste a servi à vérifier le formulaire, pointée sur le nœud Bitcoin du laboratoire). Les adresses au format « cashaddr » de Bitcoin Cash ne sont pas prises en charge par le formulaire.
-- Pas d'écran de modification d'une monnaie ajoutée, et pas de contrôle que le nœud est celui de la monnaie choisie (voir plus haut).
+- Une monnaie ajoutée ne se modifie que pour ses difficultés (page « Difficultés », essayée sans Miningcore) ; pas de contrôle que le nœud est celui de la monnaie choisie (voir plus haut).
 - Sous systemd, le service doit pouvoir lire les autorités de certification du système et `coins.json` : l'unité fournie ne l'empêche pas, mais ce n'a pas été essayé (pas de systemd sur le laboratoire).
 - Les commentaires de `config.base.json` ne sont pas recopiés dans `config.json`.
 - Un solde inférieur au paiement minimum ne bloque pas l'extinction d'une monnaie ; il est signalé comme « reliquat » sur la page. Ce reliquat reste dû aux mineurs concernés.
-- Les pages ont été vues dans un navigateur (captures du 08/12/2026), mais pilotées en test par requêtes HTTP, pas par des clics ; seule « Définir une monnaie » a été pilotée par des clics (09/12/2026).
+- Les pages ont été vues dans un navigateur (captures du 08/12/2026), mais pilotées en test par requêtes HTTP, pas par des clics ; seules « Définir une monnaie » et « Difficultés » ont été pilotées par des clics (09/12/2026).
 - Les dépendances n'ont pas été passées à un outil d'audit (`cargo audit`).
 
 ## Mesures (laboratoire)
@@ -361,7 +397,7 @@ Par construction :
 | `src/rules.rs` | Règles pures : états des monnaies → configuration Miningcore. Tests unitaires. |
 | `src/ops.rs` | Fichiers, lectures en base, redémarrage, contrôle, retour arrière. |
 | `src/nodes.rs` | Accès aux nœuds : fichier `nodes.json`, contrôle de la saisie, interrogation du nœud (avec ou sans TLS), forme des adresses ; pour la famille Monero, interrogation du nœud et du service de portefeuille. Tests unitaires. |
-| `src/coins.rs` | Monnaies ajoutées depuis la page : fichier `pools.json`, famille de chaque monnaie, contrôle du formulaire, construction des pools. Tests unitaires. |
+| `src/coins.rs` | Monnaies ajoutées depuis la page : fichier `pools.json`, famille de chaque monnaie, contrôle du formulaire, construction des pools, modification des difficultés d'un port. Tests unitaires. |
 | `src/define.rs` | Monnaies définies depuis la page : fichier `coins.custom.json`, modèle, algorithmes proposés, contrôle du formulaire, réglage `coinTemplates`. Tests unitaires. |
 | `src/main.rs` | Serveur web, sessions, pages. |
 | `admin.example.json` | Modèle de réglages. |

@@ -86,6 +86,10 @@ Joué sur le laboratoire sur une installation neuve : Bitcoin, Litecoin puis Dog
 4. Page d'administration, « Ajouter une monnaie », choisir Monero : adresse et port du nœud, adresse et port du service de portefeuille, adresse de la pool (l'adresse principale du portefeuille), frais, puis les modes.
 5. « Vérifier et ajouter » : mêmes garanties que pour les autres monnaies.
 
+**Difficulté de départ d'un port Monero : ne pas saisir 1.** Une difficulté de 1 vaut un seul hachage : un mineur envoie alors plus de parts que Miningcore n'en traite, et sa connexion est coupée chaque seconde (constaté le 09/12/2026 avec un vrai mineur ; détail dans `xtrapool-admin/README.md`, section « Monero et sa famille »). Valeurs de l'exemple Monero du fork : 7 500 (minimale 1 000) pour de petites machines, 25 000 (10 000) pour des machines moyennes, 200 000 (100 000) pour de grosses machines.
+
+**Changer les difficultés d'une monnaie déjà ajoutée** : page d'administration, « Difficultés ». La monnaie n'a pas à être retirée ; Miningcore est redémarré.
+
 Joué sur le laboratoire avec Monero 0.18.3.1 sur une chaîne de test privée : blocs minés en solo et en PPLNS, soldes répartis, paiements reçus par les portefeuilles du mineur et des frais. Le laboratoire passe par un relais pour que Miningcore accepte cette chaîne privée ; détail et limites : `Service_administration_xtrapool-admin.md`, section « Monero et sa famille ».
 
 **Une monnaie absente de la liste de Miningcore, depuis la page (ajouté le 09/12/2026)** — pour une monnaie de la famille « bitcoin » qui fonctionne comme une monnaie de la liste (une dérivée), avec un algorithme que Miningcore possède :
@@ -120,5 +124,6 @@ Trois réglages sont à regarder, sinon rien n'est joignable depuis une autre ma
 - Un nœud distant pour Litecoin et Dogecoin (même code côté Miningcore que Bitcoin, mais non joué), et le minage fusionné avec des nœuds sur deux machines différentes.
 - L'ajout par la page d'une monnaie autre que Bitcoin, Litecoin, Dogecoin et Monero, et l'ajout sur un vrai réseau (les essais sont sur des chaînes de test).
 - Une monnaie réelle définie depuis la page, et une pool complète sur une monnaie quark, c11, nist5 ou x15 (aucun nœud d'une telle monnaie sur le laboratoire).
-- Monero : un nœud et un service de portefeuille sur une autre machine ; le réseau de test public ; le vrai réseau.
+- Monero : le réseau de test public ; sur le vrai réseau, un bloc et un paiement (le travail et les parts y ont été constatés le 09/12/2026 sur le serveur d'Olivier). Un nœud et un service de portefeuille sur une autre machine : cet essai réel n'a pas relevé où ils tournent.
+- La page « Difficultés » avec Miningcore (essayée sur un banc sans lui).
 - PostgreSQL sur une autre machine (le fork le prévoit, avec chiffrement : `docs/postgres-tls.md`).
