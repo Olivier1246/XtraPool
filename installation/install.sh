@@ -30,8 +30,11 @@ DB_NAME="miningcore"
 DB_GIVEN=0
 SKIP_PACKAGES=0
 SKIP_MININGCORE=0
-MININGCORE_TAG="v0.4.0-rc.3"
-MININGCORE_REPO="https://github.com/NINJAK1DD/miningcore"
+UPGRADE_MININGCORE=0
+# XtraPool's own copy of the NINJAK1DD fork: its "xtrapool" branch starts from the fork's
+# v0.4.0-rc.3 and carries the pool's additions (hash algorithms). Tags are named xtrapool-N.
+MININGCORE_TAG="xtrapool-1"
+MININGCORE_REPO="https://github.com/Olivier1246/miningcore"
 # Rust installed by a previous run of this script lives in /opt/rust.
 use_own_rust() { export RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo PATH="/opt/rust/cargo/bin:$PATH"; }
 if [ -x /opt/rust/cargo/bin/cargo ]; then use_own_rust; fi
@@ -55,7 +58,11 @@ Usage: install.sh --host NAME [options]     first installation
   --db NAME            Miningcore database name (default: miningcore)
   --skip-packages      Do not install system packages (they must already be there)
   --skip-miningcore    Do not install the Miningcore database nor Miningcore
-  --miningcore-tag TAG Version of the NINJAK1DD fork to build (default: v0.4.0-rc.3)
+  --miningcore-tag TAG Version of XtraPool's copy of Miningcore to build (default: xtrapool-1)
+  --upgrade-miningcore Replace an installed Miningcore by that version. It is built first,
+                       then Miningcore is stopped, replaced and started again: mining is
+                       interrupted during that restart only. The previous version is kept
+                       and put back if the new one does not answer
   -h, --help           This help
 
 The administrator password is asked on the terminal (12 characters minimum), or read
@@ -78,6 +85,7 @@ while [ $# -gt 0 ]; do
         --skip-packages)   SKIP_PACKAGES=1; shift ;;
         --skip-miningcore) SKIP_MININGCORE=1; shift ;;
         --miningcore-tag)  MININGCORE_TAG="${2:-}"; shift 2 ;;
+        --upgrade-miningcore) UPGRADE_MININGCORE=1; shift ;;
         -h|--help)      usage; exit 0 ;;
         *)              usage >&2; die "option inconnue : $1" ;;
     esac
@@ -196,13 +204,42 @@ if [ "$SKIP_MININGCORE" -eq 1 ]; then
     info "étape sautée (--skip-miningcore)"
 else
     SRC=/opt/miningcore-src
+    # What an installed Miningcore was built from: written next to it by this script.
+    WANTED="$MININGCORE_REPO $MININGCORE_TAG"
+    INSTALLED=""
+    [ -f /opt/miningcore/.xtrapool-source ] && INSTALLED="$(cat /opt/miningcore/.xtrapool-source)"
+    fetch_miningcore() { # destination
+        # Full history and a named branch: the fork's version tool needs both.
+        git -c advice.detachedHead=false clone --quiet --branch "$MININGCORE_TAG" "$MININGCORE_REPO" "$1"
+        git -C "$1" switch --quiet -c xtrapool-build
+    }
+    build_miningcore() { # sources, destination
+        local build
+        . /etc/os-release
+        build="$1/build-${ID}-${VERSION_ID}.sh"
+        [ -f "$build" ] || die "Miningcore n'a pas de script de compilation pour ${ID} ${VERSION_ID} (voir $1/build-*.sh)."
+        (cd "$1" && bash "$build" "$2") > /var/log/xtrapool-miningcore-build.log 2>&1 \
+            || die "compilation de Miningcore en échec : voir /var/log/xtrapool-miningcore-build.log"
+        [ -f "$2/Miningcore.dll" ] || die "compilation terminée sans $2/Miningcore.dll : voir /var/log/xtrapool-miningcore-build.log"
+        chown -R root:root "$2"
+        printf '%s\n' "$WANTED" > "$2/.xtrapool-source"
+    }
+    miningcore_answers() { # waits until Miningcore's public API answers, 150 s at most
+        local api
+        api="$(python3 -c 'import json; print(json.load(open("/etc/xtrapool-admin/admin.json")).get("miningcore_api", ""))' 2>/dev/null || true)"
+        [ -n "$api" ] || api="http://127.0.0.1:4000"
+        for _ in $(seq 1 75); do
+            curl -s -o /dev/null --max-time 2 "$api/api/pools" && return 0
+            sleep 2
+        done
+        return 1
+    }
+
     say "Sources de Miningcore ($MININGCORE_TAG)"
     if [ -d "$SRC/.git" ]; then
         info "déjà présentes : $SRC"
     else
-        # Full history and a named branch: the fork's version tool needs both.
-        git -c advice.detachedHead=false clone --quiet --branch "$MININGCORE_TAG" "$MININGCORE_REPO" "$SRC"
-        git -C "$SRC" switch --quiet -c dev
+        fetch_miningcore "$SRC"
         info "récupérées dans $SRC"
     fi
 
@@ -237,18 +274,53 @@ else
     fi
 
     say "Programme Miningcore"
-    if [ -f /opt/miningcore/Miningcore.dll ]; then
-        info "déjà installé : /opt/miningcore"
-    else
-        . /etc/os-release
-        BUILD="$SRC/build-${ID}-${VERSION_ID}.sh"
-        [ -f "$BUILD" ] || die "le fork n'a pas de script de compilation pour ${ID} ${VERSION_ID} (voir $SRC/build-*.sh)."
+    if [ ! -f /opt/miningcore/Miningcore.dll ]; then
         info "compilation (plusieurs minutes)…"
-        (cd "$SRC" && bash "$BUILD" /opt/miningcore) > /var/log/xtrapool-miningcore-build.log 2>&1 \
-            || die "compilation de Miningcore en échec : voir /var/log/xtrapool-miningcore-build.log"
-        [ -f /opt/miningcore/Miningcore.dll ] || die "compilation terminée sans /opt/miningcore/Miningcore.dll : voir /var/log/xtrapool-miningcore-build.log"
-        chown -R root:root /opt/miningcore
-        info "installé : /opt/miningcore"
+        build_miningcore "$SRC" /opt/miningcore
+        info "installé : /opt/miningcore ($MININGCORE_TAG)"
+    elif [ "$INSTALLED" = "$WANTED" ]; then
+        info "déjà installé : /opt/miningcore ($MININGCORE_TAG)"
+    elif [ "$UPGRADE_MININGCORE" -eq 0 ]; then
+        [ -n "$INSTALLED" ] || INSTALLED="version d'origine du fork NINJAK1DD"
+        info "déjà installé : /opt/miningcore ($INSTALLED) ; non modifié"
+        info "version proposée par ce script : $MININGCORE_TAG de $MININGCORE_REPO"
+        info "pour y passer : relancer avec --upgrade-miningcore (le minage est coupé le temps du redémarrage de Miningcore)"
+    else
+        # Built aside first, so that Miningcore keeps running during the long part.
+        rm -rf /opt/miningcore.new /opt/miningcore-src.new /opt/miningcore.failed /opt/miningcore-src.failed
+        info "récupération de $MININGCORE_TAG…"
+        fetch_miningcore /opt/miningcore-src.new
+        info "compilation (plusieurs minutes) ; le Miningcore en place continue de tourner…"
+        build_miningcore /opt/miningcore-src.new /opt/miningcore.new
+        WAS_ACTIVE=0
+        if [ "$HAVE_SYSTEMD" -eq 1 ] && systemctl is-active --quiet miningcore; then
+            WAS_ACTIVE=1
+            info "arrêt de Miningcore : les mineurs sont déconnectés jusqu'à son redémarrage"
+            systemctl stop miningcore
+        fi
+        rm -rf /opt/miningcore.previous /opt/miningcore-src.previous
+        mv /opt/miningcore /opt/miningcore.previous
+        mv /opt/miningcore.new /opt/miningcore
+        mv "$SRC" /opt/miningcore-src.previous
+        mv /opt/miningcore-src.new "$SRC"
+        info "remplacé par $MININGCORE_TAG ; version précédente gardée dans /opt/miningcore.previous"
+        if [ "$WAS_ACTIVE" -eq 1 ]; then
+            systemctl start miningcore
+            if miningcore_answers; then
+                info "Miningcore redémarré : il répond"
+            else
+                systemctl stop miningcore || true
+                mv /opt/miningcore /opt/miningcore.failed
+                mv /opt/miningcore.previous /opt/miningcore
+                mv "$SRC" /opt/miningcore-src.failed
+                mv /opt/miningcore-src.previous "$SRC"
+                systemctl start miningcore
+                journalctl -u miningcore -n 20 --no-pager >&2 || true
+                die "la nouvelle version de Miningcore ne répond pas : la précédente a été remise en place et relancée. La nouvelle est gardée dans /opt/miningcore.failed."
+            fi
+        else
+            info "Miningcore n'était pas en marche : il n'a pas été démarré"
+        fi
     fi
     install -m 0644 -o root -g root "$SRC/packaging/systemd/miningcore.service" /etc/systemd/system/miningcore.service
     if [ ! -e /etc/miningcore/miningcore.env ]; then
