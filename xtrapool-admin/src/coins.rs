@@ -2,10 +2,10 @@
 //!
 //! The reference Miningcore configuration stays read-only. The pools created here are kept
 //! in a separate file and appended to the reference configuration each time the Miningcore
-//! configuration is generated. Only coins of Miningcore's "bitcoin" family are offered:
-//! that is the family whose pool layout was exercised on the lab.
+//! configuration is generated. Only the families whose pool layout was exercised on the lab
+//! are offered: "bitcoin" and "cryptonote" (Monero).
 
-use crate::nodes::{valid_host, AddressKind, NodeAccess};
+use crate::nodes::{valid_host, AddressKind, Family, NodeAccess};
 use crate::ops::{write_atomic, Settings};
 use crate::rules::Model;
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,17 @@ use std::path::Path;
 pub struct CoinDef {
     pub name: String,
     pub symbol: String,
+    pub family: Family,
 }
+
+/// Family of a declared coin; a coin Miningcore's list does not hold any more is treated
+/// as the Bitcoin family, the only one that existed before families were told apart.
+pub fn family_of(defs: &BTreeMap<String, CoinDef>, coin: &str) -> Family {
+    defs.get(coin).map(|d| d.family).unwrap_or(Family::Bitcoin)
+}
+
+/// Largest difficulty a Monero-family port accepts (Miningcore, `CryptonoteDifficulty`).
+const CRYPTONOTE_MAX_DIFFICULTY: f64 = 42_524_428.0;
 
 pub fn pools_path(settings: &Settings) -> String {
     if let Some(path) = &settings.pools_file {
@@ -77,20 +87,25 @@ pub fn merge_added(base: &mut Value, added: &[Value]) -> Result<(), String> {
     Ok(())
 }
 
-/// Coins of the bitcoin family found in Miningcore's `coins.json`, by identifier.
+/// Coins of the supported families found in Miningcore's `coins.json`, by identifier.
 pub fn parse_coin_defs(text: &str) -> Result<BTreeMap<String, CoinDef>, String> {
     let all: BTreeMap<String, Value> =
         serde_json::from_str(text).map_err(|e| format!("coins.json invalide : {e}"))?;
     let field = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
     Ok(all
         .into_iter()
-        .filter(|(_, v)| v.get("family").and_then(Value::as_str) == Some("bitcoin"))
         .filter_map(|(id, v)| {
+            let family = match v.get("family").and_then(Value::as_str) {
+                Some("bitcoin") => Family::Bitcoin,
+                Some("cryptonote") => Family::Cryptonote,
+                _ => return None,
+            };
             Some((
                 id,
                 CoinDef {
                     name: field(&v, "name")?,
                     symbol: field(&v, "symbol")?,
+                    family,
                 },
             ))
         })
@@ -116,6 +131,7 @@ pub struct Mode {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewCoin {
     pub coin: String,
+    pub family: Family,
     pub address: String,
     /// Read from the node before the pools are built; a legacy address until then.
     pub address_kind: AddressKind,
@@ -142,7 +158,12 @@ fn valid_address(address: &str) -> bool {
     (20..=110).contains(&address.len()) && address.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-fn mode(form: &HashMap<String, String>, prefix: &str, label: &str) -> Result<Option<Mode>, String> {
+fn mode(
+    form: &HashMap<String, String>,
+    prefix: &str,
+    label: &str,
+    family: Family,
+) -> Result<Option<Mode>, String> {
     if !form.contains_key(prefix) {
         return Ok(None);
     }
@@ -171,6 +192,15 @@ fn mode(form: &HashMap<String, String>, prefix: &str, label: &str) -> Result<Opt
             "{label} : les difficultés doivent être positives, la minimale au plus égale à celle de départ."
         ));
     }
+    if family == Family::Cryptonote
+        && [difficulty, min_difficulty]
+            .iter()
+            .any(|d| d.fract() != 0.0 || *d < 1.0 || *d > CRYPTONOTE_MAX_DIFFICULTY)
+    {
+        return Err(format!(
+            "{label} : pour cette famille, les difficultés sont des nombres entiers de 1 à 42 524 428."
+        ));
+    }
     if minimum_payment <= 0.0 {
         return Err(format!("{label} : le paiement minimum doit être positif."));
     }
@@ -192,8 +222,13 @@ pub fn from_form(
 ) -> Result<NewCoin, String> {
     let field = |name: &str| form.get(name).map(|v| v.trim()).unwrap_or_default();
     let coin = field("coin").to_string();
-    defs.get(&coin)
-        .ok_or("Monnaie inconnue de Miningcore, ou d'une famille non prise en charge ici.")?;
+    let family = defs
+        .get(&coin)
+        .ok_or("Monnaie inconnue de Miningcore, ou d'une famille non prise en charge ici.")?
+        .family;
+    if (family == Family::Cryptonote) != node.wallet.is_some() {
+        return Err("Accès au nœud incomplet pour cette famille de monnaie.".into());
+    }
     if model.coins.contains(&coin) {
         return Err("Cette monnaie est déjà déclarée.".into());
     }
@@ -217,8 +252,8 @@ pub fn from_form(
     if listen != "*" && !valid_host(&listen) {
         return Err("Adresse d'écoute invalide : « * » ou une adresse de ce serveur.".into());
     }
-    let solo = mode(form, "solo", "Solo")?;
-    let pplns = mode(form, "pplns", "PPLNS")?;
+    let solo = mode(form, "solo", "Solo", family)?;
+    let pplns = mode(form, "pplns", "PPLNS", family)?;
     if solo.is_none() && pplns.is_none() {
         return Err("Cocher au moins un mode de minage.".into());
     }
@@ -255,6 +290,7 @@ pub fn from_form(
     }
     Ok(NewCoin {
         coin,
+        family,
         address,
         address_kind: AddressKind::Legacy,
         fee_percent,
@@ -268,7 +304,71 @@ pub fn from_form(
     })
 }
 
-fn pool(new: &NewCoin, id: &str, scheme: &str, mode: &Mode) -> Value {
+fn recipients(new: &NewCoin) -> Value {
+    match &new.fee_address {
+        Some(address) if new.fee_percent > 0.0 => {
+            json!([{"address": address, "percentage": new.fee_percent}])
+        }
+        _ => json!([]),
+    }
+}
+
+/// A pool of the Monero family. Timings, banning and variable-difficulty values are those
+/// of the fork's `examples/monero_pool.json`; what the administrator chose comes from the form.
+fn cryptonote_pool(new: &NewCoin, prefix: &str, id: &str, scheme: &str, mode: &Mode) -> Value {
+    let mut node = json!({"host": new.node.host, "port": new.node.port});
+    if new.node.ssl {
+        node["ssl"] = json!(true);
+    }
+    let mut daemons = vec![node];
+    if let Some(wallet) = &new.node.wallet {
+        daemons.push(json!({"host": wallet.host, "port": wallet.port, "category": "wallet"}));
+    }
+    let mut pool = json!({
+        "id": id,
+        "enabled": true,
+        "coin": new.coin,
+        // Same value for the pools of one coin, so that they share their RandomX machines.
+        "randomXRealm": prefix,
+        "address": new.address,
+        "rewardRecipients": recipients(new),
+        "enableInternalStratum": true,
+        "blockRefreshInterval": 500,
+        "jobRebroadcastTimeout": 0,
+        "clientConnectionTimeout": 600,
+        "vardiffIdleSweepInterval": 30,
+        "banning": {"enabled": true, "time": 600, "invalidPercent": 50, "checkThreshold": 50},
+        "ports": {
+            mode.port.to_string(): {
+                "listenAddress": new.listen,
+                "difficulty": mode.difficulty,
+                "name": id.to_uppercase(),
+                "varDiff": {
+                    "minDiff": mode.min_difficulty, "maxDiff": null,
+                    "targetTime": 15, "retargetTime": 90, "variancePercent": 30
+                }
+            }
+        },
+        "daemons": daemons,
+        "paymentProcessing": {
+            "enabled": true,
+            "minimumPayment": mode.minimum_payment,
+            // Without it Miningcore pays any amount, however small, to an address that
+            // carries a payment identifier.
+            "minimumPaymentToPaymentId": mode.minimum_payment,
+            "payoutScheme": scheme
+        }
+    });
+    if scheme == "PPLNS" {
+        pool["paymentProcessing"]["payoutSchemeConfig"] = json!({"factor": new.pplns_factor});
+    }
+    pool
+}
+
+fn pool(new: &NewCoin, prefix: &str, id: &str, scheme: &str, mode: &Mode) -> Value {
+    if new.family == Family::Cryptonote {
+        return cryptonote_pool(new, prefix, id, scheme, mode);
+    }
     let mut daemon = json!({
         "host": new.node.host, "port": new.node.port,
         "user": new.node.user, "password": new.node.password,
@@ -279,12 +379,7 @@ fn pool(new: &NewCoin, id: &str, scheme: &str, mode: &Mode) -> Value {
     if let Some(socket) = &new.node.zmq {
         daemon["zmqBlockNotifySocket"] = json!(socket);
     }
-    let recipients = match &new.fee_address {
-        Some(address) if new.fee_percent > 0.0 => {
-            json!([{"address": address, "percentage": new.fee_percent}])
-        }
-        _ => json!([]),
-    };
+    let recipients = recipients(new);
     // Timings, banning and variable-difficulty values are those of the fork's own
     // config.example.json; what the administrator chose comes from the form.
     let mut pool = json!({
@@ -353,10 +448,10 @@ pub fn pool_prefix(defs: &BTreeMap<String, CoinDef>, coin: &str) -> String {
 pub fn build_pools(new: &NewCoin, prefix: &str) -> Vec<Value> {
     let mut pools = Vec::new();
     if let Some(mode) = &new.solo {
-        pools.push(pool(new, &format!("{prefix}-solo"), "SOLO", mode));
+        pools.push(pool(new, prefix, &format!("{prefix}-solo"), "SOLO", mode));
     }
     if let Some(mode) = &new.pplns {
-        pools.push(pool(new, &format!("{prefix}-pplns"), "PPLNS", mode));
+        pools.push(pool(new, prefix, &format!("{prefix}-pplns"), "PPLNS", mode));
     }
     pools
 }
@@ -421,14 +516,118 @@ mod tests {
             password: "p".into(),
             ssl: false,
             zmq: None,
+            wallet: None,
         }
     }
 
     #[test]
-    fn only_the_bitcoin_family_is_offered() {
-        let defs = defs();
-        assert_eq!(defs.keys().collect::<Vec<_>>(), ["bitcoin", "litecoin"]);
-        assert_eq!(defs["litecoin"].symbol, "LTC");
+    fn only_the_supported_families_are_offered() {
+        let defs = parse_coin_defs(
+            r#"{"bitcoin":{"name":"Bitcoin","symbol":"BTC","family":"bitcoin"},
+                "monero":{"name":"Monero","symbol":"XMR","family":"cryptonote"},
+                "ethereum":{"name":"Ethereum","symbol":"ETH","family":"ethereum"}}"#,
+        )
+        .unwrap();
+        assert_eq!(defs.keys().collect::<Vec<_>>(), ["bitcoin", "monero"]);
+        assert_eq!(defs["monero"].family, Family::Cryptonote);
+        assert_eq!(family_of(&defs, "monero"), Family::Cryptonote);
+        assert_eq!(family_of(&defs, "no-longer-listed"), Family::Bitcoin);
+    }
+
+    fn monero_node() -> NodeAccess {
+        NodeAccess {
+            host: "10.0.0.7".into(),
+            port: 18081,
+            wallet: Some(crate::nodes::WalletAccess {
+                host: "10.0.0.7".into(),
+                port: 18082,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn monero_form() -> HashMap<String, String> {
+        form(&[
+            ("coin", "monero"),
+            ("address", "4AdUndXHHZ6cfufTMvppY6JwXNouMBzSkbLYfpAV5Usx3skxNgYeYTRj5UzqtReoS44qo9mtmXCqY45DJ852K5Jv2684Rge"),
+            ("fee_percent", "1"),
+            ("fee_address", "44AFFq5kSiGBoZ4NMDwYtN18obc8AemS33DBLWs3H7otXft3XjrpDtQGv7SqSsaBYBb98uNbr2VBBEt7f2wfn3RVGQBEP3A"),
+            ("listen", "*"),
+            ("solo", "on"),
+            ("solo_port", "3082"),
+            ("solo_diff", "25000"),
+            ("solo_mindiff", "10000"),
+            ("solo_minpay", "0.25"),
+            ("pplns", "on"),
+            ("pplns_port", "3092"),
+            ("pplns_diff", "7500"),
+            ("pplns_mindiff", "1000"),
+            ("pplns_minpay", "0.25"),
+            ("pplns_factor", "2"),
+        ])
+    }
+
+    #[test]
+    fn a_monero_form_gives_the_layout_of_the_forks_example() {
+        let empty = Model::from_base(&json!({"pools": []})).unwrap();
+        let new = from_form(&monero_form(), &defs(), &empty, monero_node()).unwrap();
+        assert_eq!(new.family, Family::Cryptonote);
+        let pools = build_pools(&new, &pool_prefix(&defs(), "monero"));
+        assert_eq!(pools.len(), 2);
+        let pplns = &pools[1];
+        assert_eq!(pplns["id"], "xmr-pplns");
+        // both pools of the coin share their RandomX machines
+        assert_eq!(pools[0]["randomXRealm"], "xmr");
+        assert_eq!(pplns["randomXRealm"], "xmr");
+        assert_eq!(pplns["blockRefreshInterval"], 500);
+        assert_eq!(pplns["ports"]["3092"]["difficulty"], 7500.0);
+        // the node first, without login; then the wallet service
+        let daemons = pplns["daemons"].as_array().unwrap();
+        assert_eq!(daemons.len(), 2);
+        assert_eq!(daemons[0], json!({"host": "10.0.0.7", "port": 18081}));
+        assert_eq!(
+            daemons[1],
+            json!({"host": "10.0.0.7", "port": 18082, "category": "wallet"})
+        );
+        let payments = &pplns["paymentProcessing"];
+        assert_eq!(payments["minimumPayment"], 0.25);
+        assert_eq!(payments["minimumPaymentToPaymentId"], 0.25);
+        assert_eq!(payments["payoutSchemeConfig"]["factor"], 2.0);
+        // nothing of the Bitcoin family leaks into it
+        for key in ["soloCoinbasePayout", "addressType", "bechPrefix"] {
+            assert!(pools[0].get(key).is_none(), "{key}");
+        }
+        let mut base = json!({"pools": []});
+        merge_added(&mut base, &pools).unwrap();
+        let model = Model::from_base(&base).unwrap();
+        assert_eq!(model.coins, ["monero"]);
+    }
+
+    #[test]
+    fn a_monero_form_is_checked_for_its_family() {
+        let empty = Model::from_base(&json!({"pools": []})).unwrap();
+        // a node access of the other family
+        assert!(from_form(&monero_form(), &defs(), &empty, node()).is_err());
+        let mut bitcoin_with_wallet = ok_form();
+        bitcoin_with_wallet.insert("coin".into(), "litecoin".into());
+        assert!(from_form(&bitcoin_with_wallet, &defs(), &empty, monero_node()).is_err());
+        // difficulties: whole numbers within the bounds of Miningcore
+        for (name, bad) in [
+            ("pplns_diff", "7500.5"),
+            ("pplns_mindiff", "0.5"),
+            ("solo_diff", "50000000"),
+        ] {
+            let mut f = monero_form();
+            f.insert(name.into(), bad.into());
+            assert!(
+                from_form(&f, &defs(), &empty, monero_node()).is_err(),
+                "{name}={bad}"
+            );
+        }
+        // no direct solo outside Bitcoin
+        let mut f = monero_form();
+        f.insert("direct_solo".into(), "on".into());
+        assert!(from_form(&f, &defs(), &empty, monero_node()).is_err());
     }
 
     #[test]

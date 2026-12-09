@@ -708,13 +708,20 @@
   const HASH_UNITS = ['H/s', 'kH/s', 'MH/s', 'GH/s', 'TH/s', 'PH/s', 'EH/s'];
 
   /**
-   * Average earnings for a hashrate. For the Bitcoin family, a difficulty of 1 stands for
-   * 2^32 hashes on average, so the blocks a miner finds per day are
-   * hashrate x 86400 / (difficulty x 2^32). Other families are not offered.
+   * Hashes that a difficulty of 1 stands for, on average, per family of Miningcore coins:
+   * 2^32 for the Bitcoin family, 1 for the Monero family (its difficulty is the number of
+   * hashes itself). The blocks a miner finds per day are
+   * hashrate x 86400 / (difficulty x that number). Other families are not offered.
    */
+  const HASHES_PER_DIFFICULTY = { bitcoin: 4294967296, cryptonote: 1 };
+  const familyOf = (poolId) => {
+    const api = S.pools.get(poolId);
+    return api && api.coin ? api.coin.family : undefined;
+  };
+
   function renderCalculator() {
     const options = visibleCoins().flatMap((coin) => coin.pools
-      .filter((p) => (p.stratum || p.minedVia) && S.pools.has(p.id) && S.pools.get(p.id).coin && S.pools.get(p.id).coin.family === 'bitcoin')
+      .filter((p) => (p.stratum || p.minedVia) && S.pools.has(p.id) && HASHES_PER_DIFFICULTY[familyOf(p.id)] !== undefined)
       .map((p) => ({ id: p.id, coin, label: coin.label + ' — ' + schemeLabel(p.scheme) })));
     if (!options.length) {
       return [el('section', {},
@@ -728,6 +735,7 @@
     const symbol = symbolOf(option.coin);
     const net = api.networkStats || {};
     const difficulty = Number(net.networkDifficulty) || 0;
+    const perDifficulty = HASHES_PER_DIFFICULTY[familyOf(C.pool)];
     const netRate = Number(net.networkHashrate) || 0;
     const fee = Number(api.poolFeePercent) || 0;
     const known = Number(api.blockReward) || 0;
@@ -748,7 +756,7 @@
       C.rate = rate.value; C.unit = Number(unit.value); C.reward = reward.value;
       const hashes = parseDecimal(C.rate) * Math.pow(1000, C.unit);
       const perBlock = parseDecimal(C.reward);
-      const blocksPerDay = difficulty > 0 ? (hashes * 86400) / (difficulty * 4294967296) : 0;
+      const blocksPerDay = difficulty > 0 ? (hashes * 86400) / (difficulty * perDifficulty) : 0;
       const perDay = blocksPerDay * perBlock * (1 - fee / 100);
       const amount = (v) => (v > 0 ? fmtAmount(v, symbol) : '—');
       out.replaceChildren(
@@ -778,7 +786,7 @@
       out,
       note,
       el('div', { class: 'panel' },
-        el('p', {}, 'Calcul : votre hashrate × 86 400 secondes ÷ (difficulté × 2³²) donne le nombre moyen de blocs par jour ; il est multiplié par la récompense, moins les frais de la pool.'),
+        el('p', {}, 'Calcul : votre hashrate × 86 400 secondes ÷ ' + (perDifficulty === 1 ? 'difficulté' : '(difficulté × 2³²)') + ' donne le nombre moyen de blocs par jour ; il est multiplié par la récompense, moins les frais de la pool.'),
         el('p', { class: 'muted' }, 'Difficulté utilisée : ' + fmtCompact(difficulty) + ' (hashrate du réseau : ' + fmtHashrate(netRate) + '). Ces valeurs viennent du nœud et changent avec le réseau.'),
         el('p', { class: 'muted' }, 'C\'est une moyenne sur une longue durée. Les gains réels dépendent des blocs trouvés, donc de la chance.')))];
   }
