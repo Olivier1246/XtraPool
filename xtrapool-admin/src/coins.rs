@@ -19,6 +19,8 @@ pub struct CoinDef {
     pub name: String,
     pub symbol: String,
     pub family: Family,
+    /// Defined from the administration page, not part of Miningcore's own list.
+    pub defined_here: bool,
 }
 
 /// Family of a declared coin; a coin Miningcore's list does not hold any more is treated
@@ -91,9 +93,16 @@ pub fn merge_added(base: &mut Value, added: &[Value]) -> Result<(), String> {
 pub fn parse_coin_defs(text: &str) -> Result<BTreeMap<String, CoinDef>, String> {
     let all: BTreeMap<String, Value> =
         serde_json::from_str(text).map_err(|e| format!("coins.json invalide : {e}"))?;
+    Ok(coin_defs(all, false))
+}
+
+/// Coins of the supported families among the given definitions.
+fn coin_defs(
+    all: impl IntoIterator<Item = (String, Value)>,
+    defined_here: bool,
+) -> BTreeMap<String, CoinDef> {
     let field = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
-    Ok(all
-        .into_iter()
+    all.into_iter()
         .filter_map(|(id, v)| {
             let family = match v.get("family").and_then(Value::as_str) {
                 Some("bitcoin") => Family::Bitcoin,
@@ -106,16 +115,21 @@ pub fn parse_coin_defs(text: &str) -> Result<BTreeMap<String, CoinDef>, String> 
                     name: field(&v, "name")?,
                     symbol: field(&v, "symbol")?,
                     family,
+                    defined_here,
                 },
             ))
         })
-        .collect())
+        .collect()
 }
 
+/// Coins that can be added: those of Miningcore's list, then those defined from the
+/// administration page. Miningcore reads them in the same order, the later file winning.
 pub fn load_coin_defs(settings: &Settings) -> Result<BTreeMap<String, CoinDef>, String> {
     let text = std::fs::read_to_string(&settings.coins_file)
         .map_err(|e| format!("lecture de {} : {e}", settings.coins_file))?;
-    parse_coin_defs(&text)
+    let mut defs = parse_coin_defs(&text)?;
+    defs.extend(coin_defs(crate::define::load_custom(settings)?, true));
+    Ok(defs)
 }
 
 /// One mining mode of the new coin.
@@ -467,6 +481,23 @@ mod tests {
                 "monero":{"name":"Monero","symbol":"XMR","family":"cryptonote"}}"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn coins_defined_here_are_told_apart_and_follow_the_same_family_rule() {
+        let custom: serde_json::Map<String, Value> = serde_json::from_str(
+            r#"{"labcoin":{"name":"Labcoin","symbol":"LAB","family":"bitcoin"},
+                "other":{"name":"Other","symbol":"OTH","family":"ethereum"}}"#,
+        )
+        .unwrap();
+        let mut all = defs();
+        all.extend(coin_defs(custom, true));
+        assert!(all["labcoin"].defined_here);
+        assert_eq!(all["labcoin"].family, Family::Bitcoin);
+        assert!(!all["bitcoin"].defined_here);
+        assert!(!all.contains_key("other"));
+        // Alone with its symbol, the coin gives its pools that symbol.
+        assert_eq!(pool_prefix(&all, "labcoin"), "lab");
     }
 
     fn model_with_bitcoin() -> Model {

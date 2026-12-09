@@ -52,7 +52,7 @@ Le script installe les prérequis (nginx, PostgreSQL, .NET, Rust), compile Minin
 
 Pour mettre à jour une pool installée : `git pull`, puis `sudo installation/install.sh` sans option (Miningcore et les mineurs ne sont pas touchés).
 
-Ensuite, tout se fait dans la page d'administration, sans fichier à modifier : « Ajouter une monnaie » (accès au nœud, adresses, frais, ports de minage en solo et en PPLNS). Miningcore démarre à l'ajout de la première monnaie.
+Ensuite, tout se fait dans la page d'administration, sans fichier à modifier : « Ajouter une monnaie » (accès au nœud, adresses, frais, ports de minage en solo et en PPLNS). Miningcore démarre à l'ajout de la première monnaie. Une monnaie absente de la liste de Miningcore mais dérivée d'une monnaie de cette liste se déclare d'abord dans « Définir une monnaie ».
 
 ## Compiler le service d'administration
 

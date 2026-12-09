@@ -4,7 +4,9 @@
 Usage: regtest_miner.py HOST PORT USERNAME SHARES [PAUSE_SECONDS]
 
 Environment:
-  MINER_ALGO      sha256d (default) or scrypt (Litecoin / Dogecoin family)
+  MINER_ALGO      sha256d (default), scrypt (Litecoin / Dogecoin family), or quark, c11,
+                  nist5, x15 hashed by Miningcore's native library (MINER_LIB, default
+                  /opt/miningcore/libmultihash.so; MINER_MULTIPLIER, default 1)
   MINER_PASSWORD  Stratum password (default "x"); for Litecoin + Dogecoin
                   merged mining use "doge=DOGE_ADDRESS"
 
@@ -96,6 +98,18 @@ def main():
         pow_hash, multiplier = scrypt_pow, 65536   # Scrypt pools: share difficulty 1 = Diff1 * 2^16
     elif algo == "sha256d":
         pow_hash, multiplier = sha256d, 1
+    elif algo in ("quark", "c11", "nist5", "x15"):
+        # Algorithms of Miningcore's native library, called through its exports.
+        import ctypes
+        lib = ctypes.CDLL(os.environ.get("MINER_LIB", "/opt/miningcore/libmultihash.so"))
+        export = getattr(lib, algo + "_export")
+
+        def native(header: bytes) -> bytes:
+            out = ctypes.create_string_buffer(32)
+            export(header, out, ctypes.c_uint32(len(header)))
+            return out.raw
+
+        pow_hash, multiplier = native, float(os.environ.get("MINER_MULTIPLIER", "1"))
     else:
         raise SystemExit(f"unknown MINER_ALGO {algo!r}")
 

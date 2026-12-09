@@ -72,6 +72,11 @@ pub struct Settings {
     /// Miningcore's list of coin definitions.
     #[serde(default = "default_coins_file")]
     pub coins_file: String,
+    /// Where the coins defined from the administration page are kept. Defaults to
+    /// `coins.custom.json` next to the configuration generated for Miningcore, which must
+    /// be able to read it.
+    #[serde(default)]
+    pub custom_coins_file: Option<String>,
 }
 
 fn default_coins_file() -> String {
@@ -147,6 +152,8 @@ pub fn load_base(settings: &Settings) -> Result<(Value, Model), String> {
     // Coins added from the administration page come after those of the reference file.
     let added = crate::coins::load_added(settings)?;
     crate::coins::merge_added(&mut base, &added.pools)?;
+    // A pool of a coin defined from the page needs Miningcore to read that definition.
+    crate::define::attach(&mut base, settings)?;
     let mut model = Model::from_base(&base)?;
     model.labels = added.labels;
     Ok((base, model))

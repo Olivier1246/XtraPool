@@ -8,6 +8,7 @@
 //! restarts Miningcore, checks the result and rolls back when the check fails.
 
 mod coins;
+mod define;
 mod nodes;
 mod ops;
 mod rules;
@@ -78,6 +79,7 @@ h1{{font-size:1.4rem}} h2{{font-size:1.1rem;margin-top:2rem}}
 table{{border-collapse:collapse;width:100%}} th,td{{text-align:left;padding:.5rem .6rem;border-bottom:1px solid var(--line);vertical-align:top}}
 th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){{white-space:nowrap}} td .row{{flex-wrap:nowrap}}
 input[type=text],input[type=password]{{font:inherit;padding:.4rem .5rem;width:18rem;max-width:100%}}
+select{{font:inherit;padding:.4rem .5rem;max-width:100%}}
 input[type=checkbox]{{width:1.2rem;height:1.2rem}}
 button{{font:inherit;padding:.5rem 1rem;cursor:pointer}}
 .note{{border-left:4px solid var(--accent);padding:.5rem .8rem;margin:1rem 0;background:#8881}}
@@ -389,7 +391,7 @@ async fn dashboard(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Res
         r#"<header><h1>Administration — {name}</h1>
 <form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="{csrf}"><button type="submit">Se déconnecter</button></form></header>
 {status}{sync}
-<p><a href="/admin/coins/new">Ajouter une monnaie</a> · <a href="/admin/coins/remove">Retirer une monnaie</a> · <a href="/admin/nodes">Accès aux nœuds des monnaies</a></p>
+<p><a href="/admin/coins/new">Ajouter une monnaie</a> · <a href="/admin/coins/remove">Retirer une monnaie</a> · <a href="/admin/coins/define">Définir une monnaie</a> · <a href="/admin/nodes">Accès aux nœuds des monnaies</a></p>
 <form method="post" action="/admin/preview">
 <input type="hidden" name="csrf" value="{csrf}">
 <h2>Nom de la pool</h2>
@@ -926,9 +928,12 @@ fn coin_form(
             .filter(|(id, _)| !model.coins.contains(id))
             .collect();
         choices.sort_by_key(|(id, def)| (def.name.to_lowercase(), id.to_string()));
-        let group = |family: Family, label: &str| {
+        let group = |family: Family, defined_here: bool, label: &str| {
             let mut options = String::new();
-            for (id, def) in choices.iter().filter(|(_, d)| d.family == family) {
+            for (id, def) in choices
+                .iter()
+                .filter(|(_, d)| d.family == family && d.defined_here == defined_here)
+            {
                 options.push_str(&format!(
                     r#"<option value="{id}">{name} ({symbol}) — {id}</option>"#,
                     id = esc(id),
@@ -936,19 +941,25 @@ fn coin_form(
                     symbol = esc(&def.symbol),
                 ));
             }
-            format!(r#"<optgroup label="{label}">{options}</optgroup>"#)
+            if options.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<optgroup label="{label}">{options}</optgroup>"#)
+            }
         };
         let body = format!(
             r#"<header><h1>Ajouter une monnaie</h1><p><a href="/admin/">Retour</a></p></header>
 {error}
 <div class="note">Monnaies proposées : celles des familles « bitcoin » (Bitcoin, Litecoin, Dogecoin et leurs dérivés) et « cryptonote » (Monero et ses dérivés) de Miningcore, minées séparément. Le minage fusionné n'est pas créé ici.<br>
-Essayées sur le laboratoire : Bitcoin, Litecoin, Dogecoin et Monero.</div>
+Essayées sur le laboratoire : Bitcoin, Litecoin, Dogecoin et Monero.<br>
+Une monnaie absente de cette liste mais qui fonctionne comme l'une d'elles se déclare d'abord dans <a href="/admin/coins/define">Définir une monnaie</a>.</div>
 <form method="get" action="/admin/coins/new">
-<p><label>Monnaie<br><select name="coin" required><option value="">— choisir —</option>{bitcoin}{cryptonote}</select></label></p>
+<p><label>Monnaie<br><select name="coin" required><option value="">— choisir —</option>{defined}{bitcoin}{cryptonote}</select></label></p>
 <p class="row"><button type="submit">Continuer</button></p>
 </form>"#,
-            bitcoin = group(Family::Bitcoin, "Famille Bitcoin"),
-            cryptonote = group(Family::Cryptonote, "Famille Monero (cryptonote)"),
+            defined = group(Family::Bitcoin, true, "Monnaies définies ici"),
+            bitcoin = group(Family::Bitcoin, false, "Famille Bitcoin"),
+            cryptonote = group(Family::Cryptonote, false, "Famille Monero (cryptonote)"),
         );
         return page("Ajouter une monnaie", &body).into_response();
     };
@@ -1227,7 +1238,10 @@ async fn coin_new_save(
     let prefix = coins::pool_prefix(&defs, &new.coin);
     let pools = coins::build_pools(&new, &prefix);
     let mut new_base = base.clone();
-    if let Err(e) = coins::merge_added(&mut new_base, &pools) {
+    // A coin defined from the page: Miningcore must read its definition from now on.
+    if let Err(e) = coins::merge_added(&mut new_base, &pools)
+        .and_then(|_| define::attach(&mut new_base, &app.settings))
+    {
         return back(&format!("{unchanged} : {e}."));
     }
     let mut wanted_added = added.clone();
@@ -1541,6 +1555,415 @@ async fn healthz() -> &'static str {
     "ok\n"
 }
 
+// ------------------------------------------------------------------ define a coin
+
+/// What the definition pages work from.
+struct Definitions {
+    /// Miningcore's own list of coins.
+    bundled: serde_json::Map<String, Value>,
+    /// What the operator defined so far.
+    custom: serde_json::Map<String, Value>,
+    algorithms: Vec<define::Algorithm>,
+    model: Model,
+}
+
+fn load_definitions(app: &App) -> Result<Definitions, String> {
+    let bundled = define::load_bundled(&app.settings)?;
+    let algorithms = define::algorithms(&bundled, define::miningcore_version(&app.settings));
+    let (_, model) = ops::load_base(&app.settings)?;
+    Ok(Definitions {
+        custom: define::load_custom(&app.settings)?,
+        bundled,
+        algorithms,
+        model,
+    })
+}
+
+/// The hash a block is identified with: what `blockHasher` reverses.
+fn block_hash_label(definition: &Value) -> String {
+    let hasher = &definition["blockHasher"];
+    let inner = hasher
+        .get("args")
+        .and_then(Value::as_array)
+        .and_then(|args| args.first())
+        .filter(|inner| hasher["hash"] == "reverse" && inner.is_object());
+    match inner {
+        Some(inner) => define::hasher_label(inner),
+        None if hasher.is_object() => define::hasher_label(hasher),
+        None => "—".to_string(),
+    }
+}
+
+fn define_form(
+    csrf: &str,
+    defs: &Definitions,
+    values: &HashMap<String, String>,
+    error: Option<&str>,
+    done: Option<&str>,
+) -> Response {
+    let value = |name: &str| esc(values.get(name).map(String::as_str).unwrap_or_default());
+    let error = error
+        .map(|e| format!(r#"<div class="note bad">{}</div>"#, esc(e)))
+        .unwrap_or_default();
+    let chosen = values
+        .get("model")
+        .and_then(|id| defs.bundled.get(id).map(|def| (id, def)))
+        .filter(|(_, def)| define::is_model(def));
+    let label_of = |id: &str, def: &Value| {
+        format!(
+            "{} ({}) — {}",
+            esc(def["name"].as_str().unwrap_or_default()),
+            esc(def["symbol"].as_str().unwrap_or_default()),
+            esc(id)
+        )
+    };
+
+    let Some((model_id, model)) = chosen else {
+        // First step: what is defined already, and which model for a new definition.
+        let done = done
+            .and_then(|id| defs.custom.get(id).map(|def| (id, def)))
+            .map(|(id, def)| {
+                format!(
+                    r#"<div class="note ok">Monnaie définie : {}. Elle figure maintenant dans la liste de « Ajouter une monnaie ».<br><a href="/admin/coins/new?coin={}">L'ajouter maintenant</a></div>"#,
+                    label_of(id, def),
+                    esc(id)
+                )
+            })
+            .unwrap_or_default();
+        let mut rows = String::new();
+        for (id, def) in &defs.custom {
+            let pools: Vec<String> = defs.model.pools_of(id).map(|p| esc(&p.id)).collect();
+            let action = if pools.is_empty() {
+                format!(
+                    r#"<form method="post" action="/admin/coins/define/remove"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="id" value="{}"><button type="submit">Supprimer la définition</button></form>"#,
+                    esc(csrf),
+                    esc(id)
+                )
+            } else {
+                format!(
+                    "Minée par {} : pour supprimer la définition, retirer d'abord la monnaie.",
+                    pools.join(", ")
+                )
+            };
+            rows.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                label_of(id, def),
+                esc(&define::hasher_label(&def["headerHasher"])),
+                esc(&block_hash_label(def)),
+                esc(&define::multiplier_label(def)),
+                action
+            ));
+        }
+        let defined = if rows.is_empty() {
+            r#"<p class="muted">Aucune pour l'instant.</p>"#.to_string()
+        } else {
+            format!(
+                "<table><thead><tr><th>Monnaie</th><th>Algorithme</th><th>Identifiant de bloc</th><th>Multiplicateur de parts</th><th></th></tr></thead><tbody>{rows}</tbody></table>"
+            )
+        };
+        let mut models: Vec<(&String, &Value)> = defs
+            .bundled
+            .iter()
+            .filter(|(_, def)| define::is_model(def))
+            .collect();
+        models.sort_by_key(|(id, def)| {
+            (
+                def["name"].as_str().unwrap_or_default().to_lowercase(),
+                id.to_string(),
+            )
+        });
+        let options: String = models
+            .iter()
+            .map(|(id, def)| {
+                format!(
+                    r#"<option value="{}">{} · {}</option>"#,
+                    esc(id),
+                    label_of(id, def),
+                    esc(&define::hasher_label(&def["headerHasher"]))
+                )
+            })
+            .collect();
+        let body = format!(
+            r#"<header><h1>Définir une monnaie</h1><p><a href="/admin/">Retour</a></p></header>
+{error}{done}
+<div class="note">Pour une monnaie qui n'est pas dans la liste de Miningcore mais qui fonctionne comme une monnaie de cette liste (une dérivée). La définition reprend les réglages techniques d'un modèle sous une autre identité ; l'algorithme de preuve de travail peut être remplacé par un autre que Miningcore possède.<br>
+Définir une monnaie ne change rien au minage et ne redémarre rien : la monnaie apparaît seulement dans « Ajouter une monnaie ». Seule la famille « bitcoin » est proposée.<br>
+Une monnaie dont l'algorithme n'existe pas dans Miningcore ne peut pas être définie ici : l'algorithme doit d'abord être ajouté au programme.</div>
+<h2>Monnaies définies ici</h2>
+{defined}
+<h2>Nouvelle définition</h2>
+<form method="get" action="/admin/coins/define">
+<p><label>Modèle : la monnaie de la liste de Miningcore qui fonctionne de la même façon<br><select name="model" required><option value="">— choisir —</option>{options}</select></label></p>
+<p class="row"><button type="submit">Continuer</button></p>
+</form>"#
+        );
+        return page("Définir une monnaie", &body).into_response();
+    };
+
+    let copied: String = define::technical(model)
+        .into_iter()
+        .map(|(key, value)| {
+            format!(
+                "<tr><td><code>{}</code></td><td><code>{}</code></td></tr>",
+                esc(key),
+                esc(&value.to_string())
+            )
+        })
+        .collect();
+    let model_algorithm = define::hasher_label(&model["headerHasher"]);
+    let selected = |name: &str, option: &str| {
+        if values.get(name).map(String::as_str) == Some(option) {
+            " selected"
+        } else {
+            ""
+        }
+    };
+    let algorithm_options: String = defs
+        .algorithms
+        .iter()
+        .map(|a| {
+            format!(
+                r#"<option value="{label}"{on}>{label}</option>"#,
+                label = esc(&a.label),
+                on = selected("algorithm", &a.label)
+            )
+        })
+        .collect();
+    let algorithm_rows: String = defs
+        .algorithms
+        .iter()
+        .map(|a| {
+            let (used, multipliers) = if a.coins.is_empty() {
+                (
+                    "aucune : algorithme ajouté par la copie de Miningcore de la pool".to_string(),
+                    "—".to_string(),
+                )
+            } else {
+                let examples: Vec<String> = a.coins.iter().take(3).map(|c| esc(c)).collect();
+                let more = if a.coins.len() > 3 { ", …" } else { "" };
+                let multipliers: Vec<String> = a
+                    .multipliers
+                    .iter()
+                    .map(|(m, count)| format!("{} ({count})", esc(m)))
+                    .collect();
+                (
+                    format!("{} : {}{more}", a.coins.len(), examples.join(", ")),
+                    multipliers.join(", "),
+                )
+            };
+            format!(
+                "<tr><td><code>{}</code></td><td>{used}</td><td>{multipliers}</td></tr>",
+                esc(&a.label)
+            )
+        })
+        .collect();
+    let multiplier = match values.get("share_multiplier") {
+        Some(typed) => esc(typed),
+        None => esc(&define::multiplier_label(model)),
+    };
+    let body = format!(
+        r#"<header><h1>Définir une monnaie</h1><p><a href="/admin/">Retour</a></p></header>
+{error}
+<div class="note">Rien n'est vérifiable ici : la définition n'est mise à l'épreuve qu'au moment d'« Ajouter une monnaie », quand Miningcore démarre la pool sur le nœud de la monnaie. Une définition peut être supprimée tant que la monnaie n'est pas minée.</div>
+<form method="post" action="/admin/coins/define">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="model" value="{model_id}">
+<h2>Modèle</h2>
+<p>{model_label} · <a href="/admin/coins/define">changer de modèle</a></p>
+<details open><summary>Réglages techniques repris du modèle</summary>
+<table><thead><tr><th>Réglage</th><th>Valeur</th></tr></thead><tbody>{copied}</tbody></table>
+<p class="muted">Ils doivent être aussi ceux de la nouvelle monnaie. Le site, les réseaux sociaux et les liens du modèle ne sont pas repris.</p></details>
+<h2>Identité</h2>
+<p><label>Identifiant<br><input type="text" name="id" value="{id}" required maxlength="40" autocomplete="off"></label><br>
+<span class="muted">3 à 40 caractères : lettres minuscules sans accent, chiffres, tirets. Il désigne la monnaie dans la configuration et ne se change plus ensuite.</span></p>
+<p><label>Nom<br><input type="text" name="name" value="{name}" required maxlength="40" autocomplete="off"></label></p>
+<p><label>Symbole<br><input type="text" name="symbol" value="{symbol}" required maxlength="10" autocomplete="off"></label><br>
+<span class="muted">2 à 10 lettres ou chiffres, différent de celui de toute monnaie de la liste de Miningcore. S'il est seul à porter ce symbole, les pools s'appelleront « symbole-solo » et « symbole-pplns ».</span></p>
+<p><label>Site de la monnaie (facultatif)<br><input type="text" name="website" value="{website}" maxlength="200" placeholder="https://"></label></p>
+<h2>Liens vers un explorateur de blocs (facultatifs)</h2>
+<p><label>Lien d'un bloc<br><input type="text" name="explorer_block" value="{explorer_block}" maxlength="200" placeholder="https://…/block/$hash$"></label><br>
+<span class="muted"><code>$hash$</code> est remplacé par l'identifiant du bloc, <code>$height$</code> par sa hauteur.</span></p>
+<p><label>Lien d'une transaction<br><input type="text" name="explorer_tx" value="{explorer_tx}" maxlength="200" placeholder="https://…/tx/{{0}}"></label></p>
+<p><label>Lien d'une adresse<br><input type="text" name="explorer_address" value="{explorer_address}" maxlength="200" placeholder="https://…/address/{{0}}"></label><br>
+<span class="muted"><code>{{0}}</code> est remplacé par la transaction ou l'adresse.</span></p>
+<h2>Preuve de travail</h2>
+<p><label>Algorithme<br><select name="algorithm"><option value="">Comme le modèle : {model_algorithm}</option>{algorithm_options}</select></label></p>
+<p><label>Identifiant de bloc<br><select name="block_hash"><option value="">Comme le modèle</option><option value="sha256d"{block_sha}>Changé : SHA-256d de l'en-tête</option><option value="pow"{block_pow}>Changé : le même algorithme que la preuve de travail</option></select></label><br>
+<span class="muted">À choisir quand l'algorithme est changé, et seulement dans ce cas. C'est une règle de la monnaie : les deux se rencontrent dans la liste de Miningcore. Après avoir soumis un bloc, Miningcore le recherche auprès du nœud sous cet identifiant : avec le mauvais choix, il compte comme échoués des blocs que le nœud a acceptés.</span></p>
+<p><label>Multiplicateur de parts<br><input type="text" name="share_multiplier" value="{multiplier}" required inputmode="decimal" maxlength="20"></label><br>
+<span class="muted">Convention entre la pool et les logiciels de minage de cet algorithme (1 quand la définition n'en donne pas). Une valeur fausse fausse la difficulté des parts et la puissance affichée ; elle ne change pas ce qui fait un bloc valide. Les valeurs des monnaies de la liste sont ci-dessous.</span></p>
+<details><summary>Algorithmes proposés, et multiplicateurs des monnaies de la liste de Miningcore</summary>
+<table><thead><tr><th>Algorithme</th><th>Monnaies de la liste qui l'utilisent</th><th>Multiplicateur (nombre de monnaies)</th></tr></thead><tbody>{algorithm_rows}</tbody></table>
+<p class="muted">Un algorithme lié par Miningcore à d'autres réglages (odocrypt) ne se choisit pas ici : prendre pour modèle une monnaie qui l'utilise.</p></details>
+<p class="row"><button type="submit">Enregistrer la définition</button></p>
+</form>"#,
+        csrf = esc(csrf),
+        model_id = esc(model_id),
+        model_label = label_of(model_id, model),
+        model_algorithm = esc(&model_algorithm),
+        id = value("id"),
+        name = value("name"),
+        symbol = value("symbol"),
+        website = value("website"),
+        explorer_block = value("explorer_block"),
+        explorer_tx = value("explorer_tx"),
+        explorer_address = value("explorer_address"),
+        block_sha = selected("block_hash", "sha256d"),
+        block_pow = selected("block_hash", "pow"),
+    );
+    page("Définir une monnaie", &body).into_response()
+}
+
+async fn coin_define_page(
+    AxumState(app): AxumState<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(csrf) = session_csrf(&app, &headers) else {
+        return Redirect::to("/admin/login").into_response();
+    };
+    match load_definitions(&app) {
+        Ok(defs) => {
+            // Only the choice of the model travels in the address of the page.
+            let mut values = HashMap::new();
+            let mut error = None;
+            if let Some(model) = query.get("model").filter(|m| !m.is_empty()) {
+                if defs.bundled.get(model).map(define::is_model) == Some(true) {
+                    values.insert("model".to_string(), model.clone());
+                } else {
+                    error = Some("Modèle inconnu, ou d'une famille non prise en charge ici.");
+                }
+            }
+            let done = query.get("done").map(String::as_str);
+            define_form(&csrf, &defs, &values, error, done)
+        }
+        Err(e) => message_page(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Configuration illisible",
+            "bad",
+            &e,
+        ),
+    }
+}
+
+async fn coin_define_save(
+    AxumState(app): AxumState<Shared>,
+    headers: HeaderMap,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let Some(csrf) = session_csrf(&app, &headers) else {
+        return Redirect::to("/admin/login").into_response();
+    };
+    if !csrf_ok(&csrf, &form) {
+        return message_page(
+            StatusCode::FORBIDDEN,
+            "Requête refusée",
+            "bad",
+            "Jeton de formulaire invalide.",
+        );
+    }
+    let Ok(_guard) = app.apply_lock.try_lock() else {
+        return message_page(
+            StatusCode::CONFLICT,
+            "Changement déjà en cours",
+            "bad",
+            "Un autre changement est en cours d'application. Réessayez dans une minute.",
+        );
+    };
+    let defs = match load_definitions(&app) {
+        Ok(d) => d,
+        Err(e) => {
+            return message_page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Configuration illisible",
+                "bad",
+                &e,
+            )
+        }
+    };
+    let mut typed = form.clone();
+    typed.remove("csrf");
+    let defined = match define::from_form(&form, &defs.bundled, &defs.custom, &defs.algorithms) {
+        Ok(d) => d,
+        Err(e) => return define_form(&csrf, &defs, &typed, Some(&e), None),
+    };
+    let mut custom = defs.custom.clone();
+    custom.insert(defined.id.clone(), defined.definition.clone());
+    if let Err(e) = define::save_custom(&app.settings, &custom) {
+        return message_page(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Enregistrement impossible",
+            "bad",
+            &e,
+        );
+    }
+    eprintln!(
+        "define coin: id={} model={} algorithm={}",
+        defined.id,
+        defined.model,
+        define::hasher_label(&defined.definition["headerHasher"])
+    );
+    // The identifier holds only lower-case letters, digits and hyphens.
+    Redirect::to(&format!("/admin/coins/define?done={}", defined.id)).into_response()
+}
+
+async fn coin_define_remove(
+    AxumState(app): AxumState<Shared>,
+    headers: HeaderMap,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let Some(csrf) = session_csrf(&app, &headers) else {
+        return Redirect::to("/admin/login").into_response();
+    };
+    if !csrf_ok(&csrf, &form) {
+        return message_page(
+            StatusCode::FORBIDDEN,
+            "Requête refusée",
+            "bad",
+            "Jeton de formulaire invalide.",
+        );
+    }
+    let Ok(_guard) = app.apply_lock.try_lock() else {
+        return message_page(
+            StatusCode::CONFLICT,
+            "Changement déjà en cours",
+            "bad",
+            "Un autre changement est en cours d'application. Réessayez dans une minute.",
+        );
+    };
+    let defs = match load_definitions(&app) {
+        Ok(d) => d,
+        Err(e) => {
+            return message_page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Configuration illisible",
+                "bad",
+                &e,
+            )
+        }
+    };
+    let id = form.get("id").cloned().unwrap_or_default();
+    let refused =
+        |text: &str| message_page(StatusCode::BAD_REQUEST, "Suppression refusée", "bad", text);
+    if !defs.custom.contains_key(&id) {
+        return refused("Cette monnaie n'a pas été définie ici.");
+    }
+    if defs.model.pools_of(&id).next().is_some() {
+        return refused("Cette monnaie est minée : Miningcore a besoin de sa définition. Retirer d'abord la monnaie (« Retirer une monnaie »). Rien n'a été changé.");
+    }
+    let mut custom = defs.custom.clone();
+    custom.shift_remove(&id);
+    if let Err(e) = define::save_custom(&app.settings, &custom) {
+        return message_page(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Enregistrement impossible",
+            "bad",
+            &e,
+        );
+    }
+    eprintln!("undefine coin: id={id}");
+    Redirect::to("/admin/coins/define").into_response()
+}
+
 // ------------------------------------------------------------------ entry
 
 fn hash_password() -> Result<(), String> {
@@ -1589,6 +2012,11 @@ async fn serve(path: &str) -> Result<(), String> {
         .route("/admin/apply", post(apply))
         .route("/admin/nodes", get(nodes_page).post(nodes_save))
         .route("/admin/coins/new", get(coin_new_page).post(coin_new_save))
+        .route(
+            "/admin/coins/define",
+            get(coin_define_page).post(coin_define_save),
+        )
+        .route("/admin/coins/define/remove", post(coin_define_remove))
         .route(
             "/admin/coins/remove",
             get(coin_remove_page).post(coin_remove_save),
