@@ -11,9 +11,9 @@ Service d'administration de la pool, en Rust. Une page protégée par mot de pas
 
 Aucune de ces opérations ne demande de modifier un fichier.
 
-Il ne parle jamais aux mineurs et n'envoie aucun ordre aux portefeuilles : ses seules demandes à un nœud sont des questions de lecture (`getblockchaininfo`, `getnetworkinfo`, `validateaddress`, `getaddressinfo` ; pour la famille Monero `get_info` au nœud, `get_address` et `validate_address` au service de portefeuille), pour vérifier un accès et des adresses avant de les appliquer. Il modifie le fichier de configuration de Miningcore, redémarre Miningcore, vérifie le résultat et revient en arrière si la vérification échoue.
+Il ne parle jamais aux mineurs et n'envoie aucun ordre aux portefeuilles : ses seules demandes à un nœud sont des questions de lecture (`getblockchaininfo`, `getnetworkinfo`, `validateaddress`, `getaddressinfo` ; pour la famille Monero `get_info` au nœud, `get_address` et `validate_address` au service de portefeuille ; pour la famille Kaspa `GetInfo`, `GetCurrentNetwork` et `GetConnectedPeerInfo` au nœud, `ShowAddresses` et `GetVersion` au service de portefeuille), pour vérifier un accès et des adresses avant de les appliquer. Une seule demande n'est pas une lecture : pour la famille Kaspa, le mot de passe du portefeuille est vérifié par une demande de signature qui ne porte aucune transaction (voir la section Kaspa) ; rien n'est signé ni envoyé. Il modifie le fichier de configuration de Miningcore, redémarre Miningcore, vérifie le résultat et revient en arrière si la vérification échoue.
 
-État : version 0.1.0, testée les 07 et 08/12/2026 sur le laboratoire regtest (Miningcore fork NINJAK1DD v0.4.0-rc.3). Installée le 08/12/2026 sur un premier serveur réel (Ubuntu 26.04.1, réseau local) : Bitcoin y a été ajouté depuis la page et Miningcore redémarré par le service ; Monero y a été ajouté le 09/12/2026 et un premier mineur Monero y a eu ses parts acceptées (section Monero). Détail : `installation/README.md`, point 8 bis. La page « Définir une monnaie » a été ajoutée et essayée sur le laboratoire le 09/12/2026, avec la copie de Miningcore de la pool (`xtrapool-1`). La page « Difficultés » a été ajoutée le même jour, après le premier essai d'un vrai mineur sur ce serveur ; elle a été essayée sur un banc sans Miningcore, puis utilisée par Olivier sur ce serveur (voir sa section).
+État : version 0.1.0, testée les 07 et 08/12/2026 sur le laboratoire regtest (Miningcore fork NINJAK1DD v0.4.0-rc.3). Installée le 08/12/2026 sur un premier serveur réel (Ubuntu 26.04.1, réseau local) : Bitcoin y a été ajouté depuis la page et Miningcore redémarré par le service ; Monero y a été ajouté le 09/12/2026 et un premier mineur Monero y a eu ses parts acceptées (section Monero). Détail : `installation/README.md`, point 8 bis. La page « Définir une monnaie » a été ajoutée et essayée sur le laboratoire le 09/12/2026, avec la copie de Miningcore de la pool (`xtrapool-1`). La page « Difficultés » a été ajoutée le même jour, après le premier essai d'un vrai mineur sur ce serveur ; elle a été essayée sur un banc sans Miningcore, puis utilisée par Olivier sur ce serveur (voir sa section). La famille Kaspa a été ajoutée le 09/12/2026 et essayée sur le laboratoire avec les programmes officiels de Kaspa, sur une chaîne privée.
 
 Le site public (`site-public/`) lit le fichier `site.json` produit ici : la chaîne complète administration → `site.json` → site a été vérifiée dans un navigateur le 08/12/2026.
 
@@ -60,7 +60,7 @@ Règles particulières (établies par test, voir `Specification_activation_monna
 
 Page « Ajouter une monnaie » (`/admin/coins/new`), ajoutée le 08/12/2026. Elle demande d'abord la monnaie (liste tirée de `coins.json` de Miningcore, rangée par famille), puis affiche le formulaire de sa famille. Pour la famille Bitcoin, décrite ici, le formulaire demande : l'accès à son nœud, l'adresse de la pool, les frais et leur adresse, l'adresse d'écoute, puis pour chaque mode coché (solo, PPLNS) le port de minage, les difficultés et le paiement minimum.
 
-- **Monnaies proposées** : celles des familles « bitcoin » (149 des 225 définitions du fork : Bitcoin, Litecoin, Dogecoin et leurs dérivés), « progpow » (19 définitions : Ravencoin, Firo et leurs dérivés, voir plus bas) et « cryptonote » (7 définitions : Monero et six autres) de Miningcore, minées séparément, et les monnaies définies depuis la page « Définir une monnaie » (voir plus bas), rangées en tête de liste. Ce sont les trois familles dont la disposition des pools a été essayée sur le laboratoire. Les 50 autres définitions (familles Ethereum, Kaspa, Equihash…) ne sont pas proposées.
+- **Monnaies proposées** : celles des familles « bitcoin » (149 des 225 définitions du fork : Bitcoin, Litecoin, Dogecoin et leurs dérivés), « progpow » (19 définitions : Ravencoin, Firo et leurs dérivés, voir plus bas), « cryptonote » (7 définitions : Monero et six autres) et « kaspa » (18 définitions : Kaspa et ses dérivés, voir plus bas) de Miningcore, minées séparément, et les monnaies définies depuis la page « Définir une monnaie » (voir plus bas), rangées en tête de liste. Ce sont les quatre familles dont la disposition des pools a été essayée sur le laboratoire. Les 32 autres définitions (familles Ethereum, Equihash et douze familles d'une seule monnaie) ne sont pas proposées.
 - **Rien n'est écrit dans la configuration de référence.** Les pools créées sont gardées dans `pools.json` (dossier d'état du service) avec le nom d'affichage de la monnaie, et ajoutées à la suite à chaque génération.
 - **Avant tout redémarrage**, le service interroge le nœud : il doit répondre, reconnaître l'adresse de la pool et celle des frais. Le nœud indique aussi la forme de l'adresse de la pool : seules une adresse classique d'une clé (P2PKH) et une adresse bech32 d'une clé (P2WPKH) sont acceptées, parce que ce sont les deux que Miningcore décode correctement pour cette famille (lu dans son code : `BitcoinUtils.cs`). Pour une adresse bech32, `addressType` et `bechPrefix` sont renseignés automatiquement.
 - **L'adresse de la pool doit appartenir au portefeuille du nœud** dès qu'un mode où la pool détient les récompenses est coché (PPLNS, ou solo non direct). Miningcore se contente d'un avertissement dans ce cas ; le service refuse, parce que la pool ne pourrait pas payer.
@@ -117,6 +117,74 @@ Ce que le laboratoire ne reproduit pas, et limites :
 - **Seul Ravencoin a été essayé.** Les 18 autres monnaies sont proposées sans essai. Certaines utilisent une autre variante (FiroPoW, Meraki, PhiHash, MeowPoW, SccPoW) ou ont des particularités (masternodes de Firo) que cet essai ne couvre pas.
 - Aucun essai sur un vrai réseau, ni avec un vrai logiciel de minage (carte graphique).
 - L'annonce des blocs par ZMQ n'a pas été essayée pour cette famille : le laboratoire interroge le nœud chaque seconde, d'où le candidat de trop relevé ci-dessus.
+
+### Kaspa et sa famille
+
+Ajouté le 09/12/2026. Les 18 monnaies de la famille « kaspa » de Miningcore (Kaspa, Karlsencoin, Pyrin, Spectre Network…) figurent dans la liste, dans leur propre groupe. Seule Kaspa a été essayée.
+
+Ce que Miningcore exige pour cette famille (lu dans son code : `KaspaJobManager`, `KaspaPayoutHandler`, `KaspaClientFactory`) :
+
+- **Deux programmes** : le nœud et un service de portefeuille séparé. Miningcore les joint tous deux en gRPC, **sans identifiant ni mot de passe**. Ils ne doivent être joignables que par le serveur de la pool.
+- **Le nœud** doit avoir son index UTXO (pour Kaspa : option `--utxoindex` ; sinon Miningcore refuse : « UTXO index is disabled »), être synchronisé et avoir au moins un pair.
+- **Le service de portefeuille** doit tenir l'adresse de la pool parmi ses adresses.
+- **Le mot de passe du portefeuille** est écrit dans la configuration de la pool : Miningcore l'envoie au service de portefeuille à chaque signature de paiement.
+
+Les programmes actuels de Kaspa, constatés le 09/12/2026 : le nœud est rusty-kaspa (v2.1.0 du 22/09/2026). Son code source ne contient aucun service de portefeuille parlant le protocole qu'attend Miningcore. Ce service est `kaspawallet start-daemon`, du dépôt en Go `kaspanet/kaspad` (v0.12.23 du 05/06/2026), dont le fichier de protocole porte le même service et les mêmes méthodes que celui de Miningcore.
+
+Le formulaire demande : l'adresse et le port gRPC du nœud ; l'adresse et le port du service de portefeuille ; le mot de passe du portefeuille ; les noms des deux services gRPC ; l'adresse de la pool ; les frais et leur adresse ; puis les modes.
+
+- **Noms des services gRPC** : préremplis avec ceux de Kaspa (`protowire.RPC`, `kaspawalletd.kaspawalletd`). Une monnaie dérivée dont les programmes ont été renommés en a d'autres, à lire dans ses fichiers de protocole (`.proto`). Avec un mauvais nom, le programme répond qu'il ne connaît pas le service, et la page le dit.
+- **Mot de passe du portefeuille** : jamais réaffiché. Il est gardé dans `pools.json` (lisible par le service seul), dans `nodes.json` quand il est changé depuis « Accès aux nœuds », et écrit dans `config.json` (lisible par le service et par Miningcore seulement). Retirer la monnaie l'efface de ces fichiers (constaté).
+- **Modes** : solo et PPLNS. Pas de solo direct : en solo, la récompense arrive à la pool, qui la reverse au mineur (constaté).
+- Les réglages non demandés reprennent ceux de l'exemple `examples/kaspa_pool.json` du fork, sauf `maxDelta` (variation maximale de la difficulté par ajustement), laissé sans limite comme pour les autres familles : l'exemple le fixe à la difficulté de départ, que la page « Difficultés » peut changer ensuite. La fenêtre PPLNS de l'exemple est 0,5 ; ses difficultés sont 4 (minimale 2) et, sur un port à haute difficulté, 256 (minimale 128).
+- Les deux réglages de l'exemple sur le plafond des frais d'un paiement (`versionEnablingMaxFee`, `maxFee`) sont liés à une version du service de portefeuille de Kaspa : ils ne sont écrits que pour Kaspa elle-même.
+- **Connexion chiffrée** : non proposée pour cette famille (non essayée).
+- Identifiants des pools : `kas-solo`, `kas-pplns`.
+
+Le service parle gRPC lui-même (`src/kaspa.rs`) : les quelques messages nécessaires sont écrits et lus à la main, d'après les fichiers de protocole du nœud et du portefeuille.
+
+Contrôles faits avant tout redémarrage :
+
+| Contrôle | Refus si |
+| --- | --- |
+| Le nœud répond (`GetInfo`) | injoignable, port qui ne parle pas gRPC, service inconnu de ce programme |
+| Index UTXO | désactivé |
+| Synchronisation | le nœud ne se dit pas synchronisé |
+| Pairs (`GetConnectedPeerInfo`) | aucun pair |
+| Adresse de la pool, adresse des frais | somme de contrôle fausse, préfixe qui n'est pas celui du réseau du nœud (`GetCurrentNetwork` et préfixes de la définition de la monnaie), type d'adresse inconnu de Miningcore. Contrôle fait par le service, avec la même lecture que Miningcore (`KaspaBech32`) |
+| Le service de portefeuille répond (`ShowAddresses`) | injoignable, service inconnu, adresse de la pool absente de ses adresses |
+| Mot de passe du portefeuille | refusé par le service de portefeuille |
+
+**La vérification du mot de passe** est une demande de signature (`Sign`) qui ne porte aucune transaction. Le service de portefeuille ouvre alors ses clés avec le mot de passe, n'a rien à signer et répond ; avec un mauvais mot de passe il refuse (lu dans son code, `daemon/server/sign.go`, et constaté). Aucune transaction n'est créée, signée ni envoyée.
+
+Essais sur le laboratoire, à travers nginx (rusty-kaspa 2.1.0 et `kaspawallet` 0.12.23, programmes officiels ; chaîne privée « simnet » ; Miningcore `xtrapool-1`) :
+
+| Essai | Résultat |
+| --- | --- |
+| 18 saisies refusées à l'ajout : nœud non synchronisé ; port du portefeuille donné comme nœud ; port fermé ; port RPC de Bitcoin ; port du nœud donné comme portefeuille ; même port pour les deux ; mauvais mot de passe du portefeuille ; mot de passe absent ; adresse de la pool tenue par un autre portefeuille ; faute de frappe dans l'adresse de la pool ; adresse du réseau principal ; faute de frappe dans l'adresse des frais ; adresse de la famille Bitcoin ; mauvais nom de service du nœud, puis du portefeuille ; solo direct ; port déjà pris ; aucun mode | Refusées avec la raison, rien de changé, Miningcore non redémarré |
+| Ajout de Kaspa, solo + PPLNS, 1 % de frais | Ajouté en 11,7 s ; nœud reconnu (« 2.1.0 », réseau « simnet », 1 pair) ; portefeuille « 0.12.23 » ; l'API annonce la famille kaspa et l'algorithme kHeavyHash |
+| Minage sur les deux ports (mineur de test qui calcule kHeavyHash lui-même, `outils-labo/kas_miner.py`) | 5 parts acceptées par port, aucune refusée. Sur cette chaîne chaque part est un bloc : 10 blocs acceptés par le nœud, tous connus de lui sous les identifiants enregistrés par la pool, dont un relu sur le second nœud |
+| Maturité | Blocs confirmés après 110 blocs (lu : 110 hors réseau principal, 120 sur le réseau principal), 50 KAS chacun |
+| Paiements | Reçus par le portefeuille des mineurs, sur le second nœud : 247,5 KAS en solo (99 % des 5 blocs), 247,5 KAS en PPLNS, 2,5 KAS de frais par pool. Après deux blocs de plus par pool : 346,5 KAS par mineur et 7 KAS de frais au total, soit 700 KAS pour 14 blocs. Les frais de transaction sont pris sur le portefeuille de la pool (0,019 KAS pour trois paiements) |
+| Page « Difficultés » | 4 / 2 → 256 / 128 appliqué en 14,5 s, puis retour en 11,2 s ; l'API annonce les nouvelles valeurs |
+| Page « Accès aux nœuds » | Saisie identique, mot de passe vide ou retapé : « Aucun changement ». Mauvais mot de passe, service d'un autre portefeuille, nœud sans index UTXO, nœud seul sur son réseau, port fermé : refusés avant tout redémarrage. Passage au second nœud : appliqué en 13,7 s, 2 parts acceptées ensuite ; retour en 14,1 s. Le mot de passe n'apparaît pas dans la page |
+| Retrait | Refusé tant qu'un solde est dû, et sans la case de confirmation ; ensuite retiré en 10,7 s, mot de passe du portefeuille effacé de `pools.json`, `nodes.json` et `config.json` ; nouvel ajout réussi |
+| Site public dans Chrome sans affichage (`outils-labo/ui_kaspa_check.py`) | 7 contrôles passés : carte, page de la monnaie, page mineur avec une adresse à préfixe, calculateur égal au calcul refait à part |
+
+Ce que le laboratoire ne reproduit pas, et limites :
+
+- **Seule Kaspa a été essayée**, sur une chaîne privée. Les 17 autres monnaies sont proposées sans essai ; certaines ont un autre algorithme (FishHash pour Karlsencoin, AstroBWTv3 pour Spectre…) et d'autres programmes.
+- Aucun essai sur le réseau principal ni sur le réseau de test public, ni avec un vrai logiciel ou une vraie machine de minage.
+- La chaîne privée a une difficulté fixe et minimale : toute part y est un bloc. Les parts qui ne sont pas des blocs n'ont donc pas été essayées, et le hashrate affiché pour le mineur de test n'a pas de sens.
+- La chaîne privée n'avance que lorsqu'on y mine. Un nœud dont le dernier bloc est ancien ne se dit plus synchronisé (constaté) ; un nœud sans pair non plus, ce qui masque le refus « aucun pair ».
+- Le mineur de test a reçu la moitié de la difficulté de départ du port (2 pour 4, 128 pour 256). Non expliqué.
+
+**Constaté sur Miningcore pendant ces essais, à savoir avant d'ouvrir une pool Kaspa :**
+
+- **Un paiement peut être reporté au cycle suivant.** Quand une pool paie plusieurs adresses dans le même cycle, Miningcore envoie les paiements l'un après l'autre ; deux fois, le second n'a pas pu être préparé (erreur sans détail dans son journal) et a été payé au cycle suivant.
+- **Miningcore s'est arrêté de lui-même une fois, toutes monnaies comprises, et a refusé de redémarrer.** Un paiement de 99 KAS a été refusé à la diffusion ; Miningcore a jugé son résultat inconnu (« Payout processing stopped with an unknown wallet outcome ») et s'est arrêté. C'est une protection voulue du fork contre un double paiement. La remise en route demande un terminal : vérifier le portefeuille, puis suivre `docs/emergency-wallet-stop.md` et `docs/database.md` du fork (clôture du lot de paiement dans la base par un administrateur PostgreSQL, puis `Miningcore --recover-payout-ownership`, qui pose quatre questions). **Aucune page de ce service ne permet cette remise en route**, et tout changement appliqué entre-temps échoue. Sur le laboratoire, le paiement n'avait pas été envoyé (soldes des deux portefeuilles vérifiés) ; après la procédure, il est parti au cycle suivant.
+- Cause sur le laboratoire : aucun bloc n'avait été miné depuis le paiement précédent, et le service de portefeuille a proposé des fonds déjà dépensés par ce paiement encore en attente. Sur un réseau réel les blocs se suivent sans intervention ; ce cas précis n'y a pas été observé, mais la protection s'applique à tout refus de diffusion.
+- **Lu dans le code, non essayé : la difficulté d'une part n'est pas comptée comme le fait le programme officiel.** Miningcore accepte une part de difficulté d si son hachage est inférieur à 0xFFFF × 2²³² ÷ d (`KaspaConstants.Diff1b`), soit environ 256 × d hachages. Le pont stratum officiel de rusty-kaspa (`bridge/src/hasher.rs`) demande un hachage inférieur à 2²²⁴ ÷ d, soit 2³² × d hachages, et Miningcore calcule le hashrate avec ce même 2³². Un logiciel de minage modifié pourrait donc faire valider des parts environ 17 millions de fois (2²⁴) plus faciles que celles d'un mineur honnête, et prendre une part indue des récompenses en PPLNS. Le laboratoire ne permet pas de le vérifier (toute part y est un bloc). À vérifier avec un vrai mineur sur un réseau à difficulté réelle avant d'ouvrir un mode PPLNS au public.
 
 ### Monero et sa famille (cryptonote)
 
@@ -295,6 +363,8 @@ Essais du 09/12/2026, sur un banc sans nœud ni Miningcore (`outils-labo/difficu
 
 **Non essayé : avec Miningcore.** Ce banc montre que la page écrit les valeurs là où « Ajouter une monnaie » les écrit, et que la séquence de redémarrage et de retour arrière fonctionne ; il ne montre pas que Miningcore redémarre avec elles ni qu'un mineur reçoit la nouvelle difficulté. Les réglages modifiés sont ceux que Miningcore a déjà lus sur le laboratoire à chaque ajout de monnaie, et les contrôles de la page reprennent ceux de son code (`VarDiffConfigValidator`, `CryptonoteDifficulty.ValidatePool`). Reste à constater sur un serveur réel.
 
+**Essayée avec Miningcore sur le laboratoire le 09/12/2026**, avec Kaspa : port solo passé de 4 / 2 à 256 / 128 en 14,5 s, valeurs annoncées par l'API de Miningcore, parts acceptées ensuite ; retour à 4 / 2 en 11,2 s.
+
 **Utilisée sur le serveur d'Olivier le 09/12/2026**, d'après ses messages (aucun journal ni page de résultat relu) : difficulté de départ portée à 10 000 pour toutes les pools créées, Bitcoin et Monero. Le mineur Monero connecté ensuite a vu sa difficulté augmenter. C'est le premier constat que Miningcore redémarre avec des valeurs écrites par cette page et qu'un mineur les reçoit. Non précisé : les difficultés minimales, la durée du redémarrage. Aucun mineur Bitcoin n'a été signalé.
 
 ## Accès aux nœuds des monnaies
@@ -308,6 +378,7 @@ Page « Accès aux nœuds » (`/admin/nodes`), ajoutée le 08/12/2026 : pour cha
 - Ensuite : même séquence que pour les cases à cocher (écriture, redémarrage, contrôle, retour arrière automatique). En cas d'échec, l'accès précédent est rétabli dans `nodes.json`.
 - **Connexion chiffrée** : depuis le 08/12/2026 le service a un client TLS et interroge aussi le nœud à l'avance dans ce cas. Le certificat est vérifié avec les autorités de certification du serveur, comme le fait Miningcore.
 - **Monero et sa famille** : le formulaire demande l'adresse et le port du nœud et ceux du service de portefeuille, sans identifiant. Avant d'appliquer, le service vérifie que le nœud répond et que le portefeuille ouvert par le service de portefeuille est bien celui de la pool. La connexion chiffrée n'est proposée que vers le nœud et n'a pas été essayée pour cette famille.
+- **Kaspa et sa famille** : le formulaire demande l'adresse et le port du nœud, ceux du service de portefeuille, et le mot de passe du portefeuille (champ laissé vide = inchangé). Avant d'appliquer, le service refait les contrôles de l'ajout : nœud prêt, adresse de la pool tenue par le service de portefeuille, mot de passe accepté. Les noms des services gRPC ne se changent pas ici. Essais : section « Kaspa et sa famille ».
 
 Essais sur le laboratoire, à travers nginx :
 
@@ -321,7 +392,7 @@ Essais sur le laboratoire, à travers nginx :
 | Décocher puis recocher Dogecoin après un changement d'accès | L'accès saisi est conservé |
 | Même saisie une seconde fois | « Aucun changement », pas de redémarrage |
 
-Non couvert : les monnaies à service de portefeuille séparé autres que la famille Monero (Beam, Conceal).
+Non couvert : les monnaies à service de portefeuille séparé autres que les familles Monero et Kaspa (Beam, Conceal).
 
 ## Durée réelle d'un redémarrage
 
@@ -334,11 +405,11 @@ Mesures complémentaires du même jour, pendant les essais d'ajout de monnaie : 
 ## Compilation
 
 ```bash
-cargo test                # 60 tests
+cargo test                # 77 tests, plus un essai réservé au laboratoire (`-- --ignored live`)
 cargo build --release     # binaire : target/release/xtrapool-admin
 ```
 
-Compilé et testé avec Rust 1.97. Dépendances directes : `argon2`, `axum`, `libc`, `rustls-native-certs`, `serde`, `serde_json`, `subtle`, `tokio`, `tokio-postgres`, `tokio-rustls`. La bibliothèque de chiffrement de TLS (`aws-lc-rs`) se compile en C : un compilateur C est nécessaire (le script d'installation l'installe).
+Compilé et testé avec Rust 1.97. Dépendances directes : `argon2`, `axum`, `bytes`, `h2`, `http`, `libc`, `rustls-native-certs`, `serde`, `serde_json`, `subtle`, `tokio`, `tokio-postgres`, `tokio-rustls`. `h2` (HTTP/2) a été ajoutée pour parler gRPC aux programmes de la famille Kaspa ; `bytes` et `http` étaient déjà utilisées par les autres. La bibliothèque de chiffrement de TLS (`aws-lc-rs`) se compile en C : un compilateur C est nécessaire (le script d'installation l'installe).
 
 ## Réglages
 
@@ -359,8 +430,8 @@ printf '%s\n' 'votre mot de passe' | ./xtrapool-admin hash-password
 | `restart_command` | Programme et arguments qui redémarrent Miningcore. |
 | `miningcore_api` | API publique locale de Miningcore, de la forme `http://hôte:port`. |
 | `health_timeout_secs` | Durée maximale du contrôle après redémarrage (150 par défaut : après un redémarrage avec des mineurs connectés, Miningcore met environ une minute à rouvrir ses ports de minage). |
-| `nodes_file` | Fichier où sont gardés les accès aux nœuds saisis dans la page (facultatif ; par défaut `nodes.json` à côté de `state_file`). Contient des mots de passe RPC. |
-| `pools_file` | Fichier où sont gardées les pools des monnaies ajoutées depuis la page (facultatif ; par défaut `pools.json` à côté de `state_file`). Contient des mots de passe RPC. |
+| `nodes_file` | Fichier où sont gardés les accès aux nœuds saisis dans la page (facultatif ; par défaut `nodes.json` à côté de `state_file`). Contient des mots de passe RPC et, pour la famille Kaspa, le mot de passe du portefeuille. |
+| `pools_file` | Fichier où sont gardées les pools des monnaies ajoutées depuis la page (facultatif ; par défaut `pools.json` à côté de `state_file`). Contient des mots de passe RPC et, pour la famille Kaspa, le mot de passe du portefeuille. |
 | `coins_file` | Liste des monnaies connues de Miningcore (facultatif ; par défaut `/opt/miningcore/coins.json`). La version de la copie de Miningcore est lue dans `.xtrapool-source`, dans le même dossier. |
 | `custom_coins_file` | Fichier des monnaies définies depuis la page (facultatif ; par défaut `coins.custom.json` dans le dossier de `miningcore_config`). Miningcore doit pouvoir le lire. |
 | `state_file` | Fichier d'état du service. |
@@ -403,10 +474,12 @@ Par construction :
 - Quand la commande de redémarrage échoue, la page affiche son message (par exemple `Failed to restart miningcore.service: Access denied`).
 - Sessions en mémoire : redémarrer le service déconnecte l'administrateur.
 - Un seul compte administrateur.
-- Ajout de monnaie : familles « bitcoin », « progpow » et « cryptonote » seulement, minage séparé seulement. Le minage fusionné et les autres familles (Ethereum, Kaspa, Equihash…) se déclarent encore dans la configuration de référence, à la main.
+- Ajout de monnaie : familles « bitcoin », « progpow », « cryptonote » et « kaspa » seulement, minage séparé seulement. Le minage fusionné et les autres familles (Ethereum, Equihash…) se déclarent encore dans la configuration de référence, à la main.
+- Kaspa : essayée sur une chaîne privée seulement ; voir dans sa section ce qui a été constaté sur Miningcore (paiement reporté, arrêt de Miningcore après un paiement au résultat inconnu, comptage des parts).
+- Quand Miningcore s'arrête sur un paiement au résultat inconnu, quelle que soit la monnaie, il ne redémarre qu'après une procédure faite dans un terminal (section Kaspa) : les pages de ce service ne la remplacent pas.
 - Une monnaie absente de `coins.json` de Miningcore doit d'abord être définie (« Définir une monnaie ») : famille « bitcoin » seulement, d'après un modèle, avec un algorithme que Miningcore possède. Aucune monnaie réelle n'a été définie ainsi ; limites des essais dans cette section.
 - Monero : essayé sur une chaîne de test privée derrière un relais de laboratoire. Sur le vrai réseau, seuls le travail et les parts ont été constatés (premier essai réel, section Monero) : ni bloc, ni paiement. Réseau de test public et connexion chiffrée vers le nœud non essayés.
-- Ajout de monnaie essayé avec Bitcoin, Litecoin, Dogecoin, Ravencoin et Monero sur des chaînes de test ; les autres monnaies de la liste ne l'ont pas été (une monnaie Bitcoin de la liste a servi à vérifier le formulaire, pointée sur le nœud Bitcoin du laboratoire). Les adresses au format « cashaddr » de Bitcoin Cash ne sont pas prises en charge par le formulaire.
+- Ajout de monnaie essayé avec Bitcoin, Litecoin, Dogecoin, Ravencoin, Monero et Kaspa sur des chaînes de test ; les autres monnaies de la liste ne l'ont pas été (une monnaie Bitcoin de la liste a servi à vérifier le formulaire, pointée sur le nœud Bitcoin du laboratoire). Les adresses au format « cashaddr » de Bitcoin Cash ne sont pas prises en charge par le formulaire.
 - Une monnaie ajoutée ne se modifie que pour ses difficultés (page « Difficultés ») ; pas de contrôle que le nœud est celui de la monnaie choisie (voir plus haut).
 - Sous systemd, le service doit pouvoir lire les autorités de certification du système et `coins.json` : l'unité fournie ne l'empêche pas, mais ce n'a pas été essayé (pas de systemd sur le laboratoire).
 - Les commentaires de `config.base.json` ne sont pas recopiés dans `config.json`.
@@ -418,7 +491,7 @@ Par construction :
 
 | Mesure | Valeur |
 | --- | --- |
-| Taille du binaire | 3,4 Mo (1,5 Mo avant l'ajout du client TLS) |
+| Taille du binaire | 3,8 Mo (3,4 Mo avant l'ajout du client gRPC, 1,5 Mo avant celui du client TLS) |
 | Mémoire après connexions, ajouts et retraits de monnaies | 4,6 Mo (PSS) ; 1,6 à 2,2 Mo avant l'ajout du client TLS |
 | Vérification d'un mot de passe | environ 50 ms |
 | Application avec redémarrage de Miningcore | 5 à 8 s le plus souvent ; plus de 60 s constatés deux fois avec 20 à 50 mineurs connectés |
@@ -431,6 +504,7 @@ Par construction :
 | `src/rules.rs` | Règles pures : états des monnaies → configuration Miningcore. Tests unitaires. |
 | `src/ops.rs` | Fichiers, lectures en base, redémarrage, contrôle, retour arrière. |
 | `src/nodes.rs` | Accès aux nœuds : fichier `nodes.json`, contrôle de la saisie, interrogation du nœud (avec ou sans TLS), forme des adresses ; pour la famille Monero, interrogation du nœud et du service de portefeuille. Tests unitaires. |
+| `src/kaspa.rs` | Famille Kaspa : client gRPC, questions au nœud et au service de portefeuille, contrôle des adresses. Tests unitaires. |
 | `src/coins.rs` | Monnaies ajoutées depuis la page : fichier `pools.json`, famille de chaque monnaie, contrôle du formulaire, construction des pools, modification des difficultés d'un port. Tests unitaires. |
 | `src/define.rs` | Monnaies définies depuis la page : fichier `coins.custom.json`, modèle, algorithmes proposés, contrôle du formulaire, réglage `coinTemplates`. Tests unitaires. |
 | `src/main.rs` | Serveur web, sessions, pages. |

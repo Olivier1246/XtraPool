@@ -23,17 +23,21 @@ pub struct NodeAccess {
     pub ssl: bool,
     #[serde(default)]
     pub zmq: Option<String>,
-    /// Separate wallet service (Monero family). Absent for the Bitcoin family, whose
-    /// wallet is the node's.
+    /// Separate wallet service (Monero and Kaspa families). Absent for the Bitcoin
+    /// family, whose wallet is the node's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wallet: Option<WalletAccess>,
 }
 
-/// Where the wallet service of a Monero-family coin listens.
+/// Where the wallet service of a Monero-family or Kaspa-family coin listens.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct WalletAccess {
     pub host: String,
     pub port: u16,
+    /// Kaspa family: the password of the wallet, which Miningcore sends to the wallet
+    /// service each time it signs a payment. Absent for the Monero family.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
 }
 
 /// The families of Miningcore coins this service knows how to declare and to check.
@@ -44,6 +48,9 @@ pub enum Family {
     /// Monero and its derivatives: a node and a separate wallet service, no login
     /// (their own login is HTTP digest, which Miningcore does not speak).
     Cryptonote,
+    /// Kaspa and its derivatives: a node and a separate wallet service, both reached
+    /// through gRPC without login; the wallet has a password.
+    Kaspa,
 }
 
 /// Node access per coin name.
@@ -134,6 +141,11 @@ pub fn read_node(base: &Value, model: &Model, coin: &str) -> Option<NodeAccess> 
                 .unwrap_or_default()
                 .to_string(),
             port: w.get("port").and_then(Value::as_u64).unwrap_or(0) as u16,
+            password: pool
+                .get("paymentProcessing")
+                .and_then(|p| p.get("walletPassword"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
         }),
     })
 }
@@ -145,6 +157,26 @@ pub fn pool_address(base: &Value, model: &Model, coin: &str) -> Option<String> {
     pool.get("address")
         .and_then(Value::as_str)
         .map(str::to_string)
+}
+
+/// Kaspa family: the gRPC service names written in `base` for the node and for the wallet
+/// service of `coin` (taken from its first pool), Miningcore's defaults when absent.
+pub fn kaspa_services(base: &Value, model: &Model, coin: &str) -> (String, String) {
+    let pool = base
+        .get("pools")
+        .and_then(Value::as_array)
+        .and_then(|pools| pools.iter().find(|p| coin_of(model, p) == Some(coin)));
+    let name = |key: &str, default: &str| {
+        pool.and_then(|p| p.get(key))
+            .and_then(Value::as_str)
+            .filter(|n| !n.is_empty())
+            .unwrap_or(default)
+            .to_string()
+    };
+    (
+        name("protobufDaemonRpcServiceName", crate::kaspa::NODE_SERVICE),
+        name("protobufWalletRpcServiceName", crate::kaspa::WALLET_SERVICE),
+    )
 }
 
 /// Lays `nodes` over `base`: every pool of a listed coin gets that node access.
@@ -197,6 +229,15 @@ pub fn apply_nodes(base: &mut Value, model: &Model, nodes: &Nodes) {
                 w.insert("port".into(), json!(wallet.port));
             }
         }
+        // Kaspa family: the wallet password travels with the access to the wallet service.
+        if let Some(password) = node.wallet.as_ref().and_then(|w| w.password.as_ref()) {
+            if let Some(payments) = pool
+                .get_mut("paymentProcessing")
+                .and_then(Value::as_object_mut)
+            {
+                payments.insert("walletPassword".into(), json!(password));
+            }
+        }
     }
 }
 
@@ -224,7 +265,8 @@ fn valid_zmq(socket: &str) -> bool {
 }
 
 /// Reads and checks the fields of the node form. An empty password keeps `current`'s.
-/// A Monero-family node has no login and no ZMQ announcement, but a wallet service.
+/// A Monero-family or Kaspa-family node has no login and no ZMQ announcement, but a wallet
+/// service; the wallet of the Kaspa family has a password.
 pub fn from_form(
     form: &HashMap<String, String>,
     current: Option<&NodeAccess>,
@@ -240,7 +282,7 @@ pub fn from_form(
         .ok()
         .filter(|p| *p > 0)
         .ok_or("Port invalide : un nombre de 1 à 65535.")?;
-    if family == Family::Cryptonote {
+    if family != Family::Bitcoin {
         let wallet_host = field("wallet_host").to_string();
         if !valid_host(&wallet_host) {
             return Err(
@@ -259,13 +301,36 @@ pub fn from_form(
                     .into(),
             );
         }
+        let password = if family == Family::Kaspa {
+            let typed = form
+                .get("wallet_password")
+                .map(String::as_str)
+                .unwrap_or_default();
+            Some(if typed.is_empty() {
+                current
+                    .and_then(|c| c.wallet.as_ref())
+                    .and_then(|w| w.password.clone())
+                    .filter(|p| !p.is_empty())
+                    .ok_or("Mot de passe du portefeuille requis.")?
+            } else if valid_secret(typed, 256) {
+                typed.to_string()
+            } else {
+                return Err(
+                    "Mot de passe du portefeuille invalide (256 caractères au plus).".into(),
+                );
+            })
+        } else {
+            None
+        };
         return Ok(NodeAccess {
             host,
             port,
-            ssl: form.contains_key("ssl"),
+            // Not offered for the Kaspa family: it was not tried.
+            ssl: family == Family::Cryptonote && form.contains_key("ssl"),
             wallet: Some(WalletAccess {
                 host: wallet_host,
                 port: wallet_port,
+                password,
             }),
             ..Default::default()
         });
@@ -938,7 +1003,8 @@ mod tests {
             node.wallet,
             Some(WalletAccess {
                 host: "127.0.0.1".into(),
-                port: 18082
+                port: 18082,
+                password: None
             })
         );
         assert_eq!(pool_address(&base, &model, "monero").as_deref(), Some("4A"));
@@ -1055,6 +1121,139 @@ mod tests {
         assert_eq!(
             address_kind("bc1qxxx", &format!("0020{}", "00".repeat(32))),
             None
+        );
+    }
+
+    // ------------------------------------------------------------ Kaspa family
+
+    fn kaspa_base() -> (Value, Model) {
+        let base = json!({"pools": [
+            {"id": "kas-solo", "coin": "kaspa", "address": "kaspa:q1", "ports": {"3172": {}},
+             "protobufWalletRpcServiceName": "kaspawalletd.kaspawalletd",
+             "paymentProcessing": {"payoutScheme": "SOLO", "walletPassword": "old"},
+             "daemons": [{"host": "127.0.0.1", "port": 16110},
+                         {"host": "127.0.0.1", "port": 8082, "category": "wallet"}]},
+            {"id": "kas-pplns", "coin": "kaspa", "address": "kaspa:q1", "ports": {"3182": {}},
+             "protobufWalletRpcServiceName": "kaspawalletd.kaspawalletd",
+             "paymentProcessing": {"payoutScheme": "PPLNS", "walletPassword": "old"},
+             "daemons": [{"host": "127.0.0.1", "port": 16110},
+                         {"host": "127.0.0.1", "port": 8082, "category": "wallet"}]}
+        ]});
+        let model = Model::from_base(&base).unwrap();
+        (base, model)
+    }
+
+    #[test]
+    fn a_kaspa_coin_has_a_node_a_wallet_service_and_a_wallet_password() {
+        let (mut base, model) = kaspa_base();
+        let node = read_node(&base, &model, "kaspa").unwrap();
+        assert_eq!((node.host.as_str(), node.port), ("127.0.0.1", 16110));
+        assert_eq!(
+            node.wallet,
+            Some(WalletAccess {
+                host: "127.0.0.1".into(),
+                port: 8082,
+                password: Some("old".into())
+            })
+        );
+        assert_eq!(
+            kaspa_services(&base, &model, "kaspa"),
+            (
+                "protowire.RPC".to_string(),
+                "kaspawalletd.kaspawalletd".to_string()
+            )
+        );
+
+        let ok = [
+            ("host", "10.0.0.9"),
+            ("port", "16110"),
+            ("wallet_host", "10.0.0.10"),
+            ("wallet_port", "8082"),
+        ];
+        // Password left empty: the one in place is kept.
+        let kept = from_form(&form(&ok), Some(&node), Family::Kaspa).unwrap();
+        assert_eq!(
+            kept.wallet.as_ref().unwrap().password.as_deref(),
+            Some("old")
+        );
+        assert!(kept.user.is_empty() && kept.zmq.is_none() && !kept.ssl);
+        // No password known and none typed: refused.
+        assert!(from_form(&form(&ok), None, Family::Kaspa).is_err());
+        let mut typed = form(&ok);
+        typed.insert("wallet_password".into(), "new secret".into());
+        typed.insert("ssl".into(), "on".into());
+        let changed = from_form(&typed, Some(&node), Family::Kaspa).unwrap();
+        assert_eq!(
+            changed.wallet.as_ref().unwrap().password.as_deref(),
+            Some("new secret")
+        );
+        // An encrypted connection is not offered for this family.
+        assert!(!changed.ssl);
+        let mut same_port = form(&ok);
+        same_port.insert("wallet_host".into(), "10.0.0.9".into());
+        same_port.insert("wallet_port".into(), "16110".into());
+        assert!(from_form(&same_port, Some(&node), Family::Kaspa).is_err());
+        let mut control = form(&ok);
+        control.insert("wallet_password".into(), "a\nb".into());
+        assert!(from_form(&control, Some(&node), Family::Kaspa).is_err());
+
+        let mut nodes = Nodes::new();
+        nodes.insert("kaspa".into(), changed.clone());
+        apply_nodes(&mut base, &model, &nodes);
+        for pool in base["pools"].as_array().unwrap() {
+            assert_eq!(
+                pool["daemons"],
+                json!([{"host": "10.0.0.9", "port": 16110},
+                       {"host": "10.0.0.10", "port": 8082, "category": "wallet"}])
+            );
+            assert_eq!(pool["paymentProcessing"]["walletPassword"], "new secret");
+        }
+        assert_eq!(read_node(&base, &model, "kaspa"), Some(changed.clone()));
+        // The file keeps the password with the access; a Monero access has none to keep.
+        let text = serde_json::to_string(&nodes).unwrap();
+        assert!(text.contains(r#""password":"new secret""#), "{text}");
+        assert_eq!(serde_json::from_str::<Nodes>(&text).unwrap(), nodes);
+    }
+
+    #[test]
+    fn a_monero_access_is_written_without_a_wallet_password() {
+        let (mut base, model) = monero_base();
+        let node = read_node(&base, &model, "monero").unwrap();
+        let mut nodes = Nodes::new();
+        nodes.insert("monero".into(), node);
+        let text = serde_json::to_string(&nodes).unwrap();
+        assert_eq!(
+            text,
+            r#"{"monero":{"host":"127.0.0.1","port":18081,"user":"","password":"","ssl":false,"zmq":null,"wallet":{"host":"127.0.0.1","port":18082}}}"#
+        );
+        apply_nodes(&mut base, &model, &nodes);
+        assert!(base["pools"][0]["paymentProcessing"]
+            .get("walletPassword")
+            .is_none());
+    }
+
+    #[test]
+    fn kaspa_service_names_of_a_derived_coin_are_read_from_its_pool() {
+        let base = json!({"pools": [
+            {"id": "kls-solo", "coin": "karlsencoin", "address": "karlsen:q1", "ports": {"3272": {}},
+             "protobufDaemonRpcServiceName": "karlsenwire.RPC",
+             "protobufWalletRpcServiceName": "karlsenwalletd.karlsenwalletd",
+             "paymentProcessing": {"payoutScheme": "SOLO"}, "daemons": [{}]}
+        ]});
+        let model = Model::from_base(&base).unwrap();
+        assert_eq!(
+            kaspa_services(&base, &model, "karlsencoin"),
+            (
+                "karlsenwire.RPC".to_string(),
+                "karlsenwalletd.karlsenwalletd".to_string()
+            )
+        );
+        assert_eq!(
+            kaspa_services(&base, &model, "absent"),
+            (
+                "protowire.RPC".to_string(),
+                "kaspawalletd.kaspawalletd".to_string()
+            )
         );
     }
 }

@@ -9,6 +9,7 @@
 
 mod coins;
 mod define;
+mod kaspa;
 mod nodes;
 mod ops;
 mod rules;
@@ -647,9 +648,12 @@ async fn nodes_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Re
             )
         }
     };
+    // Without Miningcore's list, the family is read from the shape of the pools alone.
+    let defs = coins::load_coin_defs(&app.settings).unwrap_or_default();
     let mut forms = String::new();
     for coin in &view.model.coins {
         let node = nodes::read_node(&view.base, &view.model, coin).unwrap_or_default();
+        let family = family_for(&defs, coin, &node);
         let pools: Vec<&str> = view.model.pools_of(coin).map(|p| p.id.as_str()).collect();
         let port = |port: u16| {
             if port == 0 {
@@ -658,8 +662,19 @@ async fn nodes_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Re
                 port.to_string()
             }
         };
-        // A coin whose pools have a separate wallet service is of the Monero family.
         let fields = match &node.wallet {
+            Some(wallet) if family == Family::Kaspa => format!(
+                r#"<p><label>Adresse du nœud (nom ou adresse IP)<br><input type="text" name="host" value="{host}" required maxlength="253"></label></p>
+<p><label>Port gRPC du nœud<br><input type="text" name="port" value="{port}" required inputmode="numeric" maxlength="5"></label></p>
+<p><label>Adresse du service de portefeuille<br><input type="text" name="wallet_host" value="{wallet_host}" required maxlength="253"></label></p>
+<p><label>Port du service de portefeuille<br><input type="text" name="wallet_port" value="{wallet_port}" required inputmode="numeric" maxlength="5"></label></p>
+<p><label>Mot de passe du portefeuille<br><input type="password" name="wallet_password" placeholder="inchangé si laissé vide" maxlength="256" autocomplete="new-password"></label></p>
+<p class="muted">Famille Kaspa : ni identifiant ni mot de passe pour joindre les deux programmes (voir la note en haut de page).</p>"#,
+                host = esc(&node.host),
+                port = port(node.port),
+                wallet_host = esc(&wallet.host),
+                wallet_port = port(wallet.port),
+            ),
             Some(wallet) => format!(
                 r#"<p><label>Adresse du nœud (nom ou adresse IP)<br><input type="text" name="host" value="{host}" required maxlength="253"></label></p>
 <p><label>Port RPC du nœud<br><input type="text" name="port" value="{port}" required inputmode="numeric" maxlength="5"></label></p>
@@ -703,6 +718,7 @@ async fn nodes_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Re
 <div class="note">Pour Bitcoin, Litecoin et Dogecoin, le portefeuille de la pool est celui du nœud : ce réglage vaut pour les deux.
 Le mot de passe enregistré n'est jamais affiché.<br>
 Pour Monero et sa famille, le portefeuille est un service à part, et ni lui ni le nœud ne peuvent être protégés par leur option <code>--rpc-login</code> : Miningcore ne sait pas s'y identifier. Ils ne doivent être joignables que par ce serveur.<br>
+Pour Kaspa et sa famille, le portefeuille est aussi un service à part ; Miningcore joint les deux programmes sans identifiant, et envoie le mot de passe du portefeuille au service de portefeuille à chaque paiement. Ils ne doivent être joignables que par ce serveur.<br>
 « Vérifier et appliquer » interroge d'abord le nœud ; s'il ne répond pas, rien n'est changé.
 Sinon Miningcore est redémarré, ce qui <strong>déconnecte tous les mineurs, de quelques secondes à une minute environ</strong>, puis contrôlé ; en cas d'échec, l'accès précédent est rétabli.
 Avec une connexion chiffrée, le certificat du nœud doit être reconnu par ce serveur.</div>
@@ -761,10 +777,12 @@ async fn nodes_save(
     let mut current_base = raw_base.clone();
     nodes::apply_nodes(&mut current_base, &model, &saved);
     let current = nodes::read_node(&current_base, &model, &coin);
-    let family = match current.as_ref().and_then(|c| c.wallet.as_ref()) {
-        Some(_) => Family::Cryptonote,
-        None => Family::Bitcoin,
-    };
+    let defs = coins::load_coin_defs(&app.settings).unwrap_or_default();
+    let family = family_for(
+        &defs,
+        &coin,
+        current.as_ref().unwrap_or(&Default::default()),
+    );
     let node = match nodes::from_form(&form, current.as_ref(), family) {
         Ok(n) => n,
         Err(e) => return refused(&e),
@@ -784,6 +802,13 @@ async fn nodes_save(
             monero_access_check(&node, &address)
                 .await
                 .map(|steps| steps.join(" "))
+        }
+        Family::Kaspa => {
+            let address = nodes::pool_address(&current_base, &model, &coin).unwrap_or_default();
+            let services = nodes::kaspa_services(&current_base, &model, &coin);
+            kaspa_access_check(&node, &services, &address)
+                .await
+                .map(|(steps, _)| steps.join(" "))
         }
     };
     let probe_step = match probed {
@@ -828,6 +853,85 @@ async fn nodes_save(
 }
 
 // ------------------------------------------------------------------ add a coin
+
+/// Family of a declared coin: the one of its definition; for a coin Miningcore's list does
+/// not hold, a separate wallet service means the Monero family, as before families were
+/// read from the list.
+fn family_for(
+    defs: &BTreeMap<String, coins::CoinDef>,
+    coin: &str,
+    node: &nodes::NodeAccess,
+) -> Family {
+    match defs.get(coin) {
+        Some(def) => def.family,
+        None if node.wallet.is_some() => Family::Cryptonote,
+        None => Family::Bitcoin,
+    }
+}
+
+/// Questions asked to a Kaspa-family node and to its wallet service before Miningcore is
+/// touched: the node must be ready, the wallet service must hold the pool address and
+/// accept the wallet password. Returns what was found and the network the node names.
+async fn kaspa_access_check(
+    node: &nodes::NodeAccess,
+    (node_service, wallet_service): &(String, String),
+    pool_address: &str,
+) -> Result<(Vec<String>, String), String> {
+    let wallet = node
+        .wallet
+        .as_ref()
+        .ok_or("service de portefeuille non renseigné")?;
+    let state = kaspa::node_state(&node.host, node.port, node_service).await?;
+    kaspa::node_ready(&state)?;
+    let mut steps = vec![format!(
+        "Nœud joint : logiciel « {} », réseau « {} », {} pair(s), index UTXO actif.",
+        state.version, state.network, state.peers
+    )];
+    let held = kaspa::wallet_addresses(&wallet.host, wallet.port, wallet_service).await?;
+    if !held.iter().any(|a| a == pool_address) {
+        return Err(format!(
+            "l'adresse de la pool n'est pas une adresse du portefeuille tenu par le service de portefeuille ({} adresse(s) connue(s) de lui). Miningcore refuse de démarrer la pool dans ce cas",
+            held.len()
+        ));
+    }
+    let version = kaspa::wallet_version(&wallet.host, wallet.port, wallet_service).await;
+    steps.push(format!(
+        "Service de portefeuille joint{} : l'adresse de la pool est l'une des siennes.",
+        if version.is_empty() {
+            String::new()
+        } else {
+            format!(" (version {version})")
+        }
+    ));
+    let password = wallet.password.as_deref().unwrap_or_default();
+    kaspa::wallet_password_check(&wallet.host, wallet.port, wallet_service, password).await?;
+    steps.push("Mot de passe du portefeuille : accepté par le service de portefeuille.".into());
+    Ok((steps, state.network))
+}
+
+/// The checks of a Kaspa-family coin before it is added.
+async fn kaspa_checks(
+    new: &coins::NewCoin,
+    prefixes: &kaspa::Prefixes,
+) -> Result<Vec<String>, String> {
+    let services = new
+        .services
+        .as_ref()
+        .ok_or("noms de service non renseignés")?;
+    // The addresses first: a typing mistake is told apart from a wallet that lacks the address.
+    let state = kaspa::node_state(&new.node.host, new.node.port, &services.0).await?;
+    kaspa::check_address(&new.address, prefixes, &state.network)?;
+    if let Some(fee_address) = &new.fee_address {
+        kaspa::check_address(fee_address, prefixes, &state.network)?;
+    }
+    let (mut steps, _) = kaspa_access_check(&new.node, services, &new.address).await?;
+    steps.push(if new.fee_address.is_some() {
+        "Adresse de la pool et adresse des frais : valides pour ce réseau.".to_string()
+    } else {
+        "Adresse de la pool : valide pour ce réseau.".to_string()
+    });
+    Ok(steps)
+}
 
 /// Questions asked to a Monero-family node and to its wallet service before Miningcore is
 /// touched: both must answer, and the wallet opened by the service must be the pool's.
@@ -951,17 +1055,18 @@ fn coin_form(
         let body = format!(
             r#"<header><h1>Ajouter une monnaie</h1><p><a href="/admin/">Retour</a></p></header>
 {error}
-<div class="note">Monnaies proposées : celles des familles « bitcoin » (Bitcoin, Litecoin, Dogecoin et leurs dérivés), « progpow » (Ravencoin, Firo et leurs dérivés) et « cryptonote » (Monero et ses dérivés) de Miningcore, minées séparément. Le minage fusionné n'est pas créé ici.<br>
-Essayées sur le laboratoire : Bitcoin, Litecoin, Dogecoin, Ravencoin et Monero.<br>
+<div class="note">Monnaies proposées : celles des familles « bitcoin » (Bitcoin, Litecoin, Dogecoin et leurs dérivés), « progpow » (Ravencoin, Firo et leurs dérivés), « cryptonote » (Monero et ses dérivés) et « kaspa » (Kaspa et ses dérivés) de Miningcore, minées séparément. Le minage fusionné n'est pas créé ici.<br>
+Essayées sur le laboratoire : Bitcoin, Litecoin, Dogecoin, Ravencoin, Monero et Kaspa.<br>
 Une monnaie absente de cette liste mais qui fonctionne comme l'une d'elles se déclare d'abord dans <a href="/admin/coins/define">Définir une monnaie</a>.</div>
 <form method="get" action="/admin/coins/new">
-<p><label>Monnaie<br><select name="coin" required><option value="">— choisir —</option>{defined}{bitcoin}{progpow}{cryptonote}</select></label></p>
+<p><label>Monnaie<br><select name="coin" required><option value="">— choisir —</option>{defined}{bitcoin}{progpow}{cryptonote}{kaspa}</select></label></p>
 <p class="row"><button type="submit">Continuer</button></p>
 </form>"#,
             defined = group(None, "Monnaies définies ici"),
             bitcoin = group(Some("bitcoin"), "Famille Bitcoin"),
             progpow = group(Some("progpow"), "Famille Ravencoin (progpow)"),
             cryptonote = group(Some("cryptonote"), "Famille Monero (cryptonote)"),
+            kaspa = group(Some("kaspa"), "Famille Kaspa"),
         );
         return page("Ajouter une monnaie", &body).into_response();
     };
@@ -988,14 +1093,20 @@ Une monnaie absente de cette liste mais qui fonctionne comme l'une d'elles se d�
     } else {
         String::new()
     };
+    let pplns_example = if def.family == Family::Kaspa {
+        "0.5"
+    } else {
+        "2"
+    };
     let solo = mode("solo", "Mode solo", &direct_solo);
     let pplns = mode(
         "pplns",
         "Mode PPLNS",
         &format!(
             r#"<p><label>Fenêtre PPLNS (facteur)<br><input type="text" name="pplns_factor" value="{}" inputmode="decimal" maxlength="10"></label>
-<span class="muted">2 est la valeur des exemples de Miningcore.</span></p>"#,
-            or("pplns_factor", "2")
+<span class="muted">{} est la valeur de l'exemple de Miningcore pour cette famille.</span></p>"#,
+            or("pplns_factor", pplns_example),
+            pplns_example.replace('.', ","),
         ),
     );
     let (note, access, address_label, address_hint, mining_hint) = match def.family {
@@ -1040,6 +1151,37 @@ Une monnaie absente de cette liste mais qui fonctionne comme l'une d'elles se d�
             "Adresse de la pool (l'adresse principale du portefeuille ouvert par le service)",
             "Miningcore exige exactement cette adresse : ni sous-adresse, ni adresse intégrée.",
             r#"<p class="muted">Pour cette famille, les difficultés sont des nombres entiers, de 1 à 42 524 428. Une difficulté de 1 vaut un seul hachage : avec une difficulté de départ trop basse, un mineur envoie plus de parts que Miningcore n'en traite et sa connexion est coupée. Valeurs de l'exemple Monero de Miningcore : 7 500 (minimale 1 000) pour de petites machines, 25 000 (10 000) pour des machines moyennes, 200 000 (100 000) pour de grosses machines.</p>"#,
+        ),
+        Family::Kaspa => (
+            "« Vérifier et ajouter » interroge d'abord le nœud et le service de portefeuille ; au moindre refus, rien n'est changé.<br>
+Le nœud doit être lancé avec son index UTXO (pour Kaspa : option <code>--utxoindex</code>), être synchronisé et connecté au réseau.<br>
+<strong>Miningcore joint le nœud et le service de portefeuille sans identifiant</strong>, et envoie le mot de passe du portefeuille au service de portefeuille à chaque paiement : ces deux programmes ne doivent être joignables que par ce serveur.".to_string(),
+            format!(
+                r#"<h2>Nœud de la monnaie</h2>
+<p><label>Adresse du nœud (nom ou adresse IP)<br><input type="text" name="host" value="{host}" required maxlength="253"></label></p>
+<p><label>Port gRPC du nœud<br><input type="text" name="port" value="{port}" required inputmode="numeric" maxlength="5"></label>
+<span class="muted">Pour Kaspa : 16110 sur le réseau principal.</span></p>
+<h2>Service de portefeuille</h2>
+<p class="muted">Programme séparé du nœud (pour Kaspa : <code>kaspawallet start-daemon</code>), qui tient le portefeuille de la pool.</p>
+<p><label>Adresse du service de portefeuille<br><input type="text" name="wallet_host" value="{wallet_host}" required maxlength="253"></label></p>
+<p><label>Port du service de portefeuille<br><input type="text" name="wallet_port" value="{wallet_port}" required inputmode="numeric" maxlength="5"></label>
+<span class="muted">Pour Kaspa : 8082.</span></p>
+<p><label>Mot de passe du portefeuille<br><input type="password" name="wallet_password" required maxlength="256" autocomplete="new-password"></label>
+<span class="muted">Celui choisi à la création du portefeuille. Il est vérifié auprès du service de portefeuille, puis écrit dans la configuration de Miningcore, qui en a besoin pour signer les paiements.</span></p>
+<h2>Noms des services gRPC</h2>
+<p class="muted">À ne changer que pour une monnaie dérivée dont les programmes ont été renommés : ces noms se lisent dans ses fichiers de protocole (<code>.proto</code>). Les valeurs proposées sont celles de Kaspa.</p>
+<p><label>Service du nœud<br><input type="text" name="node_service" value="{node_service}" required maxlength="100"></label></p>
+<p><label>Service du portefeuille<br><input type="text" name="wallet_service" value="{wallet_service}" required maxlength="100"></label></p>"#,
+                host = value("host"),
+                port = value("port"),
+                wallet_host = value("wallet_host"),
+                wallet_port = value("wallet_port"),
+                node_service = or("node_service", kaspa::NODE_SERVICE),
+                wallet_service = or("wallet_service", kaspa::WALLET_SERVICE),
+            ),
+            "Adresse de la pool (une adresse du portefeuille tenu par le service de portefeuille)",
+            "Avec son préfixe, par exemple « kaspa:… ». Pour Kaspa, le portefeuille en donne une par <code>kaspawallet new-address</code>.",
+            r#"<p class="muted">Valeurs de l'exemple Kaspa de Miningcore : difficulté de départ 4 (minimale 2) sur un port, 256 (minimale 128) sur un port à haute difficulté.</p>"#,
         ),
     };
     let body = format!(
@@ -1167,6 +1309,7 @@ async fn coin_new_save(
     // The form comes back with what was typed, minus the password.
     let mut typed = form.clone();
     typed.remove("password");
+    typed.remove("wallet_password");
     typed.remove("csrf");
     let back = |text: &str| coin_form(&csrf, &defs, &model, &typed, Some(text));
 
@@ -1194,6 +1337,15 @@ async fn coin_new_save(
     let mut first_steps = Vec::new();
     if new.family == Family::Cryptonote {
         match monero_checks(&new).await {
+            Ok(steps) => first_steps = steps,
+            Err(e) => return back(&format!("{unchanged} : {e}.")),
+        }
+    } else if new.family == Family::Kaspa {
+        let prefixes = defs
+            .get(&new.coin)
+            .and_then(|d| d.prefixes.clone())
+            .unwrap_or_default();
+        match kaspa_checks(&new, &prefixes).await {
             Ok(steps) => first_steps = steps,
             Err(e) => return back(&format!("{unchanged} : {e}.")),
         }
@@ -1613,6 +1765,7 @@ async fn coin_difficulty_page(AxumState(app): AxumState<Shared>, headers: Header
         let hint = match coins::family_of(&defs, &coin) {
             Family::Cryptonote => "Famille Monero : nombres entiers, de 1 à 42 524 428. Une difficulté de 1 vaut un seul hachage : à sa connexion, un mineur envoie autant de parts par seconde que son nombre de hachages par seconde divisé par la difficulté de départ. Trop basse, il en envoie plus que Miningcore n'en traite et sa connexion est coupée. Valeurs de l'exemple Monero de Miningcore : 7 500 (minimale 1 000) pour de petites machines, 25 000 (10 000) pour des machines moyennes, 200 000 (100 000) pour de grosses machines.",
             Family::Bitcoin => "À sa connexion, un mineur envoie d'autant plus de parts par seconde que la difficulté de départ est basse : la choisir d'après les machines attendues.",
+            Family::Kaspa => "À sa connexion, un mineur envoie d'autant plus de parts par seconde que la difficulté de départ est basse : la choisir d'après les machines attendues. Valeurs de l'exemple Kaspa de Miningcore : 4 (minimale 2) sur un port, 256 (minimale 128) sur un port à haute difficulté.",
         };
         forms.push_str(&format!(
             r#"<form method="post" action="/admin/coins/difficulty" class="node">
