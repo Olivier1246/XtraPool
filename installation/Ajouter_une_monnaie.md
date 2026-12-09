@@ -48,6 +48,7 @@ Appliquer un accès redémarre Miningcore : de quelques secondes à une minute e
 
 - **Bitcoin, Litecoin, Dogecoin** : le portefeuille est celui du nœud. Il n'a pas de réglage à part : Miningcore paie par la même connexion que ci-dessus. Mettre le nœud sur une autre machine y met donc aussi le portefeuille. L'adresse de la pool (`address`) doit appartenir à ce portefeuille.
 - **Monero et sa famille (cryptonote)** : le portefeuille est tenu par un programme séparé du nœud (`monero-wallet-rpc`). Miningcore le joint par une seconde entrée dans `daemons`, avec `"category": "wallet"`. Depuis le 08/12/2026 cette entrée se saisit dans la page (« Ajouter une monnaie », puis « Accès aux nœuds »). Essayé sur le laboratoire avec Monero.
+- **Kaspa et sa famille** : le portefeuille est tenu par un programme séparé du nœud (pour Kaspa : `kaspawallet start-daemon`). Miningcore le joint par une seconde entrée dans `daemons`, avec `"category": "wallet"`, et lui envoie le mot de passe du portefeuille à chaque paiement. Depuis le 09/12/2026 tout cela se saisit dans la page. Essayé sur le laboratoire avec Kaspa.
 - **Autres monnaies à service de portefeuille séparé** (Beam, Conceal d'après le code du fork) : même principe, non essayé, non proposé par la page.
 
 ## Ce qu'il faut savoir selon le cas
@@ -69,7 +70,7 @@ Appliquer un accès redémarre Miningcore : de quelques secondes à une minute e
 
 ## Étapes pour ajouter une monnaie
 
-**Depuis la page d'administration (ajouté le 08/12/2026), sans fichier à modifier** — pour les monnaies des familles « bitcoin » (Bitcoin, Litecoin, Dogecoin et leurs dérivés : 149 des 225 définitions de `coins.json`), « progpow » (Ravencoin, Firo et leurs dérivés : 19 définitions) et « cryptonote » (Monero et ses dérivés : 7 définitions) de Miningcore, minées séparément. Les étapes ci-dessous sont celles de la famille Bitcoin, et valent telles quelles pour la famille progpow ; celles de Monero suivent.
+**Depuis la page d'administration (ajouté le 08/12/2026), sans fichier à modifier** — pour les monnaies des familles « bitcoin » (Bitcoin, Litecoin, Dogecoin et leurs dérivés : 149 des 225 définitions de `coins.json`), « progpow » (Ravencoin, Firo et leurs dérivés : 19 définitions), « cryptonote » (Monero et ses dérivés : 7 définitions) et « kaspa » (Kaspa et ses dérivés : 18 définitions) de Miningcore, minées séparément. Les étapes ci-dessous sont celles de la famille Bitcoin, et valent telles quelles pour la famille progpow ; celles de Monero et de Kaspa suivent.
 
 1. Installer le nœud de la monnaie et son portefeuille.
 2. Créer dans ce portefeuille l'adresse de la pool : une adresse classique d'une clé (P2PKH) ou une adresse bech32 d'une clé (P2WPKH). Sur Bitcoin Core : `getnewaddress "" legacy` ou `getnewaddress "" bech32`. Les adresses de script (P2SH) et taproot sont refusées par la page, parce que Miningcore ne les décode pas correctement.
@@ -87,6 +88,17 @@ Joué sur le laboratoire sur une installation neuve : Bitcoin, Litecoin puis Dog
 5. « Vérifier et ajouter » : mêmes garanties que pour les autres monnaies.
 
 **Difficulté de départ d'un port Monero : ne pas saisir 1.** Une difficulté de 1 vaut un seul hachage : un mineur envoie alors plus de parts que Miningcore n'en traite, et sa connexion est coupée chaque seconde (constaté le 09/12/2026 avec un vrai mineur ; détail dans `Service_administration_xtrapool-admin.md`, section « Monero et sa famille »). Valeurs de l'exemple Monero du fork : 7 500 (minimale 1 000) pour de petites machines, 25 000 (10 000) pour des machines moyennes, 200 000 (100 000) pour de grosses machines.
+
+**Kaspa, depuis la page (ajouté le 09/12/2026)** :
+
+1. Installer et synchroniser le nœud (rusty-kaspa, `kaspad`), lancé avec l'option `--utxoindex` : sans l'index UTXO, Miningcore refuse de démarrer la pool. Le nœud doit être connecté au réseau.
+2. Créer le portefeuille de la pool (`kaspawallet create`, qui demande un mot de passe) et lancer le service de portefeuille (`kaspawallet start-daemon`), relié au nœud. Ce programme vient du dépôt `kaspanet/kaspad` ; rusty-kaspa 2.1.0 n'en contient pas qui parle le protocole attendu par Miningcore.
+3. Demander une adresse au portefeuille (`kaspawallet new-address`) : ce sera l'adresse de la pool.
+4. **Aucun des deux programmes ne demande d'identifiant** : ne les rendre joignables que par le serveur de la pool (adresse locale, pare-feu ou réseau privé). Le service de portefeuille peut dépenser les fonds de la pool dès qu'on lui donne le mot de passe, et Miningcore le lui envoie à chaque paiement.
+5. Page d'administration, « Ajouter une monnaie », choisir Kaspa : adresse et port gRPC du nœud (16110 sur le réseau principal), adresse et port du service de portefeuille (8082 par défaut), mot de passe du portefeuille, adresse de la pool, frais, puis les modes. Les noms des services gRPC sont préremplis avec ceux de Kaspa ; ne les changer que pour une monnaie dérivée.
+6. « Vérifier et ajouter » : le service interroge le nœud (index UTXO, synchronisation, pairs), contrôle les adresses, vérifie que le service de portefeuille tient l'adresse de la pool et accepte le mot de passe. Au moindre refus, rien n'est changé.
+
+Joué sur le laboratoire avec les programmes officiels de Kaspa (rusty-kaspa 2.1.0, `kaspawallet` 0.12.23) sur une chaîne privée : blocs minés en solo et en PPLNS, paiements reçus par le portefeuille des mineurs et par l'adresse des frais. **À lire avant d'ouvrir une pool Kaspa** : `xtrapool-admin/README.md`, section « Kaspa et sa famille », pour ce qui a été constaté sur Miningcore (un paiement reporté au cycle suivant ; un arrêt complet de Miningcore après un paiement au résultat inconnu, dont la remise en route demande un terminal ; un comptage des parts à vérifier avant d'ouvrir un mode PPLNS au public).
 
 **Changer les difficultés d'une monnaie déjà ajoutée** : page d'administration, « Difficultés ». La monnaie n'a pas à être retirée ; Miningcore est redémarré.
 
@@ -122,8 +134,8 @@ Trois réglages sont à regarder, sinon rien n'est joignable depuis une autre ma
 
 - Une vraie seconde machine, un vrai lien Internet, un VPN.
 - Un nœud distant pour Litecoin et Dogecoin (même code côté Miningcore que Bitcoin, mais non joué), et le minage fusionné avec des nœuds sur deux machines différentes.
-- L'ajout par la page d'une monnaie autre que Bitcoin, Litecoin, Dogecoin, Ravencoin et Monero, et l'ajout sur un vrai réseau (les essais sont sur des chaînes de test ; seuls Bitcoin et Monero ont été ajoutés sur leur vrai réseau, sur le serveur d'Olivier).
+- L'ajout par la page d'une monnaie autre que Bitcoin, Litecoin, Dogecoin, Ravencoin, Monero et Kaspa, et l'ajout sur un vrai réseau (les essais sont sur des chaînes de test ; seuls Bitcoin et Monero ont été ajoutés sur leur vrai réseau, sur le serveur d'Olivier).
 - Une monnaie réelle définie depuis la page, et une pool complète sur une monnaie quark, c11, nist5 ou x15 (aucun nœud d'une telle monnaie sur le laboratoire).
 - Monero : le réseau de test public ; sur le vrai réseau, un bloc et un paiement (le travail et les parts y ont été constatés le 09/12/2026 sur le serveur d'Olivier). Un nœud et un service de portefeuille sur une autre machine : cet essai réel n'a pas relevé où ils tournent.
-- La page « Difficultés » avec Miningcore (essayée sur un banc sans lui).
 - PostgreSQL sur une autre machine (le fork le prévoit, avec chiffrement : `docs/postgres-tls.md`).
+- Kaspa : le réseau principal, le réseau de test public, un vrai logiciel ou une vraie machine de minage, les 17 autres monnaies de la famille, une connexion chiffrée vers le nœud ou le service de portefeuille.

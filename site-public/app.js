@@ -710,13 +710,19 @@
   /**
    * Hashes that a difficulty of 1 stands for, on average, per family of Miningcore coins:
    * 2^32 for the Bitcoin family and for the progpow family (Ravencoin), 1 for the Monero
-   * family (its difficulty is the number of hashes itself). The blocks a miner finds per day are
-   * hashrate x 86400 / (difficulty x that number). Other families are not offered.
+   * family (its difficulty is the number of hashes itself) and for the Kaspa family (the
+   * difficulty Miningcore publishes for it is 2^256 / target, the average number of hashes
+   * per block). The blocks a miner finds per day are hashrate x 86400 / (difficulty x that
+   * number). Other families are not offered.
    */
-  const HASHES_PER_DIFFICULTY = { bitcoin: 4294967296, progpow: 4294967296, cryptonote: 1 };
+  const HASHES_PER_DIFFICULTY = { bitcoin: 4294967296, progpow: 4294967296, cryptonote: 1, kaspa: 1 };
   const familyOf = (poolId) => {
     const api = S.pools.get(poolId);
-    return api && api.coin ? api.coin.family : undefined;
+    if (!api || !api.coin) return undefined;
+    // Spectre: Miningcore computes its published difficulty by another rule (SpectreJob),
+    // which was not tried; no estimate is offered for it.
+    if (api.coin.family === 'kaspa' && api.coin.symbol === 'SPR') return undefined;
+    return api.coin.family;
   };
 
   function renderCalculator() {

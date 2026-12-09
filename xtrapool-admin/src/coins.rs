@@ -4,7 +4,7 @@
 //! in a separate file and appended to the reference configuration each time the Miningcore
 //! configuration is generated. Only the families whose pool layout was exercised on the lab
 //! are offered: "bitcoin", "progpow" (Ravencoin: declared and checked like the Bitcoin
-//! family) and "cryptonote" (Monero).
+//! family), "cryptonote" (Monero) and "kaspa".
 
 use crate::nodes::{valid_host, AddressKind, Family, NodeAccess};
 use crate::ops::{write_atomic, Settings};
@@ -24,6 +24,8 @@ pub struct CoinDef {
     pub listed_as: String,
     /// Defined from the administration page, not part of Miningcore's own list.
     pub defined_here: bool,
+    /// Kaspa family: the prefix of its addresses on each network.
+    pub prefixes: Option<crate::kaspa::Prefixes>,
 }
 
 /// Family of a declared coin; a coin Miningcore's list does not hold any more is treated
@@ -113,7 +115,18 @@ fn coin_defs(
                 // (Miningcore: ProgpowJobManager is a BitcoinJobManagerBase).
                 "bitcoin" | "progpow" => Family::Bitcoin,
                 "cryptonote" => Family::Cryptonote,
+                "kaspa" => Family::Kaspa,
                 _ => return None,
+            };
+            // Without its four address prefixes a Kaspa-family coin cannot be checked.
+            let prefixes = match family {
+                Family::Kaspa => Some(crate::kaspa::Prefixes {
+                    mainnet: field(&v, "addressBech32Prefix")?,
+                    devnet: field(&v, "addressBech32PrefixDevnet")?,
+                    simnet: field(&v, "addressBech32PrefixSimnet")?,
+                    testnet: field(&v, "addressBech32PrefixTestnet")?,
+                }),
+                _ => None,
             };
             Some((
                 id,
@@ -123,6 +136,7 @@ fn coin_defs(
                     family,
                     listed_as: listed_as.to_string(),
                     defined_here,
+                    prefixes,
                 },
             ))
         })
@@ -164,6 +178,8 @@ pub struct NewCoin {
     pub direct_solo: bool,
     pub pplns: Option<Mode>,
     pub pplns_factor: f64,
+    /// Kaspa family: the gRPC service names of the node and of the wallet service.
+    pub services: Option<(String, String)>,
 }
 
 fn number(form: &HashMap<String, String>, name: &str, label: &str) -> Result<f64, String> {
@@ -175,7 +191,11 @@ fn number(form: &HashMap<String, String>, name: &str, label: &str) -> Result<f64
         .ok_or(format!("{label} : nombre attendu."))
 }
 
-fn valid_address(address: &str) -> bool {
+fn valid_address(family: Family, address: &str) -> bool {
+    if family == Family::Kaspa {
+        // The prefix and the checksum are checked once the node has named its network.
+        return crate::kaspa::address_shape(address);
+    }
     (20..=110).contains(&address.len()) && address.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
@@ -259,14 +279,14 @@ pub fn from_form(
         .get(&coin)
         .ok_or("Monnaie inconnue de Miningcore, ou d'une famille non prise en charge ici.")?
         .family;
-    if (family == Family::Cryptonote) != node.wallet.is_some() {
+    if (family != Family::Bitcoin) != node.wallet.is_some() {
         return Err("Accès au nœud incomplet pour cette famille de monnaie.".into());
     }
     if model.coins.contains(&coin) {
         return Err("Cette monnaie est déjà déclarée.".into());
     }
     let address = field("address").to_string();
-    if !valid_address(&address) {
+    if !valid_address(family, &address) {
         return Err("Adresse de la pool invalide.".into());
     }
     let fee_percent = number(form, "fee_percent", "Frais de la pool")?;
@@ -278,7 +298,7 @@ pub fn from_form(
             return Err("Adresse des frais requise quand les frais ne sont pas nuls.".into())
         }
         "" => None,
-        a if valid_address(a) => Some(a.to_string()),
+        a if valid_address(family, a) => Some(a.to_string()),
         _ => return Err("Adresse des frais invalide.".into()),
     };
     let listen = field("listen").to_string();
@@ -315,6 +335,25 @@ pub fn from_form(
             ));
         }
     }
+    let services = if family == Family::Kaspa {
+        let or_default = |name: &str, default: &str| match field(name) {
+            "" => default.to_string(),
+            typed => typed.to_string(),
+        };
+        let node_service = or_default("node_service", crate::kaspa::NODE_SERVICE);
+        let wallet_service = or_default("wallet_service", crate::kaspa::WALLET_SERVICE);
+        if !crate::kaspa::valid_service(&node_service)
+            || !crate::kaspa::valid_service(&wallet_service)
+        {
+            return Err(
+                "Nom de service gRPC invalide : la forme attendue est « paquet.Service », en lettres, chiffres, points et tirets bas."
+                    .into(),
+            );
+        }
+        Some((node_service, wallet_service))
+    } else {
+        None
+    };
     let prefix = pool_prefix(defs, &coin);
     for id in [format!("{prefix}-solo"), format!("{prefix}-pplns")] {
         if model.pools.iter().any(|p| p.id == id) {
@@ -334,6 +373,7 @@ pub fn from_form(
         direct_solo,
         pplns,
         pplns_factor,
+        services,
     })
 }
 
@@ -398,9 +438,71 @@ fn cryptonote_pool(new: &NewCoin, prefix: &str, id: &str, scheme: &str, mode: &M
     pool
 }
 
+/// A pool of the Kaspa family. Timings, banning and variable-difficulty values are those
+/// of the fork's `examples/kaspa_pool.json`; what the administrator chose comes from the form.
+fn kaspa_pool(new: &NewCoin, id: &str, scheme: &str, mode: &Mode) -> Value {
+    let mut daemons = vec![json!({"host": new.node.host, "port": new.node.port})];
+    let wallet = new.node.wallet.as_ref();
+    if let Some(wallet) = wallet {
+        daemons.push(json!({"host": wallet.host, "port": wallet.port, "category": "wallet"}));
+    }
+    let mut pool = json!({
+        "id": id,
+        "enabled": true,
+        "coin": new.coin,
+        "address": new.address,
+        "rewardRecipients": recipients(new),
+        "enableAsicBoost": true,
+        "enableInternalStratum": true,
+        "blockRefreshInterval": 0,
+        "jobRebroadcastTimeout": 0,
+        "clientConnectionTimeout": 600,
+        "vardiffIdleSweepInterval": 30,
+        "banning": {"enabled": true, "time": 600, "invalidPercent": 50, "checkThreshold": 50},
+        "ports": {
+            mode.port.to_string(): {
+                "name": id.to_uppercase(),
+                "listenAddress": new.listen,
+                "difficulty": mode.difficulty,
+                "varDiff": {
+                    "minDiff": mode.min_difficulty, "maxDiff": null, "maxDelta": null,
+                    "targetTime": 15, "retargetTime": 90, "variancePercent": 30
+                }
+            }
+        },
+        "daemons": daemons,
+        "paymentProcessing": {
+            "enabled": true,
+            "walletPassword": wallet.and_then(|w| w.password.clone()).unwrap_or_default(),
+            "minimumPayment": mode.minimum_payment,
+            "payoutScheme": scheme
+        }
+    });
+    if let Some((node_service, wallet_service)) = &new.services {
+        // Always written for the wallet service, as the fork's example does; for the node
+        // only when it differs from Miningcore's default.
+        pool["protobufWalletRpcServiceName"] = json!(wallet_service);
+        if node_service != crate::kaspa::NODE_SERVICE {
+            pool["protobufDaemonRpcServiceName"] = json!(node_service);
+        }
+    }
+    if new.coin == "kaspa" {
+        // Values of the fork's example, which is Kaspa's: from that version on, the wallet
+        // service of Kaspa accepts a ceiling on the fee of a payment (in sompi).
+        pool["paymentProcessing"]["versionEnablingMaxFee"] = json!("v0.12.18-rc5");
+        pool["paymentProcessing"]["maxFee"] = json!(200000);
+    }
+    if scheme == "PPLNS" {
+        pool["paymentProcessing"]["payoutSchemeConfig"] = json!({"factor": new.pplns_factor});
+    }
+    pool
+}
+
 fn pool(new: &NewCoin, prefix: &str, id: &str, scheme: &str, mode: &Mode) -> Value {
-    if new.family == Family::Cryptonote {
-        return cryptonote_pool(new, prefix, id, scheme, mode);
+    match new.family {
+        Family::Cryptonote => return cryptonote_pool(new, prefix, id, scheme, mode),
+        Family::Kaspa => return kaspa_pool(new, id, scheme, mode),
+        Family::Bitcoin => {}
     }
     let mut daemon = json!({
         "host": new.node.host, "port": new.node.port,
@@ -616,13 +718,13 @@ mod tests {
         let all = parse_coin_defs(
             r#"{"ravencoin":{"name":"Ravencoin","symbol":"RVN","family":"progpow","progpower":"kawpow"},
                 "bitcoin":{"name":"Bitcoin","symbol":"BTC","family":"bitcoin"},
-                "kaspa":{"name":"Kaspa","symbol":"KAS","family":"kaspa"}}"#,
+                "ethereum":{"name":"Ethereum","symbol":"ETH","family":"ethereum"}}"#,
         )
         .unwrap();
         assert_eq!(all["ravencoin"].family, Family::Bitcoin);
         assert_eq!(all["ravencoin"].listed_as, "progpow");
         assert_eq!(all["bitcoin"].listed_as, "bitcoin");
-        assert!(!all.contains_key("kaspa"));
+        assert!(!all.contains_key("ethereum"));
         assert_eq!(pool_prefix(&all, "ravencoin"), "rvn");
     }
 
@@ -715,6 +817,7 @@ mod tests {
             wallet: Some(crate::nodes::WalletAccess {
                 host: "10.0.0.7".into(),
                 port: 18082,
+                password: None,
             }),
             ..Default::default()
         }
@@ -1102,5 +1205,177 @@ mod tests {
     fn a_pool_present_twice_is_refused() {
         let mut base = json!({"pools": [{"id": "ltc-solo", "enabled": false}]});
         assert!(merge_added(&mut base, &[json!({"id": "ltc-solo"})]).is_err());
+    }
+
+    // ------------------------------------------------------------ Kaspa family
+
+    const KASPA_COINS: &str = r#"{
+        "kaspa":{"name":"Kaspa","symbol":"KAS","family":"kaspa","addressBech32Prefix":"kaspa",
+                 "addressBech32PrefixDevnet":"kaspadev","addressBech32PrefixSimnet":"kaspasim",
+                 "addressBech32PrefixTestnet":"kaspatest"},
+        "karlsencoin":{"name":"Karlsencoin","symbol":"KLS","family":"kaspa","addressBech32Prefix":"karlsen",
+                 "addressBech32PrefixDevnet":"karlsendev","addressBech32PrefixSimnet":"karlsensim",
+                 "addressBech32PrefixTestnet":"karlsentest"},
+        "halfdefined":{"name":"Half","symbol":"HLF","family":"kaspa","addressBech32Prefix":"half"}}"#;
+
+    const KASPA_POOL: &str =
+        "kaspasim:qrd9shp7a9wfzcxkf0cc3fgg3nwu7p4k9j79u8yp055x9nqrsm0ej35t9weva";
+    const KASPA_FEE: &str =
+        "kaspasim:qrsunuxfup0mvj2wfmqjarleucdjvyn4q3553zgv6q7tcjyjemtnslcq8qy75";
+
+    fn kaspa_node() -> NodeAccess {
+        NodeAccess {
+            host: "10.0.0.9".into(),
+            port: 16110,
+            wallet: Some(crate::nodes::WalletAccess {
+                host: "10.0.0.9".into(),
+                port: 8082,
+                password: Some("wallet secret".into()),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn kaspa_form(coin: &str) -> HashMap<String, String> {
+        form(&[
+            ("coin", coin),
+            ("address", KASPA_POOL),
+            ("fee_percent", "1"),
+            ("fee_address", KASPA_FEE),
+            ("listen", "*"),
+            ("solo", "on"),
+            ("solo_port", "3172"),
+            ("solo_diff", "256"),
+            ("solo_mindiff", "128"),
+            ("solo_minpay", "1"),
+            ("pplns", "on"),
+            ("pplns_port", "3182"),
+            ("pplns_diff", "4"),
+            ("pplns_mindiff", "2"),
+            ("pplns_minpay", "1"),
+            ("pplns_factor", "0,5"),
+        ])
+    }
+
+    #[test]
+    fn kaspa_family_coins_carry_their_address_prefixes() {
+        let defs = parse_coin_defs(KASPA_COINS).unwrap();
+        assert_eq!(defs.keys().collect::<Vec<_>>(), ["karlsencoin", "kaspa"]);
+        assert_eq!(defs["kaspa"].family, Family::Kaspa);
+        assert_eq!(defs["kaspa"].listed_as, "kaspa");
+        let prefixes = defs["karlsencoin"].prefixes.as_ref().unwrap();
+        assert_eq!(prefixes.of_network("mainnet"), "karlsen");
+        assert_eq!(prefixes.of_network("testnet"), "karlsentest");
+        assert_eq!(super::tests::defs()["bitcoin"].prefixes, None);
+        assert_eq!(pool_prefix(&defs, "kaspa"), "kas");
+    }
+
+    #[test]
+    fn a_kaspa_form_gives_the_layout_of_the_forks_example() {
+        let defs = parse_coin_defs(KASPA_COINS).unwrap();
+        let empty = Model::from_base(&json!({"pools": []})).unwrap();
+        let new = from_form(&kaspa_form("kaspa"), &defs, &empty, kaspa_node()).unwrap();
+        assert_eq!(new.family, Family::Kaspa);
+        assert_eq!(
+            new.services,
+            Some(("protowire.RPC".into(), "kaspawalletd.kaspawalletd".into()))
+        );
+        let pools = build_pools(&new, &pool_prefix(&defs, "kaspa"));
+        assert_eq!(pools.len(), 2);
+        let (solo, pplns) = (&pools[0], &pools[1]);
+        assert_eq!(solo["id"], "kas-solo");
+        assert_eq!(pplns["id"], "kas-pplns");
+        assert_eq!(pplns["coin"], "kaspa");
+        assert_eq!(pplns["address"], KASPA_POOL);
+        assert_eq!(
+            pplns["rewardRecipients"],
+            json!([{"address": KASPA_FEE, "percentage": 1.0}])
+        );
+        assert_eq!(
+            pplns["protobufWalletRpcServiceName"],
+            "kaspawalletd.kaspawalletd"
+        );
+        // Miningcore's own default is not written again.
+        assert!(pplns.get("protobufDaemonRpcServiceName").is_none());
+        assert_eq!(pplns["enableAsicBoost"], true);
+        assert_eq!(pplns["blockRefreshInterval"], 0);
+        assert_eq!(pplns["jobRebroadcastTimeout"], 0);
+        assert_eq!(pplns["ports"]["3182"]["difficulty"], 4.0);
+        assert_eq!(pplns["ports"]["3182"]["varDiff"]["minDiff"], 2.0);
+        assert_eq!(solo["ports"]["3172"]["difficulty"], 256.0);
+        // the node first, without login; then the wallet service
+        assert_eq!(
+            pplns["daemons"],
+            json!([{"host": "10.0.0.9", "port": 16110},
+                   {"host": "10.0.0.9", "port": 8082, "category": "wallet"}])
+        );
+        let payments = &pplns["paymentProcessing"];
+        assert_eq!(payments["walletPassword"], "wallet secret");
+        assert_eq!(payments["minimumPayment"], 1.0);
+        assert_eq!(payments["versionEnablingMaxFee"], "v0.12.18-rc5");
+        assert_eq!(payments["maxFee"], 200000);
+        assert_eq!(payments["payoutScheme"], "PPLNS");
+        assert_eq!(payments["payoutSchemeConfig"], json!({"factor": 0.5}));
+        assert_eq!(solo["paymentProcessing"]["payoutScheme"], "SOLO");
+        assert!(solo["paymentProcessing"]
+            .get("payoutSchemeConfig")
+            .is_none());
+        assert!(solo.get("soloCoinbasePayout").is_none());
+    }
+
+    #[test]
+    fn a_derived_kaspa_coin_keeps_its_own_service_names_and_no_kaspa_fee_setting() {
+        let defs = parse_coin_defs(KASPA_COINS).unwrap();
+        let empty = Model::from_base(&json!({"pools": []})).unwrap();
+        let mut form = kaspa_form("karlsencoin");
+        form.insert("node_service".into(), "karlsenwire.RPC".into());
+        form.insert(
+            "wallet_service".into(),
+            "karlsenwalletd.karlsenwalletd".into(),
+        );
+        let new = from_form(&form, &defs, &empty, kaspa_node()).unwrap();
+        let pools = build_pools(&new, &pool_prefix(&defs, "karlsencoin"));
+        assert_eq!(pools[0]["id"], "kls-solo");
+        assert_eq!(pools[0]["protobufDaemonRpcServiceName"], "karlsenwire.RPC");
+        assert_eq!(
+            pools[0]["protobufWalletRpcServiceName"],
+            "karlsenwalletd.karlsenwalletd"
+        );
+        // The ceiling on the fee is tied to a version of Kaspa's own wallet service.
+        assert!(pools[0]["paymentProcessing"]
+            .get("versionEnablingMaxFee")
+            .is_none());
+        assert!(pools[0]["paymentProcessing"].get("maxFee").is_none());
+    }
+
+    #[test]
+    fn a_kaspa_form_is_checked() {
+        let defs = parse_coin_defs(KASPA_COINS).unwrap();
+        let empty = Model::from_base(&json!({"pools": []})).unwrap();
+        let refused = |key: &str, value: &str| {
+            let mut form = kaspa_form("kaspa");
+            form.insert(key.into(), value.into());
+            from_form(&form, &defs, &empty, kaspa_node()).is_err()
+        };
+        assert!(refused(
+            "address",
+            "qrd9shp7a9wfzcxkf0cc3fgg3nwu7p4k9j79u8yp055x9nqrsm0ej35t9weva"
+        ));
+        assert!(refused(
+            "address",
+            "kaspasim:qrd9 shp7a9wfzcxkf0cc3fgg3nwu7p4k9j79u8yp055x9nq"
+        ));
+        assert!(refused("fee_address", "kaspasim:abc"));
+        assert!(refused("node_service", "proto wire"));
+        assert!(refused("wallet_service", "a/b"));
+        assert!(refused("direct_solo", "on"));
+        // An address of the Bitcoin family has no prefix: refused here, accepted there.
+        assert!(refused("address", "LcHK4xKb9TUxzQ1m2A3b4C5d6E7f8G9hJk"));
+        // A node access without wallet service is not a Kaspa access.
+        assert!(from_form(&kaspa_form("kaspa"), &defs, &empty, node()).is_err());
+        // And an address with a prefix is not a Bitcoin-family address.
+        let mut bitcoin = ok_form();
+        bitcoin.insert("address".into(), KASPA_POOL.into());
+        assert!(from_form(&bitcoin, &super::tests::defs(), &empty, node()).is_err());
     }
 }
