@@ -276,7 +276,9 @@ Constats tirés des sorties envoyées par Olivier ; je n'ai pas accès à ce ser
 | Le redémarrage de Miningcore est refusé (`Access denied`, code 4) : polkit n'était pas installé sur ce serveur | Le script installe `polkitd` et vérifie le droit auprès de polkit ; la page affiche désormais le message de la commande |
 | Après installation de polkit par le script : Bitcoin ajouté depuis la page (« Miningcore redémarré : 2 pool(s) servie(s), 2 port(s) de minage ouvert(s) », durée 4,3 s) ; `systemctl status miningcore` indique le service actif et son journal montre des travaux diffusés | — |
 
-Reste à constater sur ce serveur : le minage (aucun mineur n'y a encore été connecté) et les paiements.
+Suite du 09/12/2026, d'après les journaux envoyés par Olivier et l'API publique du serveur : Monero ajouté depuis la page sur le réseau principal ; un mineur XMRig a reçu du travail et a eu 479 parts acceptées, aucune refusée, mais sa connexion était coupée chaque seconde parce que les ports avaient été créés avec une difficulté de départ de 1. Détail et cause : `xtrapool-admin/README.md`, section « Monero et sa famille ». La page « Difficultés » a été ajoutée pour corriger ce réglage sans retirer la monnaie.
+
+Reste à constater sur ce serveur : un bloc trouvé et les paiements, pour chaque monnaie ; la page « Difficultés » (essayée sans Miningcore).
 
 ## 9. Non testé
 

@@ -391,7 +391,7 @@ async fn dashboard(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Res
         r#"<header><h1>Administration — {name}</h1>
 <form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="{csrf}"><button type="submit">Se déconnecter</button></form></header>
 {status}{sync}
-<p><a href="/admin/coins/new">Ajouter une monnaie</a> · <a href="/admin/coins/remove">Retirer une monnaie</a> · <a href="/admin/coins/define">Définir une monnaie</a> · <a href="/admin/nodes">Accès aux nœuds des monnaies</a></p>
+<p><a href="/admin/coins/new">Ajouter une monnaie</a> · <a href="/admin/coins/remove">Retirer une monnaie</a> · <a href="/admin/coins/define">Définir une monnaie</a> · <a href="/admin/nodes">Accès aux nœuds des monnaies</a> · <a href="/admin/coins/difficulty">Difficultés</a></p>
 <form method="post" action="/admin/preview">
 <input type="hidden" name="csrf" value="{csrf}">
 <h2>Nom de la pool</h2>
@@ -1037,7 +1037,7 @@ Une monnaie absente de cette liste mais qui fonctionne comme l'une d'elles se d�
             ),
             "Adresse de la pool (l'adresse principale du portefeuille ouvert par le service)",
             "Miningcore exige exactement cette adresse : ni sous-adresse, ni adresse intégrée.",
-            r#"<p class="muted">Pour cette famille, les difficultés sont des nombres entiers, de 1 à 42 524 428.</p>"#,
+            r#"<p class="muted">Pour cette famille, les difficultés sont des nombres entiers, de 1 à 42 524 428. Une difficulté de 1 vaut un seul hachage : avec une difficulté de départ trop basse, un mineur envoie plus de parts que Miningcore n'en traite et sa connexion est coupée. Valeurs de l'exemple Monero de Miningcore : 7 500 (minimale 1 000) pour de petites machines, 25 000 (10 000) pour des machines moyennes, 200 000 (100 000) pour de grosses machines.</p>"#,
         ),
     };
     let body = format!(
@@ -1060,6 +1060,7 @@ Si tous les contrôles passent, Miningcore est redémarré, ce qui <strong>déco
 <p><label>Adresse d'écoute des ports de minage<br><input type="text" name="listen" value="{listen}" required maxlength="253"></label>
 <span class="muted">« * » : toutes les adresses de ce serveur.</span></p>
 {mining_hint}{solo}{pplns}
+<p class="muted">Les difficultés se modifient ensuite sans retirer la monnaie, dans « Difficultés ».</p>
 <p class="row"><button type="submit">Vérifier et ajouter</button></p>
 </form>"#,
         csrf = esc(csrf),
@@ -1551,6 +1552,207 @@ async fn coin_remove_save(
     outcome_page(&outcome)
 }
 
+// ------------------------------------------------------------------ difficulties
+
+/// A difficulty as it is typed: `25000`, not `25000.0`.
+fn difficulty_text(value: f64) -> String {
+    format!("{value}")
+}
+
+async fn coin_difficulty_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Response {
+    let Some(csrf) = session_csrf(&app, &headers) else {
+        return Redirect::to("/admin/login").into_response();
+    };
+    let loaded = load_view(&app).and_then(|view| {
+        Ok((
+            coins::load_added(&app.settings)?,
+            coins::load_coin_defs(&app.settings)?,
+            view,
+        ))
+    });
+    let (added, defs, view) = match loaded {
+        Ok(v) => v,
+        Err(e) => {
+            return message_page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Configuration illisible",
+                "bad",
+                &e,
+            )
+        }
+    };
+    let mut forms = String::new();
+    for coin in added_coins(&view.model, &added) {
+        let mut fields = String::new();
+        for port in coins::port_difficulties(&added, &coin) {
+            let floor = match port.min_difficulty {
+                Some(min) => format!(
+                    r#"<p><label>Difficulté minimale (ajustement automatique)<br><input type="text" name="{name}" value="{value}" required inputmode="decimal" maxlength="20"></label></p>"#,
+                    name = esc(&coins::difficulty_field("mindiff", &port.pool, &port.port)),
+                    value = esc(&difficulty_text(min)),
+                ),
+                None => {
+                    r#"<p class="muted">Ce port n'a pas d'ajustement automatique.</p>"#.to_string()
+                }
+            };
+            fields.push_str(&format!(
+                r#"<fieldset><legend>Pool {pool} — port {number}</legend>
+<p><label>Difficulté de départ<br><input type="text" name="{name}" value="{value}" required inputmode="decimal" maxlength="20"></label></p>
+{floor}</fieldset>"#,
+                pool = esc(&port.pool),
+                number = esc(&port.port),
+                name = esc(&coins::difficulty_field("diff", &port.pool, &port.port)),
+                value = esc(&difficulty_text(port.difficulty)),
+            ));
+        }
+        if fields.is_empty() {
+            continue;
+        }
+        let hint = match coins::family_of(&defs, &coin) {
+            Family::Cryptonote => "Famille Monero : nombres entiers, de 1 à 42 524 428. Une difficulté de 1 vaut un seul hachage : à sa connexion, un mineur envoie autant de parts par seconde que son nombre de hachages par seconde divisé par la difficulté de départ. Trop basse, il en envoie plus que Miningcore n'en traite et sa connexion est coupée. Valeurs de l'exemple Monero de Miningcore : 7 500 (minimale 1 000) pour de petites machines, 25 000 (10 000) pour des machines moyennes, 200 000 (100 000) pour de grosses machines.",
+            Family::Bitcoin => "À sa connexion, un mineur envoie d'autant plus de parts par seconde que la difficulté de départ est basse : la choisir d'après les machines attendues.",
+        };
+        forms.push_str(&format!(
+            r#"<form method="post" action="/admin/coins/difficulty" class="node">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="coin" value="{coin}">
+<h2>{label}</h2><p class="muted">{hint}</p>
+{fields}
+<p class="row"><button type="submit">Vérifier et appliquer</button></p></form>"#,
+            csrf = esc(&csrf),
+            coin = esc(&coin),
+            label = esc(&app.settings.label(&view.model, &coin)),
+        ));
+    }
+    if forms.is_empty() {
+        forms = "<p>Aucune monnaie n'a été ajoutée depuis cette page.</p>".to_string();
+    }
+    let body = format!(
+        r#"<header><h1>Difficultés</h1><p><a href="/admin/">Retour</a></p></header>
+<div class="note">Seules les monnaies ajoutées depuis cette page figurent ici.<br>
+La difficulté de départ est celle qu'un mineur reçoit à sa connexion. L'ajustement automatique la fait ensuite varier pour chaque mineur, sans descendre sous la difficulté minimale : avec les réglages écrits à l'ajout, il vise une part toutes les 15 secondes et n'agit pas avant 90 secondes.<br>
+« Vérifier et appliquer » redémarre Miningcore, ce qui <strong>déconnecte tous les mineurs, de quelques secondes à une minute environ</strong>, puis le contrôle ; en cas d'échec, les difficultés précédentes sont rétablies. Si rien n'a changé, rien n'est redémarré.</div>
+<style>form.node{{border-top:1px solid #8885;margin-top:1.5rem;padding-top:.2rem}}fieldset{{border:1px solid #8885;margin:1rem 0;padding:.2rem 1rem}}</style>
+{forms}"#
+    );
+    page("Difficultés", &body).into_response()
+}
+
+async fn coin_difficulty_save(
+    AxumState(app): AxumState<Shared>,
+    headers: HeaderMap,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let Some(csrf) = session_csrf(&app, &headers) else {
+        return Redirect::to("/admin/login").into_response();
+    };
+    if !csrf_ok(&csrf, &form) {
+        return message_page(
+            StatusCode::FORBIDDEN,
+            "Requête refusée",
+            "bad",
+            "Jeton de formulaire invalide.",
+        );
+    }
+    let Ok(_guard) = app.apply_lock.try_lock() else {
+        return message_page(
+            StatusCode::CONFLICT,
+            "Changement déjà en cours",
+            "bad",
+            "Un autre changement est en cours d'application. Réessayez dans une minute.",
+        );
+    };
+    let refused =
+        |text: &str| message_page(StatusCode::BAD_REQUEST, "Difficultés refusées", "bad", text);
+    let loaded = load_view(&app).and_then(|view| {
+        Ok((
+            coins::load_added(&app.settings)?,
+            coins::load_coin_defs(&app.settings)?,
+            view,
+        ))
+    });
+    let (added, defs, view) = match loaded {
+        Ok(v) => v,
+        Err(e) => {
+            return message_page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Configuration illisible",
+                "bad",
+                &e,
+            )
+        }
+    };
+    let coin = form.get("coin").cloned().unwrap_or_default();
+    if !added_coins(&view.model, &added).contains(&coin) {
+        return refused("Cette monnaie n'a pas été ajoutée depuis cette page : ses difficultés ne se modifient pas ici.");
+    }
+    let mut wanted_added = added.clone();
+    let changed = match coins::set_difficulties(
+        &mut wanted_added,
+        &coin,
+        coins::family_of(&defs, &coin),
+        &form,
+    ) {
+        Ok(lines) => lines,
+        Err(e) => return refused(&format!("{e} Rien n'a été changé.")),
+    };
+    if changed.is_empty() {
+        return message_page(
+            StatusCode::OK,
+            "Aucun changement",
+            "ok",
+            "Les difficultés saisies sont celles en place. Rien n'a été modifié.",
+        );
+    }
+    // Saved first, as for the other changes; put back if Miningcore does not come up.
+    if let Err(e) = coins::save_added(&app.settings, &wanted_added) {
+        let _ = coins::save_added(&app.settings, &added);
+        return message_page(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Enregistrement impossible",
+            "bad",
+            &e,
+        );
+    }
+    let after = load_view(&app);
+    let mut outcome = match &after {
+        Ok(new_view) => {
+            let before = ops::Target {
+                base: &view.base,
+                model: &view.model,
+                state: &view.state,
+            };
+            let after = ops::Target {
+                base: &new_view.base,
+                model: &new_view.model,
+                state: &new_view.state,
+            };
+            ops::apply_change(&app.settings, &before, &after).await
+        }
+        Err(e) => {
+            let mut outcome = Outcome::default();
+            outcome.steps.push(format!("Refusé : {e}."));
+            outcome
+        }
+    };
+    if outcome.ok {
+        outcome.steps.extend(changed);
+    } else {
+        match coins::save_added(&app.settings, &added) {
+            Ok(()) => outcome
+                .steps
+                .push("Difficultés précédentes rétablies.".to_string()),
+            Err(e) => outcome.steps.push(format!(
+                "ATTENTION : les nouvelles difficultés sont restées enregistrées alors que le changement a échoué ({e})."
+            )),
+        }
+    }
+    eprintln!(
+        "difficulty: coin={coin} ok={} restarted={} rolled_back={} {:.1}s",
+        outcome.ok, outcome.restarted, outcome.rolled_back, outcome.seconds
+    );
+    outcome_page(&outcome)
+}
+
 async fn healthz() -> &'static str {
     "ok\n"
 }
@@ -2020,6 +2222,10 @@ async fn serve(path: &str) -> Result<(), String> {
         .route(
             "/admin/coins/remove",
             get(coin_remove_page).post(coin_remove_save),
+        )
+        .route(
+            "/admin/coins/difficulty",
+            get(coin_difficulty_page).post(coin_difficulty_save),
         )
         .route("/admin/healthz", get(healthz))
         .layer(axum::middleware::from_fn(security_headers))
