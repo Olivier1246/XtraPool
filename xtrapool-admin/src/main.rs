@@ -796,7 +796,15 @@ async fn nodes_save(
         );
     }
     let probed = match family {
-        Family::Bitcoin => nodes::probe(&node).await,
+        Family::Bitcoin => match nodes::probe(&node).await {
+            Ok(text) => {
+                let (held, shielded) = nodes::held_addresses(&current_base, &model, &coin);
+                bitcoin_wallet_check(&node, &held, &shielded)
+                    .await
+                    .map(|()| text)
+            }
+            Err(e) => Err(e),
+        },
         Family::Cryptonote => {
             let address = nodes::pool_address(&current_base, &model, &coin).unwrap_or_default();
             monero_access_check(&node, &address)
@@ -867,6 +875,31 @@ fn family_for(
         None if node.wallet.is_some() => Family::Cryptonote,
         None => Family::Bitcoin,
     }
+}
+
+/// Bitcoin-like node about to replace the one in place: its wallet must hold the addresses
+/// where the pools of the coin keep rewards before paying them. Miningcore only writes a
+/// warning in its log when it does not, and payments would then fail.
+async fn bitcoin_wallet_check(
+    node: &nodes::NodeAccess,
+    held: &[String],
+    shielded: &[String],
+) -> Result<(), String> {
+    for address in held {
+        if nodes::address_info(node, address).await?.owned == Some(false) {
+            return Err(format!(
+                "l'adresse de la pool {address} n'appartient pas au portefeuille de ce nœud ; la pool ne pourrait plus payer les mineurs"
+            ));
+        }
+    }
+    for address in shielded {
+        if !nodes::shielded_address_owned(node, address).await? {
+            return Err(format!(
+                "l'adresse protégée de la pool {address} n'appartient pas au portefeuille de ce nœud ; la pool ne pourrait plus payer les mineurs"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Questions asked to a Kaspa-family node and to its wallet service before Miningcore is
@@ -1059,7 +1092,7 @@ fn coin_form(
 Essayées sur le laboratoire : Bitcoin, Litecoin, Dogecoin, Ravencoin, Monero et Kaspa.<br>
 Une monnaie absente de cette liste mais qui fonctionne comme l'une d'elles se déclare d'abord dans <a href="/admin/coins/define">Définir une monnaie</a>.</div>
 <form method="get" action="/admin/coins/new">
-<p><label>Monnaie<br><select name="coin" required><option value="">— choisir —</option>{defined}{bitcoin}{progpow}{cryptonote}{kaspa}</select></label></p>
+<p><label>Monnaie<br><select name="coin" required><option value="">— choisir —</option>{defined}{bitcoin}{progpow}{equihash}{cryptonote}{kaspa}</select></label></p>
 <p class="row"><button type="submit">Continuer</button></p>
 </form>"#,
             defined = group(None, "Monnaies définies ici"),
@@ -1067,6 +1100,7 @@ Une monnaie absente de cette liste mais qui fonctionne comme l'une d'elles se d�
             progpow = group(Some("progpow"), "Famille Ravencoin (progpow)"),
             cryptonote = group(Some("cryptonote"), "Famille Monero (cryptonote)"),
             kaspa = group(Some("kaspa"), "Famille Kaspa"),
+            equihash = group(Some("equihash"), "Famille Zcash (equihash)"),
         );
         return page("Ajouter une monnaie", &body).into_response();
     };
@@ -1128,7 +1162,11 @@ Une monnaie absente de cette liste mais qui fonctionne comme l'une d'elles se d�
             ),
             "Adresse de la pool (une adresse du portefeuille du nœud)",
             "Deux formes sont acceptées : adresse classique d'une clé (P2PKH) ou adresse bech32 d'une clé (P2WPKH). Le nœud dit laquelle.",
-            "",
+            if def.listed_as == "equihash" {
+                r#"<p class="muted">Valeurs de l'exemple Zcash de Miningcore : difficulté de départ 0,1 (minimale 0,01) sur un port, 12,8 (minimale 6,4) sur un port à haute difficulté.</p>"#
+            } else {
+                ""
+            },
         ),
         Family::Cryptonote => (
             "« Vérifier et ajouter » interroge d'abord le nœud et le service de portefeuille ; au moindre refus, rien n'est changé.<br>
@@ -1198,6 +1236,7 @@ Si tous les contrôles passent, Miningcore est redémarré, ce qui <strong>déco
 <h2>Adresses</h2>
 <p><label>{address_label}<br><input type="text" name="address" value="{address}" required maxlength="110" autocomplete="off"></label><br>
 <span class="muted">{address_hint}</span></p>
+{shielded}
 <p><label>Frais de la pool, en %<br><input type="text" name="fee_percent" value="{fee_percent}" required inputmode="decimal" maxlength="8"></label></p>
 <p><label>Adresse qui reçoit les frais (obligatoire si les frais ne sont pas nuls)<br><input type="text" name="fee_address" value="{fee_address}" maxlength="110" autocomplete="off"></label></p>
 <h2>Minage</h2>
@@ -1212,6 +1251,15 @@ Si tous les contrôles passent, Miningcore est redémarré, ce qui <strong>déco
         name = esc(&def.name),
         symbol = esc(&def.symbol),
         address = value("address"),
+        shielded = if def.shielded {
+            format!(
+                r#"<p><label>Adresse protégée de la pool (adresse « z » du portefeuille du nœud)<br><input type="text" name="shielded_address" value="{}" required maxlength="110" autocomplete="off"></label><br>
+<span class="muted">Miningcore refuse de démarrer la pool sans elle : il y fait passer les récompenses avant de payer les mineurs. Sur le nœud de Zcash : <code>z_getnewaddress sapling</code>.</span></p>"#,
+                value("shielded_address")
+            )
+        } else {
+            String::new()
+        },
         fee_percent = value("fee_percent"),
         fee_address = value("fee_address"),
         listen = or("listen", "*"),
@@ -1388,6 +1436,18 @@ async fn coin_new_save(
             }
         }
         new.address_kind = kind;
+        if let Some(shielded) = &new.shielded_address {
+            match nodes::shielded_address_owned(&new.node, shielded).await {
+                Ok(true) => first_steps
+                    .push("Adresse protégée de la pool : tenue par le portefeuille du nœud.".to_string()),
+                Ok(false) => {
+                    return back(&format!(
+                        "{unchanged} : l'adresse protégée de la pool n'appartient pas au portefeuille du nœud ; la pool ne pourrait pas payer."
+                    ))
+                }
+                Err(e) => return back(&format!("{unchanged} : {e}.")),
+            }
+        }
     }
 
     let prefix = coins::pool_prefix(&defs, &new.coin);

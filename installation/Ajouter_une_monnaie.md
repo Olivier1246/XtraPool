@@ -70,7 +70,7 @@ Appliquer un accès redémarre Miningcore : de quelques secondes à une minute e
 
 ## Étapes pour ajouter une monnaie
 
-**Depuis la page d'administration (ajouté le 08/12/2026), sans fichier à modifier** — pour les monnaies des familles « bitcoin » (Bitcoin, Litecoin, Dogecoin et leurs dérivés : 149 des 225 définitions de `coins.json`), « progpow » (Ravencoin, Firo et leurs dérivés : 19 définitions), « cryptonote » (Monero et ses dérivés : 7 définitions) et « kaspa » (Kaspa et ses dérivés : 18 définitions) de Miningcore, minées séparément. Les étapes ci-dessous sont celles de la famille Bitcoin, et valent telles quelles pour la famille progpow ; celles de Monero et de Kaspa suivent.
+**Depuis la page d'administration (ajouté le 08/12/2026), sans fichier à modifier** — pour les monnaies des familles « bitcoin » (Bitcoin, Litecoin, Dogecoin et leurs dérivés : 149 des 225 définitions de `coins.json`), « progpow » (Ravencoin, Firo et leurs dérivés : 19 définitions), « equihash » (Zcash et sa famille : 10 définitions), « cryptonote » (Monero et ses dérivés : 7 définitions) et « kaspa » (Kaspa et ses dérivés : 18 définitions) de Miningcore, minées séparément. Les étapes ci-dessous sont celles de la famille Bitcoin, et valent telles quelles pour la famille progpow ; celles de Zcash, de Monero et de Kaspa suivent.
 
 1. Installer le nœud de la monnaie et son portefeuille.
 2. Créer dans ce portefeuille l'adresse de la pool : une adresse classique d'une clé (P2PKH) ou une adresse bech32 d'une clé (P2WPKH). Sur Bitcoin Core : `getnewaddress "" legacy` ou `getnewaddress "" bech32`. Les adresses de script (P2SH) et taproot sont refusées par la page, parce que Miningcore ne les décode pas correctement.
@@ -78,6 +78,14 @@ Appliquer un accès redémarre Miningcore : de quelques secondes à une minute e
 4. « Vérifier et ajouter » : le service interroge le nœud et lui fait contrôler les adresses, écrit la configuration, redémarre Miningcore et vérifie qu'il répond. Au moindre refus, rien n'est changé ; en cas d'échec après redémarrage, l'état précédent est rétabli.
 
 Joué sur le laboratoire sur une installation neuve : Bitcoin, Litecoin puis Dogecoin ajoutés ainsi, blocs minés sur chaque port, récompenses arrivées aux bonnes adresses. Essais et limites : `Service_administration_xtrapool-admin.md`, sections « Ajouter une monnaie » et « Retirer une monnaie ».
+
+**Zcash et sa famille (equihash), depuis la page (ajouté le 10/12/2026)** — mêmes étapes que pour la famille Bitcoin, avec en plus, pour ZCash, ZClassic, Zencash, Pirate Chain et Bitcoin Private :
+
+1. Créer dans le portefeuille du nœud l'adresse de la pool (adresse transparente, `getnewaddress`) et une adresse protégée (sur `zcashd` : `z_getnewaddress sapling`).
+2. Dans le formulaire, saisir les deux : « Adresse de la pool » et « Adresse protégée de la pool ». Le service fait vérifier par le nœud que la seconde est bien une adresse protégée de son portefeuille.
+3. Difficultés de l'exemple Zcash de Miningcore, rappelées dans le formulaire : départ 0,1 (minimale 0,01) ; 12,8 (minimale 6,4) pour un port à haute difficulté.
+
+Le nœud doit avoir au moins un pair, sinon Miningcore n'ouvre pas les ports et l'ajout est annulé au bout de 150 s. **Essai partiel seulement** : sur le laboratoire (`zcashd` 6.20.0, chaîne privée), l'ajout, les contrôles, le démarrage des pools et l'envoi du travail ont été constatés, mais aucune part, aucun bloc ni aucun paiement n'ont pu être essayés, et `zcashd` est en cours de remplacement par d'autres programmes. Détails : `Service_administration_xtrapool-admin.md`, section « Zcash et sa famille (equihash) ».
 
 **Monero, depuis la page** :
 
@@ -134,8 +142,9 @@ Trois réglages sont à regarder, sinon rien n'est joignable depuis une autre ma
 
 - Une vraie seconde machine, un vrai lien Internet, un VPN.
 - Un nœud distant pour Litecoin et Dogecoin (même code côté Miningcore que Bitcoin, mais non joué), et le minage fusionné avec des nœuds sur deux machines différentes.
-- L'ajout par la page d'une monnaie autre que Bitcoin, Litecoin, Dogecoin, Ravencoin, Monero et Kaspa, et l'ajout sur un vrai réseau (les essais sont sur des chaînes de test ; seuls Bitcoin et Monero ont été ajoutés sur leur vrai réseau, sur le serveur d'Olivier).
+- L'ajout par la page d'une monnaie autre que Bitcoin, Litecoin, Dogecoin, Ravencoin, Zcash (essai partiel), Monero et Kaspa, et l'ajout sur un vrai réseau (les essais sont sur des chaînes de test ; seuls Bitcoin et Monero ont été ajoutés sur leur vrai réseau, sur le serveur d'Olivier).
 - Une monnaie réelle définie depuis la page, et une pool complète sur une monnaie quark, c11, nist5 ou x15 (aucun nœud d'une telle monnaie sur le laboratoire).
 - Monero : le réseau de test public ; sur le vrai réseau, un bloc et un paiement (le travail et les parts y ont été constatés le 09/12/2026 sur le serveur d'Olivier). Un nœud et un service de portefeuille sur une autre machine : cet essai réel n'a pas relevé où ils tournent.
 - PostgreSQL sur une autre machine (le fork le prévoit, avec chiffrement : `docs/postgres-tls.md`).
+- Zcash et sa famille (equihash) : les parts, les blocs et les paiements, sur quelque réseau que ce soit ; les neuf monnaies autres que Zcash ; les programmes qui remplacent `zcashd`.
 - Kaspa : le réseau principal, le réseau de test public, un vrai logiciel ou une vraie machine de minage, les 17 autres monnaies de la famille, une connexion chiffrée vers le nœud ou le service de portefeuille.

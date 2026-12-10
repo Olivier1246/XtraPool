@@ -159,6 +159,31 @@ pub fn pool_address(base: &Value, model: &Model, coin: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Bitcoin-like coins: the addresses where the pools of `coin` keep rewards before paying
+/// them (every pool but a direct solo one), then their shielded addresses (`z-address`),
+/// each listed once.
+pub fn held_addresses(base: &Value, model: &Model, coin: &str) -> (Vec<String>, Vec<String>) {
+    let (mut held, mut shielded) = (Vec::new(), Vec::new());
+    let pools = base.get("pools").and_then(Value::as_array);
+    for pool in pools.into_iter().flatten() {
+        if coin_of(model, pool) != Some(coin) {
+            continue;
+        }
+        let note = |list: &mut Vec<String>, key: &str| {
+            if let Some(address) = pool.get(key).and_then(Value::as_str) {
+                if !address.is_empty() && !list.iter().any(|known| known == address) {
+                    list.push(address.to_string());
+                }
+            }
+        };
+        if pool.get("soloCoinbasePayout").and_then(Value::as_bool) != Some(true) {
+            note(&mut held, "address");
+        }
+        note(&mut shielded, "z-address");
+    }
+    (held, shielded)
+}
+
 /// Kaspa family: the gRPC service names written in `base` for the node and for the wallet
 /// service of `coin` (taken from its first pool), Miningcore's defaults when absent.
 pub fn kaspa_services(base: &Value, model: &Model, coin: &str) -> (String, String) {
@@ -571,6 +596,39 @@ pub struct AddressInfo {
     pub owned: Option<bool>,
 }
 
+/// Equihash family: asks the node about a shielded address (`z_validateaddress`).
+/// Returns whether the node's wallet holds it; an invalid address is an error.
+pub async fn shielded_address_owned(node: &NodeAccess, address: &str) -> Result<bool, String> {
+    let params = serde_json::to_string(&[address]).map_err(|e| e.to_string())?;
+    let (_, reply) = rpc(node, "z_validateaddress", &params).await?;
+    if let Some(error) = reply.get("error").filter(|e| !e.is_null()) {
+        let text = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("erreur");
+        return Err(format!(
+            "le nœud ne sait pas contrôler une adresse protégée ({text})"
+        ));
+    }
+    let result = reply.get("result").cloned().unwrap_or(Value::Null);
+    if result.get("isvalid").and_then(Value::as_bool) != Some(true) {
+        return Err(format!(
+            "l'adresse protégée {address} n'est pas reconnue par le nœud"
+        ));
+    }
+    // The node also answers for a transparent address: only a shielded kind will do.
+    let kind = ["address_type", "type"]
+        .iter()
+        .find_map(|key| result.get(*key).and_then(Value::as_str))
+        .unwrap_or_default();
+    if !matches!(kind, "sapling" | "sprout") {
+        return Err(format!(
+            "l'adresse {address} n'est pas une adresse protégée (le nœud la dit « {kind} »)"
+        ));
+    }
+    Ok(result.get("ismine").and_then(Value::as_bool) == Some(true))
+}
+
 /// Reads the kind of an address from the output script the node gives for it.
 pub fn address_kind(address: &str, script_hex: &str) -> Option<AddressKind> {
     let hex = script_hex.to_ascii_lowercase();
@@ -826,6 +884,30 @@ mod tests {
         ]});
         let model = Model::from_base(&base).unwrap();
         (base, model)
+    }
+
+    #[test]
+    fn the_addresses_where_rewards_wait_are_listed_once_and_direct_solo_is_left_out() {
+        let base = json!({"pools": [
+            {"id": "btc-solo", "coin": "bitcoin", "address": "direct", "soloCoinbasePayout": true,
+             "ports": {"3032": {}}, "paymentProcessing": {"payoutScheme": "SOLO"}},
+            {"id": "btc-pplns", "coin": "bitcoin", "address": "held", "ports": {"3042": {}},
+             "paymentProcessing": {"payoutScheme": "PPLNS"}},
+            {"id": "zec-solo", "coin": "zcash", "address": "t1", "z-address": "zs1",
+             "ports": {"3192": {}}, "paymentProcessing": {"payoutScheme": "SOLO"}},
+            {"id": "zec-pplns", "coin": "zcash", "address": "t1", "z-address": "zs1",
+             "ports": {"3193": {}}, "paymentProcessing": {"payoutScheme": "PPLNS"}}
+        ]});
+        let model = Model::from_base(&base).unwrap();
+        assert_eq!(
+            held_addresses(&base, &model, "bitcoin"),
+            (vec!["held".to_string()], vec![])
+        );
+        assert_eq!(
+            held_addresses(&base, &model, "zcash"),
+            (vec!["t1".to_string()], vec!["zs1".to_string()])
+        );
+        assert_eq!(held_addresses(&base, &model, "litecoin"), (vec![], vec![]));
     }
 
     fn form(pairs: &[(&str, &str)]) -> HashMap<String, String> {

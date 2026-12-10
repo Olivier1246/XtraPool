@@ -65,7 +65,7 @@ cargo build --release
 ## Points à connaître avant d'installer
 
 - Appliquer un changement depuis l'administration redémarre Miningcore : de quelques secondes à une minute environ de coupure pour les mineurs.
-- L'ajout d'une monnaie depuis la page couvre les familles « bitcoin », « progpow », « cryptonote » (Monero) et « kaspa » de Miningcore en minage séparé ; le minage fusionné et les autres familles se déclarent encore à la main.
+- L'ajout d'une monnaie depuis la page couvre les familles « bitcoin », « progpow », « equihash » (Zcash ; essai partiel, sans part ni bloc), « cryptonote » (Monero) et « kaspa » de Miningcore en minage séparé ; le minage fusionné et les autres familles se déclarent encore à la main.
 - Miningcore s'arrête de lui-même quand un paiement a un résultat qu'il ne peut pas établir, et ne redémarre qu'après une procédure faite dans un terminal (constaté une fois sur le laboratoire, avec Kaspa : `xtrapool-admin/README.md`, section « Kaspa et sa famille »).
 - Après une coupure de PostgreSQL ou un arrêt brutal, Miningcore ne repart pas seul : reprise manuelle décrite dans le rapport des tests de panne.
 - L'API publique ne doit pas être exposée sans le proxy fourni : sans lui, elle peut épuiser les connexions de la base.

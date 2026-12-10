@@ -25,7 +25,7 @@ Indicateurs :
 
 | Indicateur | Détail |
 | --- | --- |
-| Hashrate de la pool | avec sa part du hashrate du réseau |
+| Hashrate de la pool | avec sa part du hashrate du réseau ; en Sol/s pour la famille equihash (Zcash), en H/s pour les autres |
 | Mineurs connectés | avec le nombre de parts par seconde |
 | Effort du tour en cours | travail fourni depuis le dernier bloc, 100 % = un bloc attendu en moyenne |
 | Dernier bloc trouvé | ancienneté et date |
@@ -119,6 +119,8 @@ Script `outils-labo/ui_charts_check.py`, Chrome sans affichage, à travers nginx
 Regardé sur captures d'écran : les trois pages en thème clair, la page mineur en thème sombre, la page d'une monnaie à la largeur d'un téléphone.
 
 Ravencoin (famille progpow, ajouté le 09/12/2026) : script `outils-labo/ui_progpow_check.py`, 7 contrôles réussis, aucune erreur de console — carte de l'accueil, page de la monnaie, page mineur avec une adresse Ravencoin, calculateur égal au calcul refait à part.
+
+Zcash (famille equihash, ajouté le 10/12/2026) : script `outils-labo/ui_equihash_check.py`, 6 contrôles réussis, aucune erreur de console — carte de l'accueil et page de la monnaie en Sol/s, les autres monnaies en H/s, calculateur sans Zcash. Aucune part n'existe sur le laboratoire pour cette famille : la page mineur n'a pas été essayée avec elle.
 
 Kaspa (ajouté le 09/12/2026) : script `outils-labo/ui_kaspa_check.py`, 7 contrôles réussis, aucune erreur de console — carte de l'accueil, page de la monnaie, page mineur avec une adresse à préfixe (`kaspasim:…`), calculateur égal au calcul refait à part. Sur la chaîne privée du laboratoire, le hashrate affiché pour le mineur de test n'a pas de sens (voir `xtrapool-admin/README.md`, section Kaspa).
 
