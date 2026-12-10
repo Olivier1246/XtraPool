@@ -26,6 +26,9 @@ pub struct CoinDef {
     pub defined_here: bool,
     /// Kaspa family: the prefix of its addresses on each network.
     pub prefixes: Option<crate::kaspa::Prefixes>,
+    /// Equihash family, coins with Zcash's address format: Miningcore refuses to start
+    /// their pools without a shielded address of the pool (`z-address`).
+    pub shielded: bool,
 }
 
 /// Family of a declared coin; a coin Miningcore's list does not hold any more is treated
@@ -113,7 +116,8 @@ fn coin_defs(
             let family = match listed_as {
                 // A progpow pool talks to its node like a Bitcoin-family pool does
                 // (Miningcore: ProgpowJobManager is a BitcoinJobManagerBase).
-                "bitcoin" | "progpow" => Family::Bitcoin,
+                // An equihash pool too (EquihashJobManager is a BitcoinJobManagerBase).
+                "bitcoin" | "progpow" | "equihash" => Family::Bitcoin,
                 "cryptonote" => Family::Cryptonote,
                 "kaspa" => Family::Kaspa,
                 _ => return None,
@@ -137,6 +141,8 @@ fn coin_defs(
                     listed_as: listed_as.to_string(),
                     defined_here,
                     prefixes,
+                    shielded: listed_as == "equihash"
+                        && v.get("usesZCashAddressFormat").and_then(Value::as_bool) == Some(true),
                 },
             ))
         })
@@ -180,6 +186,8 @@ pub struct NewCoin {
     pub pplns_factor: f64,
     /// Kaspa family: the gRPC service names of the node and of the wallet service.
     pub services: Option<(String, String)>,
+    /// Equihash family, Zcash address format: the shielded address of the pool.
+    pub shielded_address: Option<String>,
 }
 
 fn number(form: &HashMap<String, String>, name: &str, label: &str) -> Result<f64, String> {
@@ -289,6 +297,15 @@ pub fn from_form(
     if !valid_address(family, &address) {
         return Err("Adresse de la pool invalide.".into());
     }
+    let shielded_address = if defs.get(&coin).is_some_and(|d| d.shielded) {
+        let typed = field("shielded_address");
+        if !(20..=110).contains(&typed.len()) || !typed.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err("Adresse protégée de la pool invalide.".into());
+        }
+        Some(typed.to_string())
+    } else {
+        None
+    };
     let fee_percent = number(form, "fee_percent", "Frais de la pool")?;
     if !(0.0..100.0).contains(&fee_percent) {
         return Err("Frais de la pool : de 0 à moins de 100 %.".into());
@@ -374,6 +391,7 @@ pub fn from_form(
         pplns,
         pplns_factor,
         services,
+        shielded_address,
     })
 }
 
@@ -557,6 +575,11 @@ fn pool(new: &NewCoin, prefix: &str, id: &str, scheme: &str, mode: &Mode) -> Val
     if let AddressKind::Bech32(prefix) = &new.address_kind {
         pool["addressType"] = json!("BechSegwit");
         pool["bechPrefix"] = json!(prefix);
+    }
+    if let Some(shielded) = &new.shielded_address {
+        // Layout of the fork's examples/zcash_pool.json.
+        pool["z-address"] = json!(shielded);
+        pool["blockRefreshInterval"] = json!(500);
     }
     pool
 }
@@ -1377,5 +1400,98 @@ mod tests {
         let mut bitcoin = ok_form();
         bitcoin.insert("address".into(), KASPA_POOL.into());
         assert!(from_form(&bitcoin, &super::tests::defs(), &empty, node()).is_err());
+    }
+
+    fn equihash_defs() -> BTreeMap<String, CoinDef> {
+        parse_coin_defs(
+            r#"{"zcash":{"name":"ZCash","symbol":"ZEC","family":"equihash","usesZCashAddressFormat":true},
+                "bitcoin-gold":{"name":"Bitcoin Gold","symbol":"BTG","family":"equihash","useBitcoinPayoutHandler":true},
+                "veruscoin":{"name":"Verus","symbol":"VRSC","family":"equihash"}}"#,
+        )
+        .unwrap()
+    }
+
+    fn zcash_form() -> HashMap<String, String> {
+        let mut f = ok_form();
+        f.insert("coin".into(), "zcash".into());
+        f.insert(
+            "address".into(),
+            "t1Kv8Y1QxwRkZLSq8Df6aTqPBhqLmSBe7Lp".into(),
+        );
+        f.insert(
+            "fee_address".into(),
+            "t1XVXWCvpMgBvUaed4XDqWtgQgJSu1Ghz7F".into(),
+        );
+        f.insert(
+            "shielded_address".into(),
+            "zs1z7rejlpsa98s2rrrfkwmaxu53e4ue0ulcrw0h4x5g8jl04tak0d3mm47vdtahatqrlkngh9sly".into(),
+        );
+        f
+    }
+
+    #[test]
+    fn equihash_coins_are_reached_like_bitcoin_and_only_some_need_a_shielded_address() {
+        let all = equihash_defs();
+        for coin in ["zcash", "bitcoin-gold", "veruscoin"] {
+            assert_eq!(all[coin].family, Family::Bitcoin, "{coin}");
+            assert_eq!(all[coin].listed_as, "equihash", "{coin}");
+        }
+        assert!(all["zcash"].shielded);
+        assert!(!all["bitcoin-gold"].shielded);
+        assert!(!all["veruscoin"].shielded);
+        assert!(!defs()["bitcoin"].shielded);
+    }
+
+    #[test]
+    fn a_zcash_form_gives_the_layout_of_the_forks_example() {
+        let all = equihash_defs();
+        let empty = Model::from_base(&json!({"pools": []})).unwrap();
+        let new = from_form(&zcash_form(), &all, &empty, node()).unwrap();
+        let pools = build_pools(&new, &pool_prefix(&all, "zcash"));
+        assert_eq!(pools.len(), 2);
+        for pool in &pools {
+            assert_eq!(pool["coin"], "zcash");
+            assert_eq!(pool["z-address"], zcash_form()["shielded_address"].as_str());
+            assert_eq!(pool["blockRefreshInterval"], 500);
+            assert_eq!(pool["daemons"][0]["user"], "u");
+        }
+        assert_eq!(pools[0]["id"], "zec-solo");
+        assert_eq!(pools[1]["id"], "zec-pplns");
+    }
+
+    #[test]
+    fn the_shielded_address_is_required_where_miningcore_requires_it_and_ignored_elsewhere() {
+        let all = equihash_defs();
+        let empty = Model::from_base(&json!({"pools": []})).unwrap();
+        let mut missing = zcash_form();
+        missing.remove("shielded_address");
+        assert!(from_form(&missing, &all, &empty, node()).is_err());
+        for bad in [
+            "",
+            "zs1short",
+            "zs1 with spaces aaaaaaaaaaaaaaaaaaaaaaa",
+            "zs1\"aaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ] {
+            let mut f = zcash_form();
+            f.insert("shielded_address".into(), bad.into());
+            assert!(from_form(&f, &all, &empty, node()).is_err(), "{bad}");
+        }
+        // Bitcoin Gold: no shielded address in its pools, even if one is typed.
+        let mut gold = zcash_form();
+        gold.insert("coin".into(), "bitcoin-gold".into());
+        gold.insert(
+            "address".into(),
+            "GJjz2Du9BoJQ3CPcoyVTHUJZSj62i1693U".into(),
+        );
+        gold.insert(
+            "fee_address".into(),
+            "GK18bp4UzC6wqYKKNLkaJ3hzQazTc3TWBw".into(),
+        );
+        let new = from_form(&gold, &all, &empty, node()).unwrap();
+        assert!(new.shielded_address.is_none());
+        for pool in build_pools(&new, &pool_prefix(&all, "bitcoin-gold")) {
+            assert!(pool.get("z-address").is_none());
+            assert!(pool["blockRefreshInterval"] != 500);
+        }
     }
 }

@@ -60,7 +60,7 @@ Règles particulières (établies par test, voir `Specification_activation_monna
 
 Page « Ajouter une monnaie » (`/admin/coins/new`), ajoutée le 08/12/2026. Elle demande d'abord la monnaie (liste tirée de `coins.json` de Miningcore, rangée par famille), puis affiche le formulaire de sa famille. Pour la famille Bitcoin, décrite ici, le formulaire demande : l'accès à son nœud, l'adresse de la pool, les frais et leur adresse, l'adresse d'écoute, puis pour chaque mode coché (solo, PPLNS) le port de minage, les difficultés et le paiement minimum.
 
-- **Monnaies proposées** : celles des familles « bitcoin » (149 des 225 définitions du fork : Bitcoin, Litecoin, Dogecoin et leurs dérivés), « progpow » (19 définitions : Ravencoin, Firo et leurs dérivés, voir plus bas), « cryptonote » (7 définitions : Monero et six autres) et « kaspa » (18 définitions : Kaspa et ses dérivés, voir plus bas) de Miningcore, minées séparément, et les monnaies définies depuis la page « Définir une monnaie » (voir plus bas), rangées en tête de liste. Ce sont les quatre familles dont la disposition des pools a été essayée sur le laboratoire. Les 32 autres définitions (familles Ethereum, Equihash et douze familles d'une seule monnaie) ne sont pas proposées.
+- **Monnaies proposées** : celles des familles « bitcoin » (149 des 225 définitions du fork : Bitcoin, Litecoin, Dogecoin et leurs dérivés), « progpow » (19 définitions : Ravencoin, Firo et leurs dérivés, voir plus bas), « equihash » (10 définitions : Zcash et sa famille, voir plus bas), « cryptonote » (7 définitions : Monero et six autres) et « kaspa » (18 définitions : Kaspa et ses dérivés, voir plus bas) de Miningcore, minées séparément, et les monnaies définies depuis la page « Définir une monnaie » (voir plus bas), rangées en tête de liste. Ce sont les cinq familles dont la disposition des pools a été essayée sur le laboratoire (pour equihash : sans part ni bloc, voir sa section). Les 22 autres définitions (famille Ethereum et douze familles d'une seule monnaie) ne sont pas proposées.
 - **Rien n'est écrit dans la configuration de référence.** Les pools créées sont gardées dans `pools.json` (dossier d'état du service) avec le nom d'affichage de la monnaie, et ajoutées à la suite à chaque génération.
 - **Avant tout redémarrage**, le service interroge le nœud : il doit répondre, reconnaître l'adresse de la pool et celle des frais. Le nœud indique aussi la forme de l'adresse de la pool : seules une adresse classique d'une clé (P2PKH) et une adresse bech32 d'une clé (P2WPKH) sont acceptées, parce que ce sont les deux que Miningcore décode correctement pour cette famille (lu dans son code : `BitcoinUtils.cs`). Pour une adresse bech32, `addressType` et `bechPrefix` sont renseignés automatiquement.
 - **L'adresse de la pool doit appartenir au portefeuille du nœud** dès qu'un mode où la pool détient les récompenses est coché (PPLNS, ou solo non direct). Miningcore se contente d'un avertissement dans ce cas ; le service refuse, parce que la pool ne pourrait pas payer.
@@ -185,6 +185,39 @@ Ce que le laboratoire ne reproduit pas, et limites :
 - **Miningcore s'est arrêté de lui-même une fois, toutes monnaies comprises, et a refusé de redémarrer.** Un paiement de 99 KAS a été refusé à la diffusion ; Miningcore a jugé son résultat inconnu (« Payout processing stopped with an unknown wallet outcome ») et s'est arrêté. C'est une protection voulue du fork contre un double paiement. La remise en route demande un terminal : vérifier le portefeuille, puis suivre `docs/emergency-wallet-stop.md` et `docs/database.md` du fork (clôture du lot de paiement dans la base par un administrateur PostgreSQL, puis `Miningcore --recover-payout-ownership`, qui pose quatre questions). **Aucune page de ce service ne permet cette remise en route**, et tout changement appliqué entre-temps échoue. Sur le laboratoire, le paiement n'avait pas été envoyé (soldes des deux portefeuilles vérifiés) ; après la procédure, il est parti au cycle suivant.
 - Cause sur le laboratoire : aucun bloc n'avait été miné depuis le paiement précédent, et le service de portefeuille a proposé des fonds déjà dépensés par ce paiement encore en attente. Sur un réseau réel les blocs se suivent sans intervention ; ce cas précis n'y a pas été observé, mais la protection s'applique à tout refus de diffusion.
 - **Lu dans le code, non essayé : la difficulté d'une part n'est pas comptée comme le fait le programme officiel.** Miningcore accepte une part de difficulté d si son hachage est inférieur à 0xFFFF × 2²³² ÷ d (`KaspaConstants.Diff1b`), soit environ 256 × d hachages. Le pont stratum officiel de rusty-kaspa (`bridge/src/hasher.rs`) demande un hachage inférieur à 2²²⁴ ÷ d, soit 2³² × d hachages, et Miningcore calcule le hashrate avec ce même 2³². Un logiciel de minage modifié pourrait donc faire valider des parts environ 17 millions de fois (2²⁴) plus faciles que celles d'un mineur honnête, et prendre une part indue des récompenses en PPLNS. Le laboratoire ne permet pas de le vérifier (toute part y est un bloc). À vérifier avec un vrai mineur sur un réseau à difficulté réelle avant d'ouvrir un mode PPLNS au public.
+
+### Zcash et sa famille (equihash)
+
+Ajouté le 10/12/2026. Les 10 monnaies de la famille « equihash » de Miningcore (ZCash, ZClassic, Zencash, Pirate Chain, Bitcoin Private, Bitcoin Gold, Flux, Bithereum, Minexcoin, Veruscoin) figurent dans la liste, dans leur propre groupe.
+
+- **Même formulaire, mêmes contrôles et mêmes pools que pour la famille Bitcoin.** Dans Miningcore, une pool equihash parle à son nœud comme une pool de la famille Bitcoin (lu : `EquihashJobManager` hérite de `BitcoinJobManagerBase`) : un nœud qui est aussi le portefeuille, identifiant et mot de passe RPC.
+- **Adresse protégée de la pool**, demandée en plus pour les cinq monnaies au format d'adresse de Zcash (`zcash`, `zclassic`, `zencash`, `piratechain`, `bitcoin-private`) : Miningcore refuse de démarrer leurs pools sans elle (« Pool z-address is not configured ») et y fait passer les récompenses avant de payer les mineurs (lu : `EquihashPayoutHandler`). Avant tout redémarrage, le service demande au nœud (`z_validateaddress`) qu'elle soit valide, d'un type protégé et tenue par son portefeuille. Elle est écrite dans la pool sous `z-address`, avec `blockRefreshInterval` à 500 comme dans l'exemple du fork (`examples/zcash_pool.json`).
+- Les cinq autres (`bitcoin-gold`, `flux`, `bithereum`, `minexcoin`, `veruscoin`) n'ont pas ce champ : leur définition ne le demande pas.
+- Pas de solo direct.
+- Le formulaire rappelle les difficultés de l'exemple Zcash du fork : départ 0,1 (minimale 0,01) sur un port, 12,8 (minimale 6,4) sur un port à haute difficulté.
+- Identifiants des pools : `zec-solo`, `zec-pplns`.
+- Site public : le hashrate de ces pools est affiché en Sol/s (solutions par seconde), l'unité des valeurs publiées par Miningcore et par le nœud pour cette famille. Le calculateur ne propose pas ces monnaies.
+
+Essais sur le laboratoire, à travers nginx (programme officiel `zcashd` 6.20.0, deux nœuds sur une chaîne privée, Miningcore `xtrapool-1`) :
+
+| Essai | Résultat |
+| --- | --- |
+| Adresse protégée absente ; adresse protégée mal saisie ; adresse transparente donnée comme adresse protégée ; mauvais mot de passe RPC | Refusé avec la raison, rien de changé |
+| Ajout de Zcash, solo + PPLNS, 1 % de frais, nœud sans pair | Échec après 150 s, retour arrière : Miningcore attend que le nœud ait un pair avant d'ouvrir les ports |
+| Même ajout, le nœud ayant un pair | Ajouté en 11,5 s ; nœud reconnu (« MagicBean:6.20.0 », chaîne « regtest ») ; 15 pools servies ; l'API annonce la famille equihash |
+| Connexion d'un mineur de test sur le port solo | Abonnement et identification acceptés, cible et travail reçus |
+| Premier cycle de paiement de Miningcore | Passé sans erreur (rien à payer) |
+| Page « Difficultés » | Départ 0,1 → 0,2 et minimale 0,01 → 0,02 sur le port solo, appliqué en 9,9 s ; l'adresse protégée est conservée |
+| Page « Accès aux nœuds » | Mauvais mot de passe refusé ; second nœud, dont le portefeuille ne tient pas les adresses de la pool, refusé (contrôle ajouté ce jour, voir « Accès aux nœuds des monnaies ») |
+| Retrait de Zcash, puis nouvel ajout | Retiré en 12,2 s, plus aucune trace de l'adresse protégée ni de l'accès dans les fichiers ; ajouté de nouveau en 11,8 s |
+| Site public dans Chrome sans affichage (`outils-labo/ui_equihash_check.py`) | 6 contrôles passés, aucune erreur de console : carte et page de la monnaie en Sol/s, les autres monnaies en H/s, calculateur sans Zcash |
+
+**Ce qui n'a pas pu être essayé, et pourquoi :**
+
+- **Aucune part, aucun bloc, aucun paiement.** La chaîne privée de Zcash utilise Equihash 48,5 (lu dans son code : `chainparams.cpp`). La bibliothèque de Miningcore ne vérifie que les variantes 200,9, 144,5 et 96,5, et sa définition de Zcash annonce 200,9 pour ce réseau : une part calculée sur la chaîne privée ne peut pas être reconnue. L'essai s'arrête donc au démarrage des pools et à l'envoi du travail. Un essai complet demande un réseau en 200,9 (réseau de test public ou réseau principal) et un vrai logiciel de minage.
+- **Aucun nœud public gratuit n'a été trouvé pour cette famille** (recherche du 10/12/2026 : les services qui en proposent demandent un compte et une clé). De toute façon, une pool a besoin du portefeuille du nœud, qu'un nœud public ne donne pas.
+- **Zcash lui-même : avenir incertain avec ce Miningcore.** `zcashd` annonce à son démarrage qu'il est remplacé par `zebrad` et `zallet`, et ne démarre qu'avec un réglage qui en prend acte. Miningcore paie par les commandes de portefeuille de `zcashd` (`z_shieldcoinbase`, `z_sendmany`, `z_getoperationresult`). Rien n'a été vérifié avec les programmes qui le remplacent.
+- **Seul Zcash a été essayé.** Les neuf autres monnaies sont proposées sans essai ; d'après leurs définitions dans `coins.json`, Veruscoin utilise un autre calcul (Verushash) et Bitcoin Gold, Flux, Bithereum et Minexcoin d'autres variantes d'Equihash (144,5 ou 96,5).
 
 ### Monero et sa famille (cryptonote)
 
@@ -377,6 +410,7 @@ Page « Accès aux nœuds » (`/admin/nodes`), ajoutée le 08/12/2026 : pour cha
 - **Avant tout redémarrage, le service interroge lui-même le nœud.** Adresse fausse, port faux, mot de passe refusé, serveur non autorisé par le nœud : le changement est refusé avec la raison, sans toucher à Miningcore ni aux mineurs.
 - Ensuite : même séquence que pour les cases à cocher (écriture, redémarrage, contrôle, retour arrière automatique). En cas d'échec, l'accès précédent est rétabli dans `nodes.json`.
 - **Connexion chiffrée** : depuis le 08/12/2026 le service a un client TLS et interroge aussi le nœud à l'avance dans ce cas. Le certificat est vérifié avec les autorités de certification du serveur, comme le fait Miningcore.
+- **Le portefeuille du nouveau nœud doit tenir les adresses de la pool** (familles Bitcoin, progpow et equihash ; ajouté le 10/12/2026) : l'adresse de chaque pool qui détient les récompenses avant de les payer (toutes sauf le solo direct), et l'adresse protégée s'il y en a une. Sinon le changement est refusé avant tout redémarrage. Miningcore, lui, démarre quand même dans ce cas, avec un simple avertissement dans son journal, et les paiements échoueraient.
 - **Monero et sa famille** : le formulaire demande l'adresse et le port du nœud et ceux du service de portefeuille, sans identifiant. Avant d'appliquer, le service vérifie que le nœud répond et que le portefeuille ouvert par le service de portefeuille est bien celui de la pool. La connexion chiffrée n'est proposée que vers le nœud et n'a pas été essayée pour cette famille.
 - **Kaspa et sa famille** : le formulaire demande l'adresse et le port du nœud, ceux du service de portefeuille, et le mot de passe du portefeuille (champ laissé vide = inchangé). Avant d'appliquer, le service refait les contrôles de l'ajout : nœud prêt, adresse de la pool tenue par le service de portefeuille, mot de passe accepté. Les noms des services gRPC ne se changent pas ici. Essais : section « Kaspa et sa famille ».
 
@@ -391,6 +425,9 @@ Essais sur le laboratoire, à travers nginx :
 | Accès chiffré avec un certificat reconnu | Appliqué en 5,7 s ; un bloc miné ensuite à travers cet accès |
 | Décocher puis recocher Dogecoin après un changement d'accès | L'accès saisi est conservé |
 | Même saisie une seconde fois | « Aucun changement », pas de redémarrage |
+| 10/12/2026 — Zcash pointé vers un second nœud dont le portefeuille ne tient pas les adresses de la pool | Avant le contrôle : accepté, Miningcore démarré sans erreur. Après : refusé en moins d'une seconde, rien de changé |
+| 10/12/2026 — Litecoin pointé vers le nœud Bitcoin | Refusé, rien de changé |
+| 10/12/2026 — Litecoin (pool PPLNS) vers son propre nœud par un autre nom, puis retour | Appliqué en 12,9 s puis 13,4 s |
 
 Non couvert : les monnaies à service de portefeuille séparé autres que les familles Monero et Kaspa (Beam, Conceal).
 
@@ -405,7 +442,7 @@ Mesures complémentaires du même jour, pendant les essais d'ajout de monnaie : 
 ## Compilation
 
 ```bash
-cargo test                # 77 tests, plus un essai réservé au laboratoire (`-- --ignored live`)
+cargo test                # 81 tests, plus un essai réservé au laboratoire (`-- --ignored live`)
 cargo build --release     # binaire : target/release/xtrapool-admin
 ```
 
@@ -474,7 +511,7 @@ Par construction :
 - Quand la commande de redémarrage échoue, la page affiche son message (par exemple `Failed to restart miningcore.service: Access denied`).
 - Sessions en mémoire : redémarrer le service déconnecte l'administrateur.
 - Un seul compte administrateur.
-- Ajout de monnaie : familles « bitcoin », « progpow », « cryptonote » et « kaspa » seulement, minage séparé seulement. Le minage fusionné et les autres familles (Ethereum, Equihash…) se déclarent encore dans la configuration de référence, à la main.
+- Ajout de monnaie : familles « bitcoin », « progpow », « equihash », « cryptonote » et « kaspa » seulement, minage séparé seulement. Le minage fusionné et les autres familles (Ethereum…) se déclarent encore dans la configuration de référence, à la main.
 - Kaspa : essayée sur une chaîne privée seulement ; voir dans sa section ce qui a été constaté sur Miningcore (paiement reporté, arrêt de Miningcore après un paiement au résultat inconnu, comptage des parts).
 - Quand Miningcore s'arrête sur un paiement au résultat inconnu, quelle que soit la monnaie, il ne redémarre qu'après une procédure faite dans un terminal (section Kaspa) : les pages de ce service ne la remplacent pas.
 - Une monnaie absente de `coins.json` de Miningcore doit d'abord être définie (« Définir une monnaie ») : famille « bitcoin » seulement, d'après un modèle, avec un algorithme que Miningcore possède. Aucune monnaie réelle n'a été définie ainsi ; limites des essais dans cette section.

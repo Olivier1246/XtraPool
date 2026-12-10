@@ -74,13 +74,15 @@
     return nf(digits).format(n);
   }
 
-  function fmtHashrate(value) {
+  // Equihash work is counted in solutions (Sol/s), which is what Miningcore and the node publish.
+  function fmtHashrate(value, api) {
+    const unit = api && api.coin && api.coin.family === 'equihash' ? 'Sol/s' : 'H/s';
     let n = Number(value);
-    if (!Number.isFinite(n) || n <= 0) return '0 H/s';
-    const units = ['H/s', 'kH/s', 'MH/s', 'GH/s', 'TH/s', 'PH/s', 'EH/s', 'ZH/s'];
+    if (!Number.isFinite(n) || n <= 0) return '0 ' + unit;
+    const units = ['', 'k', 'M', 'G', 'T', 'P', 'E', 'Z'];
     let i = 0;
     while (n >= 1000 && i < units.length - 1) { n /= 1000; i += 1; }
-    return (n < 0.01 ? n.toExponential(2).replace('.', ',') : nf(2).format(n)) + ' ' + units[i];
+    return (n < 0.01 ? n.toExponential(2).replace('.', ',') : nf(2).format(n)) + ' ' + units[i] + unit;
   }
 
   function fmtAmount(value, symbol) {
@@ -387,7 +389,7 @@
         const minable = p.stratum || p.minedVia;
         return el('div', { class: 'mode' },
           el('strong', {}, schemeLabel(p.scheme)),
-          el('span', { class: 'num' }, minable ? fmtHashrate(stats.poolHashrate) : 'fermé'),
+          el('span', { class: 'num' }, minable ? fmtHashrate(stats.poolHashrate, api) : 'fermé'),
           el('span', { class: 'right muted' }, api ? fmtNumber(api.poolFeePercent, 2) + ' % de frais' : ''),
           el('span', { class: 'sub' },
             api ? fmtNumber(stats.connectedMiners, 0) + ' mineur(s) · ' + fmtNumber(api.totalBlocks, 0) + ' bloc(s) trouvé(s)' : 'statistiques indisponibles'));
@@ -536,11 +538,11 @@
     const effort = api && Number.isFinite(Number(api.poolEffort)) && api.poolEffort !== null ? Number(api.poolEffort) : null;
     const reward = api ? Number(api.blockReward) || 0 : 0;
     const tiles = api ? el('div', { class: 'tiles' },
-      tile('Hashrate de la pool', fmtHashrate(poolRate), netRate > 0 ? fmtPercent(poolRate / netRate) + ' du réseau' : null),
+      tile('Hashrate de la pool', fmtHashrate(poolRate, api), netRate > 0 ? fmtPercent(poolRate / netRate) + ' du réseau' : null),
       tile('Mineurs connectés', fmtNumber(stats.connectedMiners, 0), fmtNumber(stats.sharesPerSecond, 3) + ' part(s) par seconde'),
       tile('Effort du tour en cours', effort === null ? '—' : fmtPercent(effort), '100 % = un bloc attendu en moyenne'),
       tile('Dernier bloc trouvé', api.lastPoolBlockTime ? fmtAgo(api.lastPoolBlockTime) : 'aucun', api.lastPoolBlockTime ? fmtDate(api.lastPoolBlockTime) : null),
-      tile('Hashrate du réseau', fmtHashrate(netRate), 'difficulté ' + fmtCompact(net.networkDifficulty)),
+      tile('Hashrate du réseau', fmtHashrate(netRate, api), 'difficulté ' + fmtCompact(net.networkDifficulty)),
       tile('Hauteur de bloc', fmtNumber(net.blockHeight, 0), net.lastNetworkBlockTime ? 'dernier bloc du réseau ' + fmtAgo(net.lastNetworkBlockTime) : null),
       tile('Récompense d\'un bloc', reward > 0 ? fmtAmount(reward, symbol) : '—', reward > 0 ? 'dernier bloc confirmé de la pool' : 'connue après un premier bloc confirmé'),
       tile('Blocs trouvés', fmtNumber(api.totalBlocks, 0),
@@ -606,7 +608,7 @@
     const effort = Number(stats.minerEffort);
     const workerRows = workers.map(([name, w]) => el('tr', {},
       el('td', {}, name || '(sans nom)'),
-      el('td', { class: 'r num' }, fmtHashrate(w.hashrate)),
+      el('td', { class: 'r num' }, fmtHashrate(w.hashrate, api)),
       el('td', { class: 'r num' }, fmtNumber(w.sharesPerSecond, 3)),
       el('td', { class: 'r num' }, Number(w.bestShare) > 0 ? fmtCompact(w.bestShare) : '—')));
 
@@ -632,7 +634,7 @@
 
     return [
       el('div', { class: 'tiles' },
-        tile('Hashrate actuel', fmtHashrate(rate), poolRate > 0 && rate > 0 && rate <= poolRate ? fmtPercent(rate / poolRate) + ' de la pool' : null),
+        tile('Hashrate actuel', fmtHashrate(rate, api), poolRate > 0 && rate > 0 && rate <= poolRate ? fmtPercent(rate / poolRate) + ' de la pool' : null),
         tile('Machines en ligne', fmtNumber(workers.length, 0)),
         pool.directSolo
           ? tile('Solde en attente', 'sans objet', 'le bloc paie directement votre adresse')
