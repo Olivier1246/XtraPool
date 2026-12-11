@@ -35,6 +35,9 @@ grep -qi '^strict-transport-security:' <<<"$HEAD" && ok "en-tête HSTS transmis"
 grep -qi "^content-security-policy:.*script-src 'self'" <<<"$HEAD" && ok "politique de sécurité de contenu transmise" || bad "politique de sécurité de contenu" "absente"
 ENC="$(via "$REFUSED" -H 'Accept-Encoding: gzip' -D - -o /dev/null "https://$NAME/app.js" | tr -d '\r' | awk -F': ' 'tolower($1)=="content-encoding"{print $2}')"
 is "app.js compressé" "$ENC" gzip
+# Caddy 2.11 adds a "Via" header to what it forwards (2.6 does not): nginx must still compress.
+ENC="$(via "$REFUSED" -H 'Accept-Encoding: gzip' -H 'Via: 1.1 Caddy' -D - -o /dev/null "https://$NAME/app.js" | tr -d '\r' | awk -F': ' 'tolower($1)=="content-encoding"{print $2}')"
+is "app.js compressé, demande portant un en-tête Via" "$ENC" gzip
 
 # 2. Shared copy of the list of pools: the second request does not reach Miningcore
 sleep 6

@@ -610,7 +610,8 @@ if port:
         "\n"
         "    # Redirects without scheme, name or port: nginx only knows its local port.\n"
         "    absolute_redirect off;\n"
-        "    # Compress also the answers to requests that carry a \"Via\" header.\n"
+        "    # Compress also the answers to requests that carry a \"Via\" header: Caddy 2.11\n"
+        "    # adds one, and without this line nginx sends the site uncompressed.\n"
         "    gzip_proxied any;\n"
     ) % (port, port))
     lines = text.splitlines(keepends=True)
@@ -703,7 +704,8 @@ if [ "$UPDATE" -eq 0 ] && [ ${#ADMIN_ALLOW[@]} -eq 0 ] && ! grep -q '^[[:space:]
 fi
 if [ -n "$BEHIND_PROXY" ] && grep -q "listen 127.0.0.1:$BEHIND_PROXY;" "$SITE" 2>/dev/null; then
     info "nginx écoute sur 127.0.0.1:$BEHIND_PROXY, derrière le proxy frontal. À ajouter à sa"
-    info "configuration, pour Caddy (/etc/caddy/Caddyfile, puis « systemctl reload caddy ») :"
+    info "configuration ; pour Caddy, dans son Caddyfile ou dans un fichier qu'il importe,"
+    info "puis « systemctl reload caddy » :"
     info ""
     info "    $HOST {"
     info "        reverse_proxy 127.0.0.1:$BEHIND_PROXY"

@@ -74,7 +74,7 @@ pool.example.org {
 }
 ```
 
-Caddy obtient alors lui-même le certificat du nom. Le nom doit pointer vers la machine avant de recharger Caddy.
+Ces lignes vont dans le Caddyfile, ou dans un fichier qu'il importe (`import`) quand le Caddyfile est réécrit par un autre projet. Caddy obtient alors lui-même le certificat du nom. Le nom doit pointer vers la machine avant de recharger Caddy.
 
 **Point de sécurité à connaître.** Derrière le proxy frontal, toutes les requêtes arrivent à nginx depuis 127.0.0.1. Sans la lecture de `X-Forwarded-For`, `/admin/` serait donc ouvert à tout Internet (essayé : code 200 depuis une adresse non autorisée) et la limite par adresse deviendrait une limite commune à tous. La configuration produite repose sur deux conditions :
 
@@ -94,21 +94,28 @@ Sur le laboratoire : Ubuntu 24.04, nginx 1.24, Caddy 2.6.2 (paquets Ubuntu), san
 | Essai | Résultat |
 | --- | --- |
 | Installation de nginx pendant que Caddy tient le port 80 | nginx installé sans être démarré ; Caddy garde 80 et 443 ; l'interdiction temporaire de démarrage est retirée |
-| `outils-labo/behind_proxy_check.sh`, 27 contrôles à travers Caddy : site, `site.json`, API, routes interdites, en-têtes de sécurité, compression, copie partagée de `/api/pools`, redirections, port local | 27 réussis |
+| `outils-labo/behind_proxy_check.sh`, 28 contrôles à travers Caddy, le bloc de la pool placé dans un fichier importé : site, `site.json`, API, routes interdites, en-têtes de sécurité, compression, copie partagée de `/api/pools`, redirections, port local | 28 réussis |
 | `/admin/` depuis une adresse non autorisée, y compris avec des en-têtes `X-Forwarded-For` et `X-Real-IP` forgés | 403 |
 | `/admin/` depuis l'adresse autorisée | 200 |
 | Mêmes en-têtes forgés, Caddy réglé pour faire confiance aux en-têtes des clients (`trusted_proxies`) | 403 |
 | 200 demandes d'un coup depuis une adresse | 50 servies, 150 refusées (429) ; une autre adresse servie au même moment |
 | Contre-essai : les deux lignes de lecture de l'en-tête retirées | `/admin/` répond 200 à l'adresse non autorisée |
+| Demande portant un en-tête `Via`, comme celles que transmet Caddy 2.11 | Site compressé ; sans la ligne `gzip_proxied any`, il ne l'est plus |
 | Second passage, mise à jour sans `--host` | Configuration nginx inchangée |
 | Installation habituelle (`--self-signed`) avec le script modifié | Configuration nginx identique, octet pour octet, à celle du script précédent |
 
 Lu dans les paquets d'Ubuntu 26.04 (nginx 1.28.3), sans les installer : le module de lecture de l'en-tête (`realip`) est présent ; un démarrage de nginx qui échoue à l'installation n'arrête pas l'installation.
 
+Lu dans le code de Caddy 2.11.9 (`modules/caddyhttp/reverseproxy/reverseproxy.go`), sans l'exécuter — l'environnement de travail refuse son exécution, comme le 08/12 :
+
+- un visiteur qui n'est pas un proxy de confiance : son en-tête `X-Forwarded-For` est remplacé par son adresse ;
+- un proxy de confiance : son adresse est ajoutée à la fin de l'en-tête. Dans les deux cas la dernière adresse est celle de la connexion, ce sur quoi repose la configuration ;
+- un en-tête `Via` est ajouté à chaque demande transmise.
+
 Non essayé :
 
 - tout ce qui passe par systemd, dont le démarrage de nginx en fin de script ;
-- Ubuntu 26.04 et une version de Caddy plus récente que 2.6.2 ;
+- Ubuntu 26.04 et une version de Caddy plus récente que 2.6.2 (2.11.9 : lecture du code seulement) ;
 - l'obtention d'un vrai certificat par Caddy ;
 - l'administration dans un navigateur à travers Caddy, et par un tunnel SSH vers le port local (le cookie de session est marqué `Secure`) ;
 - le vrai service d'administration et le vrai Miningcore derrière les deux serveurs.
