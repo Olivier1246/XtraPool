@@ -39,7 +39,7 @@ UPGRADE_MININGCORE=0
 # XtraPool's own copy of the NINJAK1DD fork: its "xtrapool" branch starts from the fork's
 # v0.4.0-rc.3 and carries the pool's additions (hash algorithms). Each version is a branch
 # named xtrapool-N that is never moved once published.
-MININGCORE_TAG="xtrapool-1"
+MININGCORE_TAG="xtrapool-2"
 MININGCORE_REPO="https://github.com/Olivier1246/miningcore"
 # Rust installed by a previous run of this script lives in /opt/rust.
 use_own_rust() { export RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo PATH="/opt/rust/cargo/bin:$PATH"; }
@@ -70,7 +70,7 @@ Usage: install.sh --host NAME [options]     first installation
   --db NAME            Miningcore database name (default: miningcore)
   --skip-packages      Do not install system packages (they must already be there)
   --skip-miningcore    Do not install the Miningcore database nor Miningcore
-  --miningcore-tag TAG Version of XtraPool's copy of Miningcore to build (default: xtrapool-1)
+  --miningcore-tag TAG Version of XtraPool's copy of Miningcore to build (default: xtrapool-2)
   --upgrade-miningcore Replace an installed Miningcore by that version. It is built first,
                        then Miningcore is stopped, replaced and started again: mining is
                        interrupted during that restart only. The previous version is kept
@@ -152,6 +152,15 @@ for needed in "$HERE/nginx/xtrapool.conf" "$HERE/systemd/xtrapool-admin.service"
     [ -f "$needed" ] || die "fichier manquant : $needed (lancer le script depuis une copie complète du dépôt)."
 done
 
+# The site Ubuntu's nginx package enables listens on port 80.
+disable_default_site() {
+    local default_site=/etc/nginx/sites-enabled/default
+    if [ -L "$default_site" ] && [ "$(readlink -f "$default_site")" = /etc/nginx/sites-available/default ]; then
+        rm "$default_site"
+        info "site par défaut d'Ubuntu désactivé (son fichier reste dans /etc/nginx/sites-available)"
+    fi
+}
+
 say "Paquets du système"
 if [ "$SKIP_PACKAGES" -eq 1 ]; then
     info "étape sautée (--skip-packages)"
@@ -185,6 +194,9 @@ else
         fi
         info "nginx installé sans être démarré (les ports 80 et 443 restent au proxy frontal)"
     fi
+    # Behind a front proxy the default site must not outlive this step: if a later step
+    # fails, a reboot would let nginx compete with the front proxy for port 80.
+    [ -z "$BEHIND_PROXY" ] || disable_default_site
     apt-get install -y -qq "${PACKAGES[@]}" >/dev/null
     info "installés ou déjà présents : ${PACKAGES[*]}"
 fi
@@ -265,8 +277,17 @@ else
         . /etc/os-release
         build="$1/build-${ID}-${VERSION_ID}.sh"
         [ -f "$build" ] || die "Miningcore n'a pas de script de compilation pour ${ID} ${VERSION_ID} (voir $1/build-*.sh)."
-        (cd "$1" && bash "$build" "$2") > /var/log/xtrapool-miningcore-build.log 2>&1 \
-            || die "compilation de Miningcore en échec : voir /var/log/xtrapool-miningcore-build.log"
+        if ! (cd "$1" && bash "$build" "$2") > /var/log/xtrapool-miningcore-build.log 2>&1; then
+            # Each version of Miningcore is built for one servicing level of .NET. When
+            # Ubuntu publishes a newer one, an older version of Miningcore asks NuGet for
+            # build files of its own level, which do not exist there.
+            if grep -q "NU1101.*Microsoft.NETCore.App.Host" /var/log/xtrapool-miningcore-build.log; then
+                info "Le .NET installé par Ubuntu ($(dotnet --version 2>/dev/null || echo inconnu)) est plus récent que celui pour lequel"
+                info "$MININGCORE_TAG a été préparé. Mettre à jour la copie du dépôt (git pull) : une"
+                info "version plus récente de Miningcore y est proposée. Puis relancer ce script."
+            fi
+            die "compilation de Miningcore en échec : voir /var/log/xtrapool-miningcore-build.log"
+        fi
         [ -f "$2/Miningcore.dll" ] || die "compilation terminée sans $2/Miningcore.dll : voir /var/log/xtrapool-miningcore-build.log"
         chown -R root:root "$2"
         printf '%s\n' "$WANTED" > "$2/.xtrapool-source"
@@ -283,7 +304,20 @@ else
     }
 
     say "Sources de Miningcore ($MININGCORE_TAG)"
-    if [ -d "$SRC/.git" ]; then
+    if [ -d "$SRC/.git" ] && [ ! -f /opt/miningcore/Miningcore.dll ]; then
+        # No program installed: these sources were left by a build that failed. They are
+        # kept only if they are those of the wanted version (asked to the repository;
+        # without an answer they are kept).
+        HAVE_COMMIT="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)"
+        WANTED_COMMIT="$(git ls-remote "$MININGCORE_REPO" "refs/heads/$MININGCORE_TAG" "refs/tags/$MININGCORE_TAG^{}" "refs/tags/$MININGCORE_TAG" 2>/dev/null | head -n 1 | cut -f 1)"
+        if [ -n "$WANTED_COMMIT" ] && [ "$HAVE_COMMIT" != "$WANTED_COMMIT" ]; then
+            rm -rf "$SRC"
+            fetch_miningcore "$SRC"
+            info "sources d'une autre version, laissées par une compilation en échec : remplacées par $MININGCORE_TAG"
+        else
+            info "déjà présentes : $SRC"
+        fi
+    elif [ -d "$SRC/.git" ]; then
         info "déjà présentes : $SRC"
     else
         fetch_miningcore "$SRC"
@@ -563,11 +597,7 @@ fi
 say "nginx"
 # The site Ubuntu enables by default answers on port 80 for any name this configuration
 # does not list (the server reached by its IP address, for instance) with its own page.
-DEFAULT_SITE=/etc/nginx/sites-enabled/default
-if [ -L "$DEFAULT_SITE" ] && [ "$(readlink -f "$DEFAULT_SITE")" = /etc/nginx/sites-available/default ]; then
-    rm "$DEFAULT_SITE"
-    info "site par défaut d'Ubuntu désactivé (son fichier reste dans /etc/nginx/sites-available)"
-fi
+disable_default_site
 if [ -e "$SITE" ]; then
     info "$SITE existe : non modifié"
     if [ -n "$BEHIND_PROXY" ] && ! grep -q "listen 127.0.0.1:$BEHIND_PROXY;" "$SITE"; then

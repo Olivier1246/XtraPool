@@ -21,7 +21,7 @@ sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168
 | --- | --- |
 | Paquets | nginx, PostgreSQL, .NET 10, git, polkit (`polkitd`), outils de compilation et bibliothèques nécessaires à Miningcore (`apt`) |
 | Rust | Installe rustup et cargo dans `/opt/rust` si cargo est absent, puis compile `xtrapool-admin` |
-| Miningcore | Récupère la copie de Miningcore propre à XtraPool (`Olivier1246/miningcore`, version `xtrapool-1` : le fork NINJAK1DD v0.4.0-rc.3 et les ajouts de la pool), la compile dans `/opt/miningcore`, installe son unité systemd et crée son jeton d'administration |
+| Miningcore | Récupère la copie de Miningcore propre à XtraPool (`Olivier1246/miningcore`, version `xtrapool-2` : le fork NINJAK1DD v0.4.0-rc.3, sa mise à jour de sécurité .NET de décembre 2026 et les ajouts de la pool), la compile dans `/opt/miningcore`, installe son unité systemd et crée son jeton d'administration |
 | Base de données | Crée le compte et la base `miningcore`, applique le schéma et le contrôle des paiements du fork (paiements suspendus au départ) |
 | Configuration de référence | Écrit `/etc/xtrapool-admin/config.base.json` : réglages généraux de Miningcore (valeurs de l'exemple du fork, journaux et état dans les dossiers de l'unité systemd, accès à la base créée) et **aucune monnaie** |
 | Comptes et dossiers | Ceux du point 2 |
@@ -64,7 +64,7 @@ Pourquoi garder nginx derrière Caddy plutôt que Caddy seul : le Caddy standard
 
 Ce que fait le script en plus :
 
-- Si nginx n'est pas encore installé, il l'installe **sans le démarrer** : le paquet Ubuntu active un site par défaut sur le port 80, celui du proxy frontal. nginx n'est démarré qu'à la fin, une fois ce site désactivé.
+- Si nginx n'est pas encore installé, il l'installe **sans le démarrer** : le paquet Ubuntu active un site par défaut sur le port 80, celui du proxy frontal. Ce site est désactivé aussitôt, avant les étapes longues : si l'une d'elles échoue, un redémarrage de la machine ne peut pas mettre nginx en concurrence avec le proxy frontal. nginx n'est démarré qu'à la fin.
 - Il refuse un port déjà utilisé, les ports de la pool (4000, 4001, 4002, 4100) et l'association avec `--self-signed`.
 - Il affiche à la fin les lignes à ajouter à la configuration de Caddy :
 
@@ -83,13 +83,16 @@ Ces lignes vont dans le Caddyfile, ou dans un fichier qu'il importe (`import`) q
 
 Après l'installation, à contrôler depuis une adresse qui n'est pas autorisée : `curl -s -o /dev/null -w '%{http_code}\n' https://pool.example.org/admin/` doit répondre 403.
 
-Accès à l'administration : par les adresses données à `--admin-allow`, vues à travers le proxy frontal. Sans cette option, `/admin/` ne répond qu'aux requêtes locales, faites directement sur le port local.
+Accès à l'administration, deux façons :
+
+- **par les adresses données à `--admin-allow`**, vues à travers le proxy frontal. Cela suppose une adresse publique fixe ;
+- **sans `--admin-allow`, par un tunnel SSH** : `/admin/` répond alors 403 à tout Internet, et ne répond qu'aux requêtes faites directement sur le port local. Depuis son poste : `ssh -L 8080:127.0.0.1:8080 root@SERVEUR`, puis `http://localhost:8080/admin/` dans le navigateur tant que la session SSH est ouverte. L'adresse publique de l'administrateur n'entre pas en jeu.
 
 Sur une machine partagée, les autres programmes de la machine peuvent joindre les ports locaux de la pool, comme dans l'installation habituelle : le port local de nginx et le service d'administration (protégé par son mot de passe), l'API d'administration de Miningcore (protégée par son jeton).
 
 ### Essais (11/12/2026)
 
-Sur le laboratoire : Ubuntu 24.04, nginx 1.24, Caddy 2.6.2 (paquets Ubuntu), sans systemd. Caddy tenait les ports 80 et 443 avec un autre site ; le script a été lancé avec `--behind-proxy 8080`. L'API de Miningcore et le service d'administration étaient remplacés par des programmes de laboratoire : seuls nginx et Caddy sont essayés ici.
+Sur le laboratoire : Ubuntu 24.04, nginx 1.24, Caddy 2.6.2 (paquets Ubuntu), sans systemd. Caddy tenait les ports 80 et 443 avec un autre site ; le script a été lancé avec `--behind-proxy 8080`. L'API de Miningcore était remplacée par un programme de laboratoire ; le service d'administration aussi, sauf pour l'essai dans Chrome.
 
 | Essai | Résultat |
 | --- | --- |
@@ -102,6 +105,8 @@ Sur le laboratoire : Ubuntu 24.04, nginx 1.24, Caddy 2.6.2 (paquets Ubuntu), san
 | Contre-essai : les deux lignes de lecture de l'en-tête retirées | `/admin/` répond 200 à l'adresse non autorisée |
 | Demande portant un en-tête `Via`, comme celles que transmet Caddy 2.11 | Site compressé ; sans la ligne `gzip_proxied any`, il ne l'est plus |
 | Second passage, mise à jour sans `--host` | Configuration nginx inchangée |
+| Le vrai service d'administration dans Chrome (`outils-labo/behind_proxy_admin_check.py`, 18 contrôles) : par un port local transféré comme le fait un tunnel SSH, et à travers Caddy en HTTPS | 18 réussis : connexion, cookie de session `Secure` gardé par le navigateur, pages ouvertes avec la session |
+| Installation sans `--admin-allow` | `/admin/` répond 403 à travers Caddy, le site et l'API restent ouverts |
 | Installation habituelle (`--self-signed`) avec le script modifié | Configuration nginx identique, octet pour octet, à celle du script précédent |
 
 Lu dans les paquets d'Ubuntu 26.04 (nginx 1.28.3), sans les installer : le module de lecture de l'en-tête (`realip`) est présent ; un démarrage de nginx qui échoue à l'installation n'arrête pas l'installation.
@@ -117,8 +122,8 @@ Non essayé :
 - tout ce qui passe par systemd, dont le démarrage de nginx en fin de script ;
 - Ubuntu 26.04 et une version de Caddy plus récente que 2.6.2 (2.11.9 : lecture du code seulement) ;
 - l'obtention d'un vrai certificat par Caddy ;
-- l'administration dans un navigateur à travers Caddy, et par un tunnel SSH vers le port local (le cookie de session est marqué `Secure`) ;
-- le vrai service d'administration et le vrai Miningcore derrière les deux serveurs.
+- un vrai tunnel SSH (l'essai utilise un transfert de port de laboratoire à sa place), un autre navigateur que Chrome ;
+- le vrai Miningcore derrière les deux serveurs.
 
 ## Mettre à jour depuis GitHub
 
@@ -156,7 +161,29 @@ Le script note à côté du programme de quelle version il vient (`/opt/miningco
 
 Pourquoi une copie de Miningcore : ajouter un algorithme de minage modifie Miningcore lui-même. La copie `Olivier1246/miningcore` garde le dépôt d'origine dans sa branche `dev` et empile les ajouts de la pool sur sa branche `xtrapool`, qui part de la version v0.4.0-rc.3. Chaque version publiée est une branche figée, `xtrapool-1`, `xtrapool-2`… : c'est ce nom que le script compile et note. Liste des algorithmes et état des ajouts : `Algorithmes_de_minage.md`.
 
-Essayé sur le laboratoire le 09/12/2026, deux fois (d'abord la branche de travail, puis la version `xtrapool-1` proposée par défaut) : nouvelle version récupérée, compilée à part et mise en place, ancienne gardée ; le Miningcore obtenu sert les 6 pools du laboratoire et accepte des parts ; relancé ensuite, le script ne trouve plus rien à faire. **Non essayé : l'arrêt et le redémarrage par systemd, l'attente de la réponse et le retour à la version précédente** (pas de systemd sur le laboratoire).
+Essayé sur le laboratoire le 09/12/2026, deux fois (d'abord la branche de travail, puis la version `xtrapool-1` alors proposée par défaut) : nouvelle version récupérée, compilée à part et mise en place, ancienne gardée ; le Miningcore obtenu sert les 6 pools du laboratoire et accepte des parts ; relancé ensuite, le script ne trouve plus rien à faire. **Non essayé : l'arrêt et le redémarrage par systemd, l'attente de la réponse et le retour à la version précédente** (pas de systemd sur le laboratoire).
+
+### Mises à jour de .NET et version de Miningcore
+
+Chaque version de Miningcore est préparée pour un niveau de mise à jour de .NET (`MiningcoreRuntimeMinimum`, dans `src/Miningcore/RuntimeDependencyPolicy.props` du fork). Quand Ubuntu publie un .NET plus récent, **une version de Miningcore plus ancienne ne se compile plus** : elle demande à NuGet des fichiers de compilation de son propre niveau, qui n'y existent pas.
+
+Constaté le 11/12/2026, sur un serveur Ubuntu 26.04 neuf puis sur le laboratoire (Ubuntu 24.04) : avec le SDK 10.0.116 (.NET 10.0.16, mise à jour de sécurité de décembre), la compilation de `xtrapool-1`, préparée pour .NET 10.0.15, s'arrête au bout de quelques secondes sur
+
+```
+error NU1101: Unable to find package Microsoft.NETCore.App.Host.ubuntu.26.04-x64
+```
+
+Ce qui a été fait, et qui sera à refaire à chaque mise à jour de .NET qui produit cette erreur :
+
+1. Reprendre dans la copie `Olivier1246/miningcore` la correction publiée par le dépôt d'origine (ici son commit du 10/12/2026, « apply December .NET and ASP.NET Core security servicing », repris tel quel ; seuls deux fichiers Docker, que la pool n'utilise pas, étaient en conflit).
+2. Publier la version suivante (`xtrapool-2`) et la proposer par défaut dans le script.
+3. Sur le serveur : `git pull`, puis relancer le script.
+
+Le script reconnaît cette erreur et l'explique. Relancé après une compilation en échec, il remplace les sources laissées sur place si elles ne sont pas celles de la version demandée.
+
+Essayé sur le laboratoire le 11/12/2026 : l'échec reproduit avec `xtrapool-1` ; puis, sur l'état laissé par cet échec, le script relancé avec la version corrigée — sources remplacées, Miningcore compilé en 9 minutes sans avertissement, installation menée à son terme. `xtrapool-2` exige le SDK 10.0.116 ou plus récent.
+
+Non essayé : un Miningcore déjà installé, compilé pour .NET 10.0.15, sur une machine passée à .NET 10.0.16. D'après le fonctionnement de .NET, il continue de tourner (il accepte un .NET plus récent du même niveau 10.0) ; seule sa recompilation échoue.
 
 ## Essais du script
 
@@ -379,6 +406,7 @@ La configuration nginx traite ce point : une seule copie de `/api/pools` pour to
 | --- | --- |
 | `nginx/xtrapool.conf` | Configuration nginx (gabarit ; `--behind-proxy` en dérive la variante locale) |
 | `../outils-labo/behind_proxy_check.sh` | Contrôles du montage derrière Caddy |
+| `../outils-labo/behind_proxy_admin_check.py` | L'administration dans Chrome, derrière Caddy et par un port local |
 | `systemd/xtrapool-admin.service` | Unité du service d'administration |
 | `polkit/50-xtrapool-admin.rules` | Droit de redémarrer Miningcore |
 | `postgres/admin_readonly_role.sql` | Compte PostgreSQL en lecture seule |
