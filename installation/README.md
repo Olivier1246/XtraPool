@@ -28,7 +28,7 @@ sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168
 | Administration | Programme, réglages (`admin.json`), compte PostgreSQL en lecture seule, unité systemd, règle polkit, puis contrôle auprès de polkit que le compte du service a bien le droit de redémarrer Miningcore (rien n'est redémarré par ce contrôle) |
 | Site et nginx | Fichiers du site, configuration nginx adaptée au nom donné, certificat privé avec `--self-signed` |
 
-Options : `--host` (obligatoire), `--self-signed`, `--admin-allow` (répétable), `--adopt-config`, `--binary`, `--db`, `--skip-packages`, `--skip-miningcore`, `--miningcore-tag`, `--upgrade-miningcore`. Détail : `install.sh --help`.
+Options : `--host` (obligatoire), `--self-signed`, `--behind-proxy` (voir « Derrière un autre serveur web »), `--admin-allow` (répétable), `--adopt-config`, `--binary`, `--db`, `--skip-packages`, `--skip-miningcore`, `--miningcore-tag`, `--upgrade-miningcore`. Détail : `install.sh --help`.
 
 - Le mot de passe administrateur est demandé au clavier, avant toute modification de la machine.
 - Le script peut être relancé : ce qui existe est gardé, aucun fichier de réglages n'est écrasé. Relancé sans option, il sert de mise à jour (voir plus bas).
@@ -43,6 +43,75 @@ Options : `--host` (obligatoire), `--self-signed`, `--admin-allow` (répétable)
 **Après le script, il n'y a plus de fichier à modifier** : ouvrir l'administration, « Ajouter une monnaie », saisir l'accès au nœud, les adresses et les ports. Miningcore démarre à l'ajout de la première monnaie. Détail : `Ajouter_une_monnaie.md`.
 
 Deux cas où la configuration de référence n'est pas écrite par le script : elle existe déjà (elle n'est jamais écrasée), ou le compte PostgreSQL `miningcore` existait avant le script (son mot de passe n'est alors pas connu du script ; le fichier est à écrire à la main).
+
+## Derrière un autre serveur web (Caddy)
+
+Pour une machine où un autre serveur web tient déjà les ports 80 et 443 : nginx ne peut pas s'y installer tel quel. Avec `--behind-proxy`, nginx se place derrière ce serveur (le « proxy frontal »), sur un port local :
+
+```bash
+sudo installation/install.sh --host pool.example.org --behind-proxy 8080 --admin-allow 203.0.113.7
+```
+
+| | Installation habituelle | Avec `--behind-proxy PORT` |
+| --- | --- | --- |
+| Ports 80 et 443 | nginx | Le proxy frontal, inchangé |
+| HTTPS et certificat | nginx | Le proxy frontal ; nginx n'a pas de certificat |
+| nginx écoute sur | 80 et 443 | `127.0.0.1:PORT` seulement, sans HTTPS |
+| Adresse du visiteur (limite par adresse, lignes `allow` de `/admin/`) | Celle de la connexion | Celle que le proxy frontal écrit dans l'en-tête `X-Forwarded-For` |
+| Limite par adresse, copie courte, plafond de requêtes, filtrage de `/admin/`, en-têtes de sécurité | nginx | nginx, sans changement : c'est le même gabarit |
+
+Pourquoi garder nginx derrière Caddy plutôt que Caddy seul : le Caddy standard n'a ni la limite par adresse ni la copie courte des réponses (`Choix_proxy_securite.md`), et sans elles l'API peut épuiser les connexions PostgreSQL (point 10).
+
+Ce que fait le script en plus :
+
+- Si nginx n'est pas encore installé, il l'installe **sans le démarrer** : le paquet Ubuntu active un site par défaut sur le port 80, celui du proxy frontal. nginx n'est démarré qu'à la fin, une fois ce site désactivé.
+- Il refuse un port déjà utilisé, les ports de la pool (4000, 4001, 4002, 4100) et l'association avec `--self-signed`.
+- Il affiche à la fin les lignes à ajouter à la configuration de Caddy :
+
+```
+pool.example.org {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+Caddy obtient alors lui-même le certificat du nom. Le nom doit pointer vers la machine avant de recharger Caddy.
+
+**Point de sécurité à connaître.** Derrière le proxy frontal, toutes les requêtes arrivent à nginx depuis 127.0.0.1. Sans la lecture de `X-Forwarded-For`, `/admin/` serait donc ouvert à tout Internet (essayé : code 200 depuis une adresse non autorisée) et la limite par adresse deviendrait une limite commune à tous. La configuration produite repose sur deux conditions :
+
+1. le proxy frontal écrit lui-même cet en-tête ; Caddy le fait par défaut ;
+2. nginx prend la **dernière** adresse de l'en-tête, celle que le proxy frontal a ajoutée ; un en-tête envoyé par le visiteur ne suffit donc pas, même si Caddy est réglé pour le transmettre (`trusted_proxies`).
+
+Après l'installation, à contrôler depuis une adresse qui n'est pas autorisée : `curl -s -o /dev/null -w '%{http_code}\n' https://pool.example.org/admin/` doit répondre 403.
+
+Accès à l'administration : par les adresses données à `--admin-allow`, vues à travers le proxy frontal. Sans cette option, `/admin/` ne répond qu'aux requêtes locales, faites directement sur le port local.
+
+Sur une machine partagée, les autres programmes de la machine peuvent joindre les ports locaux de la pool, comme dans l'installation habituelle : le port local de nginx et le service d'administration (protégé par son mot de passe), l'API d'administration de Miningcore (protégée par son jeton).
+
+### Essais (11/12/2026)
+
+Sur le laboratoire : Ubuntu 24.04, nginx 1.24, Caddy 2.6.2 (paquets Ubuntu), sans systemd. Caddy tenait les ports 80 et 443 avec un autre site ; le script a été lancé avec `--behind-proxy 8080`. L'API de Miningcore et le service d'administration étaient remplacés par des programmes de laboratoire : seuls nginx et Caddy sont essayés ici.
+
+| Essai | Résultat |
+| --- | --- |
+| Installation de nginx pendant que Caddy tient le port 80 | nginx installé sans être démarré ; Caddy garde 80 et 443 ; l'interdiction temporaire de démarrage est retirée |
+| `outils-labo/behind_proxy_check.sh`, 27 contrôles à travers Caddy : site, `site.json`, API, routes interdites, en-têtes de sécurité, compression, copie partagée de `/api/pools`, redirections, port local | 27 réussis |
+| `/admin/` depuis une adresse non autorisée, y compris avec des en-têtes `X-Forwarded-For` et `X-Real-IP` forgés | 403 |
+| `/admin/` depuis l'adresse autorisée | 200 |
+| Mêmes en-têtes forgés, Caddy réglé pour faire confiance aux en-têtes des clients (`trusted_proxies`) | 403 |
+| 200 demandes d'un coup depuis une adresse | 50 servies, 150 refusées (429) ; une autre adresse servie au même moment |
+| Contre-essai : les deux lignes de lecture de l'en-tête retirées | `/admin/` répond 200 à l'adresse non autorisée |
+| Second passage, mise à jour sans `--host` | Configuration nginx inchangée |
+| Installation habituelle (`--self-signed`) avec le script modifié | Configuration nginx identique, octet pour octet, à celle du script précédent |
+
+Lu dans les paquets d'Ubuntu 26.04 (nginx 1.28.3), sans les installer : le module de lecture de l'en-tête (`realip`) est présent ; un démarrage de nginx qui échoue à l'installation n'arrête pas l'installation.
+
+Non essayé :
+
+- tout ce qui passe par systemd, dont le démarrage de nginx en fin de script ;
+- Ubuntu 26.04 et une version de Caddy plus récente que 2.6.2 ;
+- l'obtention d'un vrai certificat par Caddy ;
+- l'administration dans un navigateur à travers Caddy, et par un tunnel SSH vers le port local (le cookie de session est marqué `Secure`) ;
+- le vrai service d'administration et le vrai Miningcore derrière les deux serveurs.
 
 ## Mettre à jour depuis GitHub
 
@@ -288,6 +357,7 @@ Reste à constater sur ce serveur : un bloc trouvé et les paiements, pour chaqu
 - Obtention et renouvellement d'un vrai certificat ; l'emplacement prévu pour le défi HTTP n'a pas été essayé.
 - Ubuntu 26.04 : nginx et polkit y fonctionnent avec ces fichiers d'après l'installation du point 8 bis, mais leurs versions n'ont pas été relevées. polkit 124 est présent sur Ubuntu 24.04.
 - Pare-feu, sauvegardes, supervision : non traités, ils dépendent de l'hébergement.
+- `--behind-proxy` sur un vrai serveur : voir « Derrière un autre serveur web ».
 - Les limites de débit sont des valeurs de départ ; les mesures viennent d'une base presque vide et d'un réseau local.
 
 ## 10. Constat : l'API publique peut épuiser les connexions PostgreSQL
@@ -300,7 +370,8 @@ La configuration nginx traite ce point : une seule copie de `/api/pools` pour to
 
 | Fichier | Rôle |
 | --- | --- |
-| `nginx/xtrapool.conf` | Configuration nginx |
+| `nginx/xtrapool.conf` | Configuration nginx (gabarit ; `--behind-proxy` en dérive la variante locale) |
+| `../outils-labo/behind_proxy_check.sh` | Contrôles du montage derrière Caddy |
 | `systemd/xtrapool-admin.service` | Unité du service d'administration |
 | `polkit/50-xtrapool-admin.rules` | Droit de redémarrer Miningcore |
 | `postgres/admin_readonly_role.sql` | Compte PostgreSQL en lecture seule |
