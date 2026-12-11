@@ -135,8 +135,10 @@ if [ -n "$BEHIND_PROXY" ]; then
     esac
     [ "$SELF_SIGNED" -eq 0 ] || die "--behind-proxy et --self-signed ne vont pas ensemble : derrière un proxy frontal, nginx n'a pas de certificat."
     if [ ! -e "$SITE" ]; then
-        # Refused before anything is changed. Without "ss" the check is left to nginx itself.
-        if command -v ss >/dev/null && [ -n "$(ss -H -ltn "sport = :$BEHIND_PROXY" 2>/dev/null)" ]; then
+        # Refused before anything is changed, unless nginx itself holds the port (its
+        # configuration was put aside to be written again). Without "ss" the check is
+        # left to nginx.
+        if command -v ss >/dev/null && [ -n "$(ss -H -ltnp "sport = :$BEHIND_PROXY" 2>/dev/null | grep -v '"nginx"')" ]; then
             die "--behind-proxy : le port $BEHIND_PROXY est déjà utilisé sur cette machine (ss -ltnp)."
         fi
     fi
