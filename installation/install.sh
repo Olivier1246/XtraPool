@@ -12,6 +12,10 @@
 # Usage (as root, from a copy of the repository):
 #   sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168.1.0/24
 #
+# On a machine where another web server already holds ports 80 and 443 (Caddy, for instance),
+# nginx is put behind it, on a local port, and that server keeps HTTPS and the certificate:
+#   sudo installation/install.sh --host pool.example.org --behind-proxy 8080 --admin-allow 203.0.113.7
+#
 # Update of an installed pool, after "git pull" in the copy of the repository:
 #   sudo installation/install.sh
 # Without --host on a machine that is already installed, the name and the database are read
@@ -23,6 +27,7 @@ set -euo pipefail
 
 HOST=""
 SELF_SIGNED=0
+BEHIND_PROXY=""
 ADOPT_CONFIG=0
 BINARY=""
 ADMIN_ALLOW=()
@@ -49,6 +54,12 @@ Usage: install.sh --host NAME [options]     first installation
                        first installation; read from the nginx file in place otherwise)
   --self-signed        Create a private certificate for NAME (local network)
                        Without it, the Let's Encrypt files for NAME must already exist
+  --behind-proxy PORT  For a machine where another web server (the "front proxy": Caddy,
+                       for instance) already holds ports 80 and 443. nginx then listens
+                       on 127.0.0.1:PORT only, without HTTPS and without certificate: the
+                       front proxy keeps both and forwards NAME to that port. The address
+                       of each visitor is read from the X-Forwarded-For header the front
+                       proxy sets. The lines to add to a Caddyfile are printed at the end
   --admin-allow CIDR   Address or range allowed to open /admin/ (can be repeated)
                        Without it, /admin/ answers only on the server itself
   --binary PATH        xtrapool-admin binary to install (default: built with cargo
@@ -79,6 +90,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --host)         HOST="${2:-}"; shift 2 ;;
         --self-signed)  SELF_SIGNED=1; shift ;;
+        --behind-proxy) BEHIND_PROXY="${2:-}"; shift 2 ;;
         --admin-allow)  ADMIN_ALLOW+=("${2:-}"); shift 2 ;;
         --binary)       BINARY="${2:-}"; shift 2 ;;
         --adopt-config) ADOPT_CONFIG=1; shift ;;
@@ -115,6 +127,22 @@ fi
 for range in "${ADMIN_ALLOW[@]}"; do
     [[ "$range" =~ ^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$ ]] || die "--admin-allow : adresse ou plage invalide : $range"
 done
+if [ -n "$BEHIND_PROXY" ]; then
+    [[ "$BEHIND_PROXY" =~ ^[0-9]{4,5}$ ]] && [ "$BEHIND_PROXY" -ge 1024 ] && [ "$BEHIND_PROXY" -le 65535 ] \
+        || die "--behind-proxy : un numéro de port entre 1024 et 65535."
+    case "$BEHIND_PROXY" in
+        4000|4001|4002|4100) die "--behind-proxy : le port $BEHIND_PROXY est celui d'un service de la pool (4000, 4001, 4002 : Miningcore ; 4100 : administration)." ;;
+    esac
+    [ "$SELF_SIGNED" -eq 0 ] || die "--behind-proxy et --self-signed ne vont pas ensemble : derrière un proxy frontal, nginx n'a pas de certificat."
+    if [ ! -e "$SITE" ]; then
+        # Refused before anything is changed, unless nginx itself holds the port (its
+        # configuration was put aside to be written again). Without "ss" the check is
+        # left to nginx.
+        if command -v ss >/dev/null && [ -n "$(ss -H -ltnp "sport = :$BEHIND_PROXY" 2>/dev/null | grep -v '"nginx"')" ]; then
+            die "--behind-proxy : le port $BEHIND_PROXY est déjà utilisé sur cette machine (ss -ltnp)."
+        fi
+    fi
+fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
@@ -139,6 +167,24 @@ else
     fi
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
+    if [ -n "$BEHIND_PROXY" ] && ! command -v nginx >/dev/null; then
+        # The nginx package starts nginx with a default site that listens on port 80: the
+        # port of the front proxy. It normally fails (port taken) and the package goes on,
+        # but if the front proxy happened to be stopped at that moment nginx would take its
+        # port. So nginx is installed alone, with the start of services forbidden for that
+        # one command (the Debian policy-rc.d mechanism); it is started further down, once
+        # its default site is disabled and it listens on the local port only.
+        POLICY=/usr/sbin/policy-rc.d
+        if [ -e "$POLICY" ]; then
+            apt-get install -y -qq nginx >/dev/null
+        else
+            printf '#!/bin/sh\nexit 101\n' > "$POLICY"; chmod 0755 "$POLICY"
+            trap 'rm -f /usr/sbin/policy-rc.d' EXIT
+            apt-get install -y -qq nginx >/dev/null
+            rm -f "$POLICY"; trap - EXIT
+        fi
+        info "nginx installé sans être démarré (les ports 80 et 443 restent au proxy frontal)"
+    fi
     apt-get install -y -qq "${PACKAGES[@]}" >/dev/null
     info "installés ou déjà présents : ${PACKAGES[*]}"
 fi
@@ -490,6 +536,9 @@ fi
 say "Certificat"
 if [ -e "$SITE" ]; then
     info "configuration nginx en place : son certificat est gardé"
+elif [ -n "$BEHIND_PROXY" ]; then
+    CERT=""; KEY=""
+    info "aucun pour nginx : HTTPS et certificat sont tenus par le proxy frontal"
 else
     CERT="/etc/letsencrypt/live/$HOST/fullchain.pem"
     KEY="/etc/letsencrypt/live/$HOST/privkey.pem"
@@ -521,15 +570,56 @@ if [ -L "$DEFAULT_SITE" ] && [ "$(readlink -f "$DEFAULT_SITE")" = /etc/nginx/sit
 fi
 if [ -e "$SITE" ]; then
     info "$SITE existe : non modifié"
+    if [ -n "$BEHIND_PROXY" ] && ! grep -q "listen 127.0.0.1:$BEHIND_PROXY;" "$SITE"; then
+        info "ATTENTION : --behind-proxy $BEHIND_PROXY n'a pas d'effet sur une configuration en place."
+        info "            Pour la refaire : mettre $SITE de côté, puis relancer avec --host et --behind-proxy."
+    fi
 else
     ALLOW_LINES=""
     for range in "${ADMIN_ALLOW[@]}"; do ALLOW_LINES+="        allow $range;"$'\n'; done
     XP_ALLOW="$ALLOW_LINES" XP_HOST="$HOST" XP_CERT="$CERT" XP_KEY="$KEY" \
-    XP_IPV6="$([ -s /proc/net/if_inet6 ] && echo 1 || echo 0)" \
+    XP_IPV6="$([ -s /proc/net/if_inet6 ] && echo 1 || echo 0)" XP_BEHIND_PROXY="$BEHIND_PROXY" \
     python3 - "$HERE/nginx/xtrapool.conf" "$SITE" <<'PY'
 import os, sys
 text = open(sys.argv[1]).read()
 host = os.environ["XP_HOST"]
+port = os.environ["XP_BEHIND_PROXY"]
+if port:
+    # Behind a front proxy: same template, same protections. Only what belongs to the
+    # public ports changes: no port 80 server, no TLS, one local port, and the address of
+    # the visitor taken from the header the front proxy sets.
+    start = text.index("server {\n    listen 80;")
+    end = text.index("\n}\n", start) + len("\n}\n")
+    text = text[:start] + text[end:].lstrip("\n")
+    public = "    listen 443 ssl;\n    listen [::]:443 ssl;\n"
+    assert text.count(public) == 1, "listen lines not found in the nginx template"
+    text = text.replace(public, (
+        "    # Generated by install.sh --behind-proxy %s. Reached only through the front proxy\n"
+        "    # of this machine, which holds ports 80 and 443, HTTPS and the certificate.\n"
+        "    listen 127.0.0.1:%s;\n"
+        "\n"
+        "    # Every request comes from the front proxy (127.0.0.1). The address used below for\n"
+        "    # the per-client limits and for the \"allow\" lines of /admin/ is the one the front\n"
+        "    # proxy writes in X-Forwarded-For (the last one, if there are several). The front\n"
+        "    # proxy MUST set this header itself and must not pass on the one a client sends:\n"
+        "    # Caddy does both by default, as long as no \"trusted_proxies\" covers the clients.\n"
+        "    # A request that reaches this port directly, without the header, is a local one.\n"
+        "    set_real_ip_from 127.0.0.1;\n"
+        "    real_ip_header   X-Forwarded-For;\n"
+        "    real_ip_recursive off;\n"
+        "\n"
+        "    # Redirects without scheme, name or port: nginx only knows its local port.\n"
+        "    absolute_redirect off;\n"
+        "    # Compress also the answers to requests that carry a \"Via\" header: Caddy 2.11\n"
+        "    # adds one, and without this line nginx sends the site uncompressed.\n"
+        "    gzip_proxied any;\n"
+    ) % (port, port))
+    lines = text.splitlines(keepends=True)
+    tls = [line for line in lines if line.startswith("    ssl_")]
+    assert len(tls) == 6, "TLS lines of the nginx template: %d found, 6 expected" % len(tls)
+    text = "".join(line for line in lines if not line.startswith("    ssl_")).replace("\n\n\n", "\n\n")
+    listens = [line.strip() for line in text.splitlines() if line.strip().startswith("listen ")]
+    assert listens == ["listen 127.0.0.1:%s;" % port], "unexpected listen lines: %r" % listens
 text = text.replace("/etc/letsencrypt/live/pool.example.org/fullchain.pem", os.environ["XP_CERT"])
 text = text.replace("/etc/letsencrypt/live/pool.example.org/privkey.pem", os.environ["XP_KEY"])
 text = text.replace("server_name pool.example.org;", "server_name %s;" % host)
@@ -611,6 +701,18 @@ info "Site           : https://$HOST/"
 info "Administration : https://$HOST/admin/"
 if [ "$UPDATE" -eq 0 ] && [ ${#ADMIN_ALLOW[@]} -eq 0 ] && ! grep -q '^[[:space:]]*allow [0-9]' "$SITE" 2>/dev/null; then
     info "                 joignable seulement depuis ce serveur (aucun --admin-allow donné)"
+fi
+if [ -n "$BEHIND_PROXY" ] && grep -q "listen 127.0.0.1:$BEHIND_PROXY;" "$SITE" 2>/dev/null; then
+    info "nginx écoute sur 127.0.0.1:$BEHIND_PROXY, derrière le proxy frontal. À ajouter à sa"
+    info "configuration ; pour Caddy, dans son Caddyfile ou dans un fichier qu'il importe,"
+    info "puis « systemctl reload caddy » :"
+    info ""
+    info "    $HOST {"
+    info "        reverse_proxy 127.0.0.1:$BEHIND_PROXY"
+    info "    }"
+    info ""
+    info "Contrôle à faire ensuite depuis une adresse qui n'est PAS autorisée pour /admin/ :"
+    info "    curl -s -o /dev/null -w '%{http_code}\\n' https://$HOST/admin/      (attendu : 403)"
 fi
 if [ "$UPDATE" -eq 0 ]; then
     info "Reste à faire :"
