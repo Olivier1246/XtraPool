@@ -97,7 +97,7 @@ Ce que `site.json` pilote, vérifié en test :
 
 - **Nom de la pool** : titre de l'onglet et en-tête.
 - **Monnaie décochée dans l'administration** : sa ligne disparaît de l'accueil et sa page répond « Coin unavailable ». Elle reste proposée dans « My miner », avec la mention « mining stopped, payments still running », tant qu'elle n'est pas complètement éteinte.
-- **Minage fusionné** : la page Litecoin donne le mot de passe `doge=VOTRE_ADRESSE_DOGE` ; la page Dogecoin explique qu'elle se mine par la connexion Litecoin. Si Dogecoin est décochée, le mot de passe Litecoin redevient `x`.
+- **Minage fusionné** : la page Litecoin donne le mot de passe `doge=YOUR_DOGE_ADDRESS` ; la page Dogecoin explique qu'elle se mine par la connexion Litecoin. Si Dogecoin est décochée, le mot de passe Litecoin redevient `x`.
 - **Bitcoin solo direct** : la page indique que le bloc paie directement le mineur et n'affiche ni paiement minimum ni liste de paiements.
 
 ## Installation
@@ -183,7 +183,7 @@ Le site actuel fait environ 56 Ko au total, écrits pour ce modèle.
 - La part du hashrate de la pool n'est pas affichée sur la page mineur quand le hashrate du mineur dépasse celui de la pool (les deux mesures ne sont pas prises au même instant).
 - Anglais uniquement, thème sombre uniquement.
 - Les liens vers les explorateurs de blocs sont ceux que fournit l'API ; en laboratoire ils pointent vers des transactions qui n'existent pas sur les vrais réseaux.
-- L'API répond par des zéros pour une adresse inconnue ; le site affiche alors « Aucune activité connue ».
+- L'API répond par des zéros pour une adresse inconnue ; le site affiche alors « No known activity for this address on this pool ».
 - Un seul navigateur testé (Chrome).
 
 ## Constat annexe du laboratoire
