@@ -2,6 +2,8 @@
 
 Site web des mineurs : trois fichiers statiques, sans dépendance et sans requête vers l'extérieur.
 
+**Depuis le 12/12/2026, le site est en anglais et n'a plus qu'un thème, sombre** (décision d'Olivier ; les pages d'administration restent en français). Les noms de pages et les libellés cités dans ce document sont ceux de l'écran, donc en anglais. Détail et essais : section « Version anglaise, style sombre (12/12/2026) ».
+
 État au 08/12/2026 :
 
 - La version avec courbes, page mineur détaillée et calculateur a été testée sur le laboratoire regtest, dans Chrome sans affichage, à travers nginx avec les en-têtes de sécurité de l'installation.
@@ -12,10 +14,10 @@ Site web des mineurs : trois fichiers statiques, sans dépendance et sans requê
 
 | Page | Contenu |
 | --- | --- |
-| Accueil | Une carte par monnaie active (solo et PPLNS : hashrate, mineurs, frais, blocs trouvés), puis les derniers blocs de toutes les pools. |
+| Accueil (« Coins ») | Un titre, quatre compteurs (monnaies actives, pools ouvertes, mineurs connectés, blocs trouvés), un tableau d'une ligne par monnaie active (algorithme, modes, frais, hashrate de la pool, hashrate du réseau, mineurs, bouton « Mine »), puis les derniers blocs de toutes les pools. |
 | Monnaie (`#bitcoin`, `#litecoin`…) | Onglets Solo / PPLNS, 8 indicateurs, 3 courbes, adresse de connexion à copier, derniers blocs avec leur effort, derniers paiements. |
-| Mon mineur (`#mineur`) | Pour une adresse : 8 indicateurs, courbe du hashrate par machine, tableaux des machines, des paiements, des versements par jour et des mouvements du solde. |
-| Calculateur (`#calculateur`) | Estimation des gains en monnaie pour un hashrate donné. Aucun prix. |
+| « My miner » (`#miner`) | Pour une adresse : 8 indicateurs, courbe du hashrate par machine, tableaux des machines, des paiements, des versements par jour et des mouvements du solde. |
+| « Calculator » (`#calculator`) | Estimation des gains en monnaie pour un hashrate donné. Aucun prix. |
 
 Aucun compte : l'adresse de portefeuille du mineur sert d'identifiant.
 
@@ -42,7 +44,7 @@ Courbes, sur 24 heures ou 30 jours :
 
 Quand la pool n'a rien enregistré (arrêt), ses courbes tombent à zéro ; celles du réseau sont coupées, le réseau ne s'étant pas arrêté.
 
-### Page « Mon mineur »
+### Page « My miner »
 
 Indicateurs : hashrate actuel (avec la part de la pool), machines en ligne, solde en attente, total payé, payé aujourd'hui, meilleure part, effort du mineur, blocs trouvés.
 
@@ -94,7 +96,7 @@ L'historique existe déjà dans la base : Miningcore le garde 180 jours. Rien n'
 Ce que `site.json` pilote, vérifié en test :
 
 - **Nom de la pool** : titre de l'onglet et en-tête.
-- **Monnaie décochée dans l'administration** : sa carte disparaît de l'accueil et sa page répond « Monnaie indisponible ». Elle reste proposée dans « Mon mineur », avec la mention « minage arrêté, paiements en cours », tant qu'elle n'est pas complètement éteinte.
+- **Monnaie décochée dans l'administration** : sa ligne disparaît de l'accueil et sa page répond « Coin unavailable ». Elle reste proposée dans « My miner », avec la mention « mining stopped, payments still running », tant qu'elle n'est pas complètement éteinte.
 - **Minage fusionné** : la page Litecoin donne le mot de passe `doge=VOTRE_ADRESSE_DOGE` ; la page Dogecoin explique qu'elle se mine par la connexion Litecoin. Si Dogecoin est décochée, le mot de passe Litecoin redevient `x`.
 - **Bitcoin solo direct** : la page indique que le bloc paie directement le mineur et n'affiche ni paiement minimum ni liste de paiements.
 
@@ -103,6 +105,28 @@ Ce que `site.json` pilote, vérifié en test :
 Le script `installation/install.sh` copie les trois fichiers et configure nginx : fichiers du site, `site.json` écrit par le service d'administration, `/api/` transmis à l'API publique de Miningcore. Pour mettre à jour le site sur un serveur installé : `git pull`, puis `sudo installation/install.sh` (voir `installation/README.md`).
 
 Les courbes sont dessinées par le site lui-même (SVG), sans bibliothèque : la politique de sécurité posée par nginx (`script-src 'self'; style-src 'self'`) n'a pas eu à être assouplie.
+
+## Version anglaise, style sombre (12/12/2026)
+
+Choisie par Olivier parmi trois maquettes (tableau sombre, cartes claires, console). Ce qui a changé :
+
+- **Langue** : tous les textes du site sont en anglais ; nombres et dates au format anglais (`1,234.5`, `Dec 12, 2026, 15:10`). Dans le calculateur, une virgule saisie reste lue comme séparateur décimal.
+- **Adresses des pages** : `#miner` et `#calculator`. Les anciennes (`#mineur`, `#calculateur`) ouvrent toujours les mêmes pages.
+- **Apparence** : un seul thème, sombre, quel que soit le réglage du système du visiteur. Polices du système, comme avant : aucune ressource extérieure, politique de sécurité de nginx inchangée.
+- **Accueil** : les cartes sont remplacées par un tableau d'une ligne par monnaie, précédé de quatre compteurs. Les compteurs sont des sommes de ce que donne l'API pour les pools des monnaies affichées ; pour une monnaie qui a un mode solo et un mode PPLNS, le hashrate et les mineurs de la ligne sont la somme des deux pools.
+- **Pastille de monnaie** : un disque de couleur portant le symbole. Couleur fixée pour Bitcoin, Litecoin, Dogecoin, Monero, Ravencoin, Kaspa et Zcash ; pour les autres, une des six couleurs de réserve, toujours la même pour une monnaie donnée. Pas de logo : ce seraient des fichiers à ajouter.
+- **Monnaie listée mais non servie par Miningcore** : sa ligne indique « statistics unavailable » et le site ne demande plus ses blocs (cela produisait une erreur 404 dans la console).
+- Les pages d'une monnaie, « My miner » et « Calculator » gardent le même contenu qu'avant.
+
+**Non fait** : le filtre par matériel (ASIC / GPU / CPU) de la maquette. Il demande de classer chaque algorithme par type de matériel, classement qui reste à établir.
+
+Essai du 12/12/2026 sur le laboratoire, Chrome sans affichage, à travers nginx en HTTPS : script `outils-labo/ui_site_check.py`, 31 contrôles réussis, aucune erreur de console. Il reprend les contrôles de `ui_charts_check.py` (pages, courbes, page mineur, calculateur égal au calcul refait à part, largeur d'un téléphone) et ajoute : les quatre compteurs comparés à l'API, une pastille et un bouton par monnaie, la mention « statistics unavailable », l'absence de texte français sur l'accueil, l'ancienne adresse `#mineur`, le fond sombre avec un système réglé en clair. Regardé sur captures : accueil (ordinateur et téléphone), page Bitcoin, « My miner » sur 30 jours.
+
+Limites de cet essai :
+
+- Le laboratoire avait été relancé après plusieurs jours d'arrêt : aucun mineur connecté, et les nœuds de test Ravencoin et Zcash ne redémarraient pas. Ces deux monnaies ont servi à vérifier le cas « statistics unavailable » ; les pages Ravencoin, Zcash (Sol/s) et le minage fusionné n'ont pas été revus dans ce style.
+- **Les scripts `ui_charts_check.py`, `ui_xmr_check.py`, `ui_progpow_check.py`, `ui_kaspa_check.py`, `ui_equihash_check.py` et `ui_check.py` attendent les textes français** : ils échouent sur cette version et n'ont pas été traduits. Les résultats qu'ils ont donnés, cités plus bas, valent pour la version française.
+- Un seul navigateur (Chrome). Non vu sur le serveur d'Olivier.
 
 ## Tests
 
@@ -157,7 +181,7 @@ Le site actuel fait environ 56 Ko au total, écrits pour ce modèle.
 - Pas de mise à jour instantanée par WebSocket (rafraîchissement toutes les 30 s).
 - Le motif des mouvements du solde est le texte de Miningcore, en anglais (par exemple « Reward for … shares for block … »).
 - La part du hashrate de la pool n'est pas affichée sur la page mineur quand le hashrate du mineur dépasse celui de la pool (les deux mesures ne sont pas prises au même instant).
-- Français uniquement.
+- Anglais uniquement, thème sombre uniquement.
 - Les liens vers les explorateurs de blocs sont ceux que fournit l'API ; en laboratoire ils pointent vers des transactions qui n'existent pas sur les vrais réseaux.
 - L'API répond par des zéros pour une adresse inconnue ; le site affiche alors « Aucune activité connue ».
 - Un seul navigateur testé (Chrome).
@@ -171,5 +195,5 @@ Deux blocs Litecoin n'ont pas été acceptés pendant la préparation des donné
 | Fichier | Rôle |
 | --- | --- |
 | `index.html` | Structure de la page. |
-| `style.css` | Apparence, thèmes clair et sombre, courbes. |
+| `style.css` | Apparence (un seul thème, sombre), courbes. |
 | `app.js` | Lecture de `site.json` et de l'API, pages, courbes, calculateur, mise à jour. |

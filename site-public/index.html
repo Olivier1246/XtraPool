@@ -1,30 +1,30 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>XtraPool</title>
-<meta name="claude:search" content="Site public d'une pool de minage : liste des monnaies minables en solo ou en PPLNS, statistiques de chaque pool, adresses de connexion des mineurs, derniers blocs et paiements, et suivi d'un mineur par son adresse. Tableau de bord sobre, en français.">
+<meta name="claude:search" content="Public site of a mining pool: the coins that can be mined solo or PPLNS, the statistics of each pool, the addresses miners connect to, recent blocks and payments, and the follow-up of a miner by wallet address. A dark dashboard, in English.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="top">
   <a class="brand" href="#" id="brand">XtraPool</a>
-  <nav aria-label="Navigation principale">
-    <a href="#" data-nav="home">Monnaies</a>
-    <a href="#mineur" data-nav="mineur">Mon mineur</a>
-    <a href="#calculateur" data-nav="calculateur">Calculateur</a>
+  <nav aria-label="Main navigation">
+    <a href="#" data-nav="home">Coins</a>
+    <a href="#miner" data-nav="miner">My miner</a>
+    <a href="#calculator" data-nav="calculator">Calculator</a>
   </nav>
 </header>
 <div id="banner" class="banner" hidden></div>
 <main id="view" aria-live="polite">
-  <p class="muted">Chargement…</p>
+  <p class="muted">Loading…</p>
 </main>
 <footer class="foot">
   <span id="updated" class="muted"></span>
 </footer>
-<noscript><p class="banner bad">Ce site a besoin de JavaScript pour afficher les statistiques de la pool.</p></noscript>
+<noscript><p class="banner bad">This site needs JavaScript to show the statistics of the pool.</p></noscript>
 <script src="app.js"></script>
 </body>
 </html>
