@@ -120,6 +120,7 @@ fn coin_defs(
                 "bitcoin" | "progpow" | "equihash" => Family::Bitcoin,
                 "cryptonote" => Family::Cryptonote,
                 "kaspa" => Family::Kaspa,
+                "zecnero" => Family::Zecnero,
                 _ => return None,
             };
             // Without its four address prefixes a Kaspa-family coin cannot be checked.
@@ -204,6 +205,10 @@ fn valid_address(family: Family, address: &str) -> bool {
         // The prefix and the checksum are checked once the node has named its network.
         return crate::kaspa::address_shape(address);
     }
+    if family == Family::Zecnero {
+        // A unified address; the node and the wallet say whether it is one of this network.
+        return crate::zecnero::address_shape(address);
+    }
     (20..=110).contains(&address.len()) && address.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
@@ -220,7 +225,8 @@ fn check_difficulties(
             "{label} : les difficultés doivent être positives, la minimale au plus égale à celle de départ."
         ));
     }
-    if family == Family::Cryptonote
+    // Zecnero pools use the Monero family's stratum dialect and its difficulty rules.
+    if matches!(family, Family::Cryptonote | Family::Zecnero)
         && [difficulty, min_difficulty]
             .iter()
             .any(|d| d.fract() != 0.0 || *d < 1.0 || *d > CRYPTONOTE_MAX_DIFFICULTY)
@@ -516,10 +522,62 @@ fn kaspa_pool(new: &NewCoin, id: &str, scheme: &str, mode: &Mode) -> Value {
     pool
 }
 
+/// A Zecnero pool (Miningcore `docs/zecnero.md`): the node without login, the wallet service
+/// with its token on its own entry. Timings, banning and variable-difficulty values are
+/// those of the Monero family, whose stratum dialect these pools speak.
+fn zecnero_pool(new: &NewCoin, prefix: &str, id: &str, scheme: &str, mode: &Mode) -> Value {
+    let mut daemons = vec![json!({"host": new.node.host, "port": new.node.port})];
+    if let Some(wallet) = &new.node.wallet {
+        daemons.push(json!({
+            "host": wallet.host, "port": wallet.port, "category": "wallet",
+            "password": wallet.password.clone().unwrap_or_default(),
+        }));
+    }
+    let mut pool = json!({
+        "id": id,
+        "enabled": true,
+        "coin": new.coin,
+        // Same value for the pools of one coin, so that they share their RandomX machines
+        // (256 MiB per key).
+        "randomXRealm": prefix,
+        "address": new.address,
+        "rewardRecipients": recipients(new),
+        "enableInternalStratum": true,
+        "blockRefreshInterval": 1000,
+        "jobRebroadcastTimeout": 0,
+        "clientConnectionTimeout": 600,
+        "vardiffIdleSweepInterval": 30,
+        "banning": {"enabled": true, "time": 600, "invalidPercent": 50, "checkThreshold": 50},
+        "ports": {
+            mode.port.to_string(): {
+                "listenAddress": new.listen,
+                "difficulty": mode.difficulty,
+                "name": id.to_uppercase(),
+                "varDiff": {
+                    "minDiff": mode.min_difficulty, "maxDiff": null,
+                    "targetTime": 15, "retargetTime": 90, "variancePercent": 30
+                }
+            }
+        },
+        "daemons": daemons,
+        "paymentProcessing": {
+            "enabled": true,
+            "minimumPayment": mode.minimum_payment,
+            "minimumConfirmations": crate::zecnero::DEFAULT_CONFIRMATIONS,
+            "payoutScheme": scheme
+        }
+    });
+    if scheme == "PPLNS" {
+        pool["paymentProcessing"]["payoutSchemeConfig"] = json!({"factor": new.pplns_factor});
+    }
+    pool
+}
+
 fn pool(new: &NewCoin, prefix: &str, id: &str, scheme: &str, mode: &Mode) -> Value {
     match new.family {
         Family::Cryptonote => return cryptonote_pool(new, prefix, id, scheme, mode),
         Family::Kaspa => return kaspa_pool(new, id, scheme, mode),
+        Family::Zecnero => return zecnero_pool(new, prefix, id, scheme, mode),
         Family::Bitcoin => {}
     }
     let mut daemon = json!({
@@ -758,6 +816,59 @@ pub fn credit_confirmations(added: &Added, coin: &str) -> Option<u64> {
 /// Writes the confirmations before credit of the form in every pool of `coin` that holds
 /// rewards: `minimumConfirmations` and `creditImmatureRewards`, both removed when the field
 /// is empty. Returns the line to report, none when nothing changed.
+/// Zecnero: confirmations before a block is credited, as written in the pools of the coin.
+pub fn zecnero_confirmations(added: &Added, coin: &str) -> u64 {
+    added
+        .pools
+        .iter()
+        .filter(|p| is_pool_of(p, coin))
+        .find_map(|p| {
+            p.get("paymentProcessing")
+                .and_then(|pp| pp.get("minimumConfirmations"))
+                .and_then(Value::as_u64)
+        })
+        .unwrap_or(u64::from(crate::zecnero::DEFAULT_CONFIRMATIONS))
+}
+
+/// Zecnero: writes the confirmations before a block is credited in every pool of the coin.
+/// An empty field changes nothing; under 21 is refused, as Miningcore would hold it at 21.
+pub fn set_zecnero_confirmations(
+    added: &mut Added,
+    coin: &str,
+    form: &HashMap<String, String>,
+) -> Result<Option<String>, String> {
+    let raw = form
+        .get(CREDIT_CONFIRMATIONS_FIELD)
+        .map(|v| v.trim())
+        .unwrap_or_default();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let floor = u64::from(crate::zecnero::MIN_CONFIRMATIONS);
+    let wanted = raw
+        .parse::<u64>()
+        .ok()
+        .filter(|n| (floor..=MAX_CREDIT_CONFIRMATIONS).contains(n))
+        .ok_or(format!(
+            "Confirmations avant de créditer un bloc : nombre entier de {floor} à {MAX_CREDIT_CONFIRMATIONS}."
+        ))?;
+    let was = zecnero_confirmations(added, coin);
+    if was == wanted {
+        return Ok(None);
+    }
+    for pool in added.pools.iter_mut().filter(|p| is_pool_of(p, coin)) {
+        if let Some(payments) = pool
+            .get_mut("paymentProcessing")
+            .and_then(Value::as_object_mut)
+        {
+            payments.insert("minimumConfirmations".into(), json!(wanted));
+        }
+    }
+    Ok(Some(format!(
+        "Confirmations avant de créditer un bloc : {was} → {wanted}."
+    )))
+}
+
 pub fn set_credit_confirmations(
     added: &mut Added,
     coin: &str,
@@ -1661,6 +1772,152 @@ mod tests {
         for pool in build_pools(&new, &pool_prefix(&all, "bitcoin-gold")) {
             assert!(pool.get("z-address").is_none());
             assert!(pool["blockRefreshInterval"] != 500);
+        }
+    }
+
+    const ZMR_COINS: &str = r#"{"zecnero":{"name":"Zecnero","symbol":"ZMR","family":"zecnero"},
+            "monero":{"name":"Monero","symbol":"XMR","family":"cryptonote"}}"#;
+    const ZMR_POOL: &str =
+        "nu1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpool";
+    const ZMR_FEE: &str =
+        "nu1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqfee";
+    const ZMR_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn zecnero_node() -> NodeAccess {
+        NodeAccess {
+            host: "192.168.0.40".into(),
+            port: 8732,
+            wallet: Some(crate::nodes::WalletAccess {
+                host: "192.168.0.40".into(),
+                port: 8735,
+                password: Some(ZMR_TOKEN.into()),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn zecnero_form() -> HashMap<String, String> {
+        form(&[
+            ("coin", "zecnero"),
+            ("address", ZMR_POOL),
+            ("fee_percent", "1"),
+            ("fee_address", ZMR_FEE),
+            ("listen", "*"),
+            ("solo", "on"),
+            ("solo_port", "3352"),
+            ("solo_diff", "25000"),
+            ("solo_mindiff", "10000"),
+            ("solo_minpay", "0,5"),
+            ("pplns", "on"),
+            ("pplns_port", "3351"),
+            ("pplns_diff", "7500"),
+            ("pplns_mindiff", "1000"),
+            ("pplns_minpay", "0,1"),
+            ("pplns_factor", "2"),
+        ])
+    }
+
+    #[test]
+    fn a_zecnero_form_gives_the_layout_miningcore_documents() {
+        let defs = parse_coin_defs(ZMR_COINS).unwrap();
+        assert_eq!(defs["zecnero"].family, Family::Zecnero);
+        assert_eq!(pool_prefix(&defs, "zecnero"), "zmr");
+        let empty = Model::from_base(&json!({"pools": []})).unwrap();
+        let new = from_form(&zecnero_form(), &defs, &empty, zecnero_node()).unwrap();
+        let pools = build_pools(&new, "zmr");
+        assert_eq!(pools.len(), 2);
+        let (solo, pplns) = (&pools[0], &pools[1]);
+        assert_eq!(solo["id"], "zmr-solo");
+        assert_eq!(pplns["id"], "zmr-pplns");
+        assert_eq!(pplns["coin"], "zecnero");
+        assert_eq!(pplns["address"], ZMR_POOL);
+        assert_eq!(pplns["randomXRealm"], "zmr");
+        assert_eq!(solo["randomXRealm"], "zmr");
+        assert_eq!(
+            pplns["rewardRecipients"],
+            json!([{"address": ZMR_FEE, "percentage": 1.0}])
+        );
+        // the node without login, then the wallet service with its token on its own entry
+        assert_eq!(
+            pplns["daemons"],
+            json!([{"host": "192.168.0.40", "port": 8732},
+                   {"host": "192.168.0.40", "port": 8735, "category": "wallet", "password": ZMR_TOKEN}])
+        );
+        let payments = &pplns["paymentProcessing"];
+        assert_eq!(payments["minimumConfirmations"], 30);
+        assert_eq!(payments["minimumPayment"], 0.1);
+        assert_eq!(payments["payoutScheme"], "PPLNS");
+        assert_eq!(payments["payoutSchemeConfig"], json!({"factor": 2.0}));
+        assert!(payments.get("walletPassword").is_none());
+        assert_eq!(solo["paymentProcessing"]["payoutScheme"], "SOLO");
+        // solo keeps rewards in the pool wallet like PPLNS: no direct coinbase payout
+        assert!(solo.get("soloCoinbasePayout").is_none());
+        assert_eq!(pplns["ports"]["3351"]["difficulty"], 7500.0);
+        assert_eq!(pplns["ports"]["3351"]["varDiff"]["minDiff"], 1000.0);
+        assert_eq!(solo["ports"]["3352"]["difficulty"], 25000.0);
+    }
+
+    #[test]
+    fn a_zecnero_form_is_checked() {
+        let defs = parse_coin_defs(ZMR_COINS).unwrap();
+        let empty = Model::from_base(&json!({"pools": []})).unwrap();
+        let with = |name: &str, value: &str| {
+            let mut f = zecnero_form();
+            f.insert(name.to_string(), value.to_string());
+            from_form(&f, &defs, &empty, zecnero_node())
+        };
+        assert!(with("address", ZMR_POOL).is_ok());
+        // the mining address is transparent: it is not where the pool is paid
+        assert!(with("address", "N1HRHZYKYbvooK4d7TkjV3ehuk6naCUu1eu").is_err());
+        assert!(with("fee_address", "N1HRHZYKYbvooK4d7TkjV3ehuk6naCUu1eu").is_err());
+        assert!(with("address", &ZMR_POOL.to_uppercase()).is_err());
+        // the Monero family's difficulty rules: whole numbers from 1
+        assert!(with("pplns_diff", "7500,5").is_err());
+        assert!(with("pplns_mindiff", "0,5").is_err());
+        assert!(with("direct_solo", "on").is_err());
+        // a wallet service is required
+        let mut node = zecnero_node();
+        node.wallet = None;
+        assert!(from_form(&zecnero_form(), &defs, &empty, node).is_err());
+    }
+
+    #[test]
+    fn zecnero_confirmations_are_read_and_set_never_under_twenty_one() {
+        let defs = parse_coin_defs(ZMR_COINS).unwrap();
+        let empty = Model::from_base(&json!({"pools": []})).unwrap();
+        let new = from_form(&zecnero_form(), &defs, &empty, zecnero_node()).unwrap();
+        let mut added = Added {
+            pools: build_pools(&new, "zmr"),
+            ..Default::default()
+        };
+        let typed =
+            |v: &str| HashMap::from([(CREDIT_CONFIRMATIONS_FIELD.to_string(), v.to_string())]);
+        assert_eq!(zecnero_confirmations(&added, "zecnero"), 30);
+        // empty or unchanged: nothing to do
+        assert_eq!(
+            set_zecnero_confirmations(&mut added, "zecnero", &typed("")),
+            Ok(None)
+        );
+        assert_eq!(
+            set_zecnero_confirmations(&mut added, "zecnero", &typed("30")),
+            Ok(None)
+        );
+        for refused in ["20", "6", "0", "abc", "21,5", "10001"] {
+            assert!(
+                set_zecnero_confirmations(&mut added, "zecnero", &typed(refused)).is_err(),
+                "{refused}"
+            );
+        }
+        assert_eq!(zecnero_confirmations(&added, "zecnero"), 30);
+        let line = set_zecnero_confirmations(&mut added, "zecnero", &typed(" 21 "))
+            .unwrap()
+            .unwrap();
+        assert!(line.contains("30 → 21"), "{line}");
+        for pool in &added.pools {
+            assert_eq!(pool["paymentProcessing"]["minimumConfirmations"], 21);
+            // not the Bitcoin-family setting
+            assert!(pool.get("minimumConfirmations").is_none());
+            assert!(pool.get("creditImmatureRewards").is_none());
         }
     }
 }

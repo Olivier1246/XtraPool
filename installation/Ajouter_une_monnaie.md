@@ -108,6 +108,15 @@ Le nœud doit avoir au moins un pair, sinon Miningcore n'ouvre pas les ports et 
 
 Joué sur le laboratoire avec les programmes officiels de Kaspa (rusty-kaspa 2.1.0, `kaspawallet` 0.12.23) sur une chaîne privée : blocs minés en solo et en PPLNS, paiements reçus par le portefeuille des mineurs et par l'adresse des frais. **À lire avant d'ouvrir une pool Kaspa** : `xtrapool-admin/README.md`, section « Kaspa et sa famille », pour ce qui a été constaté sur Miningcore (un paiement reporté au cycle suivant ; un arrêt complet de Miningcore après un paiement au résultat inconnu, dont la remise en route demande un terminal ; un comptage des parts à vérifier avant d'ouvrir un mode PPLNS au public).
 
+**Zecnero, depuis la page (ajouté le 13/12/2026 ; demande la version `xtrapool-4` de Miningcore)** :
+
+1. Sur la machine du nœud : `zecnerod` avec, dans `zecnerod.toml`, `enable_cookie_auth = false` sous `[rpc]` et `miner_address` sous `[mining]` (l'adresse donnée par `zecnero-wallet receive` du portefeuille de la pool) ; et le service de portefeuille `zecnero-wallet serve`, qui tient ouvert ce portefeuille.
+2. **Le port RPC du nœud permet de l'arrêter, et le service de portefeuille peut dépenser les fonds de la pool** : pare-feu de cette machine limité au serveur de la pool (ou à la passerelle) pour ces deux ports.
+3. Page d'administration, « Ajouter une monnaie », choisir Zecnero : adresse et port du nœud (8732), adresse et port du service de portefeuille (8735), jeton (contenu du fichier `.rpc-token` à côté du portefeuille), adresse de la pool (l'adresse unifiée « nu1… » donnée par `zecnero-wallet unified-address`, pas l'adresse de minage), frais, puis les modes.
+4. « Vérifier et ajouter » : le service interroge le nœud (travail en `rx/zecnero2`, pairs, adresses) et le service de portefeuille (jeton, adresse de la pool). Au moindre refus, rien n'est changé.
+
+Les blocs sont crédités après 30 confirmations, réglable de 21 à 10 000 dans « Difficultés ». Détail et essais : `xtrapool-admin/README.md`, section « Zecnero ». Joué sur le laboratoire sur une chaîne privée seulement.
+
 **Changer les difficultés d'une monnaie déjà ajoutée** : page d'administration, « Difficultés ». La monnaie n'a pas à être retirée ; Miningcore est redémarré.
 
 Joué sur le laboratoire avec Monero 0.18.3.1 sur une chaîne de test privée : blocs minés en solo et en PPLNS, soldes répartis, paiements reçus par les portefeuilles du mineur et des frais. Le laboratoire passe par un relais pour que Miningcore accepte cette chaîne privée ; détail et limites : `Service_administration_xtrapool-admin.md`, section « Monero et sa famille ».
@@ -142,9 +151,10 @@ Trois réglages sont à regarder, sinon rien n'est joignable depuis une autre ma
 
 - Une vraie seconde machine, un vrai lien Internet, un VPN.
 - Un nœud distant pour Litecoin et Dogecoin (même code côté Miningcore que Bitcoin, mais non joué), et le minage fusionné avec des nœuds sur deux machines différentes.
-- L'ajout par la page d'une monnaie autre que Bitcoin, Litecoin, Dogecoin, Ravencoin, Zcash (essai partiel), Monero et Kaspa, et l'ajout sur un vrai réseau (les essais sont sur des chaînes de test ; seuls Bitcoin et Monero ont été ajoutés sur leur vrai réseau, sur le serveur d'Olivier).
+- L'ajout par la page d'une monnaie autre que Bitcoin, Litecoin, Dogecoin, Ravencoin, Zcash (essai partiel), Monero, Kaspa et Zecnero, et l'ajout sur un vrai réseau (les essais sont sur des chaînes de test ; seuls Bitcoin et Monero ont été ajoutés sur leur vrai réseau, sur le serveur d'Olivier).
 - Une monnaie réelle définie depuis la page, et une pool complète sur une monnaie quark, c11, nist5 ou x15 (aucun nœud d'une telle monnaie sur le laboratoire).
 - Monero : le réseau de test public ; sur le vrai réseau, un bloc et un paiement (le travail et les parts y ont été constatés le 09/12/2026 sur le serveur d'Olivier). Un nœud et un service de portefeuille sur une autre machine : cet essai réel n'a pas relevé où ils tournent.
 - PostgreSQL sur une autre machine (le fork le prévoit, avec chiffrement : `docs/postgres-tls.md`).
 - Zcash et sa famille (equihash) : les parts, les blocs et les paiements, sur quelque réseau que ce soit ; les neuf monnaies autres que Zcash ; les programmes qui remplacent `zcashd`.
+- Zecnero : le réseau de test public et le réseau principal ; un nœud et un service de portefeuille sur une autre machine que la pool, derrière la passerelle.
 - Kaspa : le réseau principal, le réseau de test public, un vrai logiciel ou une vraie machine de minage, les 17 autres monnaies de la famille, une connexion chiffrée vers le nœud ou le service de portefeuille.
