@@ -400,6 +400,49 @@ Essais du 09/12/2026, sur un banc sans nœud ni Miningcore (`outils-labo/difficu
 
 **Utilisée sur le serveur d'Olivier le 09/12/2026**, d'après ses messages (aucun journal ni page de résultat relu) : difficulté de départ portée à 10 000 pour toutes les pools créées, Bitcoin et Monero. Le mineur Monero connecté ensuite a vu sa difficulté augmenter. C'est le premier constat que Miningcore redémarre avec des valeurs écrites par cette page et qu'un mineur les reçoit. Non précisé : les difficultés minimales, la durée du redémarrage. Aucun mineur Bitcoin n'a été signalé.
 
+## Confirmations avant de créditer un bloc
+
+Ajouté le 12/12/2026, à la demande d'Olivier : pouvoir créditer et payer les mineurs après quelques confirmations (6 sur Bitcoin), comme le font les grandes pools, au lieu d'attendre la maturité du bloc.
+
+### Ce que c'est, et ce que cela engage
+
+- **La règle du réseau ne change pas.** La récompense d'un bloc n'est dépensable qu'après sa maturité (100 blocs sur Bitcoin : `COINBASE_MATURITY` dans le code de Bitcoin Core ; vérifié le 12/12/2026 sur un nœud de test, qui refuse la dépense à 1, 6 et 99 confirmations et l'accepte à 100). Par défaut, Miningcore attend cette maturité avant de créditer le bloc aux mineurs (102 confirmations pour Bitcoin et Litecoin, 251 pour Dogecoin).
+- **Avec ce réglage, le bloc est crédité plus tôt et les mineurs sont payés avec d'autres fonds** : ceux que le portefeuille de la pool peut déjà dépenser (récompenses de blocs plus anciens, ou réserve déposée par l'exploitant). S'il n'y en a pas assez, le portefeuille refuse le paiement, les soldes sont conservés et Miningcore réessaie au cycle suivant.
+- **Le risque est pour la pool** : si un bloc déjà crédité devient orphelin, ce qui a été payé pour lui est perdu.
+
+### Dans Miningcore (copie de la pool, version `xtrapool-3`)
+
+Réglage de pool `creditImmatureRewards`, absent par défaut, à côté de `minimumConfirmations`. Quand il est à `true`, le bloc est crédité dès que le portefeuille lui donne `minimumConfirmations` confirmations, même si le portefeuille dit encore sa récompense « immature ». Le reste est inchangé : contrôles sur la réponse du portefeuille, et vérification séparée auprès du nœud que le bloc est bien dans la chaîne, à la bonne hauteur et à la bonne profondeur. Le montant crédité est ce que le bloc paie à l'adresse de la pool (le portefeuille n'annonce aucun crédit avant la maturité). Familles concernées : celles que Miningcore traite par ce même code (bitcoin, progpow, equihash). Détail : `docs/custodial-confirmation-policy.md` de la copie.
+
+### Dans la page « Difficultés »
+
+Pour chaque monnaie de ces familles ajoutée depuis la page et ayant une pool qui détient les récompenses (toutes sauf le solo direct) : un champ « Confirmations avant de créditer un bloc ».
+
+- Vide : comportement de Miningcore (maturité du réseau). Un nombre entier de 1 à 10 000 : écrit `minimumConfirmations` et `creditImmatureRewards` dans les pools de la monnaie qui détiennent les récompenses ; vider le champ retire les deux.
+- Le champ n'est proposé que si le Miningcore installé est en version `xtrapool-3` ou suivante ; sinon la page dit comment le mettre à jour.
+- Repères d'Olivier, rappelés dans la page : 6 pour des blocs de 10 minutes ou plus, 15 entre 5 et 10 minutes, 20 entre 2 et 5 minutes, 30 en dessous de 2 minutes. La page ne connaît pas la durée d'un bloc de chaque monnaie : le nombre est à saisir.
+- Appliquer redémarre Miningcore, comme pour les difficultés.
+
+### Essais du 12/12/2026
+
+Tests de Miningcore : 15 cas ajoutés à sa suite (`CustodialConfirmation_CreditImmatureRewards_*`) ; les 245 tests du gestionnaire de paiement de la famille Bitcoin réussissent. L'essai du laboratoire ci-dessous a été fait avec la modification compilée sur la base `xtrapool-1` ; reportée ensuite sur la base `xtrapool-2` pour devenir `xtrapool-3`, elle y passe les mêmes 245 tests mais n'a pas été rejouée sur le laboratoire.
+
+Sur le laboratoire, à travers nginx, Litecoin sur une chaîne privée, pool PPLNS, Miningcore compilé avec la modification :
+
+| Essai | Résultat |
+| --- | --- |
+| Saisies 0, 6.5, « abc », 10001 ; champ envoyé pour Monero | Refusées, rien de changé |
+| Champ vide | « Aucun changement » |
+| 6 pour Litecoin | Appliqué en 13,9 s ; `minimumConfirmations` 6 et `creditImmatureRewards` dans la pool PPLNS de Litecoin, rien dans les pools Bitcoin |
+| 3 blocs trouvés par deux mineurs, puis 8 à 10 blocs de plus sur la chaîne | Les 3 blocs passent à « confirmé » avec 9, 10 et 11 confirmations, leur récompense étant encore « immature » pour le portefeuille ; 25 LTC chacun |
+| Soldes | 24,75 LTC par bloc aux mineurs et 0,25 LTC aux frais (1 %), mêmes règles qu'à la maturité |
+| Paiement | Une transaction, envoyée au même cycle depuis les fonds dépensables du portefeuille : 61,875 et 12,375 LTC aux mineurs, 0,75 LTC aux frais, total 74,25 LTC, lus dans le portefeuille du nœud |
+| Portefeuille sans fonds dépensables (pool Bitcoin du laboratoire, sans ce réglage) | Paiement refusé par le portefeuille (code −6) à chaque cycle, soldes conservés, Miningcore continue |
+
+**Non essayé** : un bloc qui devient orphelin après avoir été crédité ; Bitcoin, Dogecoin et les familles progpow et equihash avec ce réglage (même code, non joué) ; le minage fusionné ; un vrai réseau ; la page pilotée par des clics. Le premier Miningcore compilé avec la modification lisait la récompense dans la fiche du bloc, vide tant qu'il est en attente : l'essai sur le laboratoire l'a montré, et le montant est maintenant lu dans ce que le bloc paie à l'adresse de la pool.
+
+**Incident du laboratoire pendant l'essai** : après le remplacement du programme de Miningcore pendant qu'il tournait, son redémarrage a été refusé (« A durable payout-manager ownership marker remains ») ; remise en route par la procédure du fork (`--recover-payout-ownership`). Sur un serveur, le script d'installation arrête Miningcore avant de remplacer son programme.
+
 ## Accès aux nœuds des monnaies
 
 Page « Accès aux nœuds » (`/admin/nodes`), ajoutée le 08/12/2026 : pour chaque monnaie, adresse du nœud, port RPC, identifiant, mot de passe, connexion chiffrée ou non, et annonce des blocs par ZMQ. Plus besoin de modifier un fichier pour pointer une monnaie vers un nœud du réseau local ou d'Internet.
@@ -442,7 +485,7 @@ Mesures complémentaires du même jour, pendant les essais d'ajout de monnaie : 
 ## Compilation
 
 ```bash
-cargo test                # 81 tests, plus un essai réservé au laboratoire (`-- --ignored live`)
+cargo test                # 83 tests, plus un essai réservé au laboratoire (`-- --ignored live`)
 cargo build --release     # binaire : target/release/xtrapool-admin
 ```
 

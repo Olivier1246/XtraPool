@@ -1822,6 +1822,7 @@ async fn coin_difficulty_page(AxumState(app): AxumState<Shared>, headers: Header
         if fields.is_empty() {
             continue;
         }
+        fields.push_str(&credit_confirmations_fieldset(&app, &defs, &added, &coin));
         let hint = match coins::family_of(&defs, &coin) {
             Family::Cryptonote => "Famille Monero : nombres entiers, de 1 à 42 524 428. Une difficulté de 1 vaut un seul hachage : à sa connexion, un mineur envoie autant de parts par seconde que son nombre de hachages par seconde divisé par la difficulté de départ. Trop basse, il en envoie plus que Miningcore n'en traite et sa connexion est coupée. Valeurs de l'exemple Monero de Miningcore : 7 500 (minimale 1 000) pour de petites machines, 25 000 (10 000) pour des machines moyennes, 200 000 (100 000) pour de grosses machines.",
             Family::Bitcoin => "À sa connexion, un mineur envoie d'autant plus de parts par seconde que la difficulté de départ est basse : la choisir d'après les machines attendues.",
@@ -1850,6 +1851,47 @@ La difficulté de départ est celle qu'un mineur reçoit à sa connexion. L'ajus
 {forms}"#
     );
     page("Difficultés", &body).into_response()
+}
+
+/// Whether the confirmations before credit can be set for `coin`: a Bitcoin-like coin with
+/// a pool that holds rewards, on a Miningcore copy that knows the setting.
+fn credit_confirmations_offered(
+    app: &Shared,
+    defs: &BTreeMap<String, coins::CoinDef>,
+    added: &coins::Added,
+    coin: &str,
+) -> Result<(), &'static str> {
+    if coins::family_of(defs, coin) != Family::Bitcoin || !coins::has_held_pools(added, coin) {
+        return Err("");
+    }
+    match define::miningcore_version(&app.settings) {
+        Some(v) if v >= coins::CREDIT_CONFIRMATIONS_SINCE => Ok(()),
+        _ => Err(
+            r#"<p class="muted">Confirmations avant de créditer un bloc : ce réglage demande la version xtrapool-3 de Miningcore (mise à jour : <code>sudo installation/install.sh --upgrade-miningcore</code>). En attendant, les blocs sont crédités à la maturité du réseau.</p>"#,
+        ),
+    }
+}
+
+fn credit_confirmations_fieldset(
+    app: &Shared,
+    defs: &BTreeMap<String, coins::CoinDef>,
+    added: &coins::Added,
+    coin: &str,
+) -> String {
+    match credit_confirmations_offered(app, defs, added, coin) {
+        Err(note) => note.to_string(),
+        Ok(()) => format!(
+            r#"<fieldset><legend>Confirmations avant de créditer un bloc</legend>
+<p><label>Nombre de confirmations (vide : attendre la maturité du réseau)<br><input type="text" name="{name}" value="{value}" inputmode="numeric" maxlength="5"></label></p>
+<p class="muted">Vide, un bloc trouvé est crédité aux mineurs quand sa récompense devient dépensable (100 blocs sur Bitcoin : règle du réseau, que Miningcore suit par défaut).<br>
+Avec un nombre, les pools de cette monnaie qui détiennent les récompenses créditent les mineurs dès ce nombre de confirmations. Les paiements partent alors des fonds que le portefeuille de la pool peut déjà dépenser ; s'il n'y en a pas assez, ils attendent. <strong>Si un bloc déjà crédité devient orphelin, la perte est pour la pool.</strong><br>
+Repères : 6 pour des blocs de 10 minutes ou plus, 15 entre 5 et 10 minutes, 20 entre 2 et 5 minutes, 30 en dessous de 2 minutes. Le solo direct n'est pas concerné.</p></fieldset>"#,
+            name = coins::CREDIT_CONFIRMATIONS_FIELD,
+            value = coins::credit_confirmations(added, coin)
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+        ),
+    }
 }
 
 async fn coin_difficulty_save(
@@ -1901,7 +1943,7 @@ async fn coin_difficulty_save(
         return refused("Cette monnaie n'a pas été ajoutée depuis cette page : ses difficultés ne se modifient pas ici.");
     }
     let mut wanted_added = added.clone();
-    let changed = match coins::set_difficulties(
+    let mut changed = match coins::set_difficulties(
         &mut wanted_added,
         &coin,
         coins::family_of(&defs, &coin),
@@ -1910,12 +1952,24 @@ async fn coin_difficulty_save(
         Ok(lines) => lines,
         Err(e) => return refused(&format!("{e} Rien n'a été changé.")),
     };
+    // Read only where the page offers the field: elsewhere it is not part of the form.
+    if credit_confirmations_offered(&app, &defs, &added, &coin).is_ok() {
+        match coins::set_credit_confirmations(&mut wanted_added, &coin, &form) {
+            Ok(line) => changed.extend(line),
+            Err(e) => return refused(&format!("{e} Rien n'a été changé.")),
+        }
+    } else if form
+        .get(coins::CREDIT_CONFIRMATIONS_FIELD)
+        .is_some_and(|v| !v.trim().is_empty())
+    {
+        return refused("Les confirmations avant de créditer un bloc ne se règlent pas pour cette monnaie avec le Miningcore installé. Rien n'a été changé.");
+    }
     if changed.is_empty() {
         return message_page(
             StatusCode::OK,
             "Aucun changement",
             "ok",
-            "Les difficultés saisies sont celles en place. Rien n'a été modifié.",
+            "Les valeurs saisies sont celles en place. Rien n'a été modifié.",
         );
     }
     // Saved first, as for the other changes; put back if Miningcore does not come up.
@@ -1955,9 +2009,9 @@ async fn coin_difficulty_save(
         match coins::save_added(&app.settings, &added) {
             Ok(()) => outcome
                 .steps
-                .push("Difficultés précédentes rétablies.".to_string()),
+                .push("Réglages précédents rétablis.".to_string()),
             Err(e) => outcome.steps.push(format!(
-                "ATTENTION : les nouvelles difficultés sont restées enregistrées alors que le changement a échoué ({e})."
+                "ATTENTION : les nouveaux réglages sont restés enregistrés alors que le changement a échoué ({e})."
             )),
         }
     }

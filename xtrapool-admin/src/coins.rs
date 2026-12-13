@@ -723,9 +723,178 @@ pub fn set_difficulties(
     Ok(changed)
 }
 
+// ------------------------------------------------------------ confirmations before credit
+
+/// First version of the pool's Miningcore copy that knows `creditImmatureRewards`.
+pub const CREDIT_CONFIRMATIONS_SINCE: u32 = 3;
+pub const MAX_CREDIT_CONFIRMATIONS: u64 = 10_000;
+pub const CREDIT_CONFIRMATIONS_FIELD: &str = "credit_confirmations";
+
+/// A pool that receives the block rewards and pays the miners afterwards (every pool but a
+/// direct solo one).
+fn holds_rewards(pool: &Value) -> bool {
+    pool.get("soloCoinbasePayout").and_then(Value::as_bool) != Some(true)
+}
+
+/// Whether `coin` has, among the pools added from the page, one that holds rewards.
+pub fn has_held_pools(added: &Added, coin: &str) -> bool {
+    added
+        .pools
+        .iter()
+        .any(|p| is_pool_of(p, coin) && holds_rewards(p))
+}
+
+/// Confirmations after which the pools of `coin` credit a block before its reward can be
+/// spent; `None` when they wait for the maturity of the network.
+pub fn credit_confirmations(added: &Added, coin: &str) -> Option<u64> {
+    added
+        .pools
+        .iter()
+        .filter(|p| is_pool_of(p, coin) && holds_rewards(p))
+        .filter(|p| p.get("creditImmatureRewards").and_then(Value::as_bool) == Some(true))
+        .find_map(|p| p.get("minimumConfirmations").and_then(Value::as_u64))
+}
+
+/// Writes the confirmations before credit of the form in every pool of `coin` that holds
+/// rewards: `minimumConfirmations` and `creditImmatureRewards`, both removed when the field
+/// is empty. Returns the line to report, none when nothing changed.
+pub fn set_credit_confirmations(
+    added: &mut Added,
+    coin: &str,
+    form: &HashMap<String, String>,
+) -> Result<Option<String>, String> {
+    let raw = form
+        .get(CREDIT_CONFIRMATIONS_FIELD)
+        .map(|v| v.trim())
+        .unwrap_or_default();
+    let wanted = if raw.is_empty() {
+        None
+    } else {
+        Some(
+            raw.parse::<u64>()
+                .ok()
+                .filter(|n| (1..=MAX_CREDIT_CONFIRMATIONS).contains(n))
+                .ok_or(format!(
+                    "Confirmations avant de créditer un bloc : nombre entier de 1 à {MAX_CREDIT_CONFIRMATIONS}, ou champ vide."
+                ))?,
+        )
+    };
+    if !has_held_pools(added, coin) {
+        return match wanted {
+            None => Ok(None),
+            Some(_) => Err("Cette monnaie n'a pas de pool qui détient les récompenses : il n'y a pas de bloc à créditer.".into()),
+        };
+    }
+    let was = credit_confirmations(added, coin);
+    if was == wanted {
+        return Ok(None);
+    }
+    for pool in added
+        .pools
+        .iter_mut()
+        .filter(|p| is_pool_of(p, coin) && holds_rewards(p))
+    {
+        let Some(map) = pool.as_object_mut() else {
+            continue;
+        };
+        match wanted {
+            Some(n) => {
+                map.insert("minimumConfirmations".into(), json!(n));
+                map.insert("creditImmatureRewards".into(), json!(true));
+            }
+            None => {
+                map.remove("minimumConfirmations");
+                map.remove("creditImmatureRewards");
+            }
+        }
+    }
+    let text = |v: Option<u64>| match v {
+        Some(n) => n.to_string(),
+        None => "maturité du réseau".to_string(),
+    };
+    Ok(Some(format!(
+        "Confirmations avant de créditer un bloc : {} → {}.",
+        text(was),
+        text(wanted)
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmations_before_credit_are_written_only_in_pools_that_hold_rewards() {
+        let mut added = Added {
+            pools: vec![
+                json!({"id": "btc-solo", "coin": "bitcoin", "soloCoinbasePayout": true}),
+                json!({"id": "btc-pplns", "coin": "bitcoin"}),
+                json!({"id": "ltc-solo", "coin": "litecoin", "soloCoinbasePayout": false}),
+                json!({"id": "ltc-pplns", "coin": "litecoin"}),
+            ],
+            ..Added::default()
+        };
+        let form =
+            |v: &str| HashMap::from([(CREDIT_CONFIRMATIONS_FIELD.to_string(), v.to_string())]);
+        assert_eq!(credit_confirmations(&added, "bitcoin"), None);
+        assert_eq!(
+            set_credit_confirmations(&mut added, "bitcoin", &form("")).unwrap(),
+            None
+        );
+
+        let line = set_credit_confirmations(&mut added, "bitcoin", &form(" 6 ")).unwrap();
+        assert_eq!(
+            line.as_deref(),
+            Some("Confirmations avant de créditer un bloc : maturité du réseau → 6.")
+        );
+        assert!(added.pools[0].get("minimumConfirmations").is_none());
+        assert!(added.pools[0].get("creditImmatureRewards").is_none());
+        assert_eq!(added.pools[1]["minimumConfirmations"], 6);
+        assert_eq!(added.pools[1]["creditImmatureRewards"], true);
+        assert!(added.pools[3].get("minimumConfirmations").is_none());
+        assert_eq!(credit_confirmations(&added, "bitcoin"), Some(6));
+        assert_eq!(
+            set_credit_confirmations(&mut added, "bitcoin", &form("6")).unwrap(),
+            None
+        );
+
+        set_credit_confirmations(&mut added, "litecoin", &form("15")).unwrap();
+        assert_eq!(added.pools[2]["minimumConfirmations"], 15);
+        assert_eq!(added.pools[3]["creditImmatureRewards"], true);
+
+        let line = set_credit_confirmations(&mut added, "bitcoin", &form("")).unwrap();
+        assert_eq!(
+            line.as_deref(),
+            Some("Confirmations avant de créditer un bloc : 6 → maturité du réseau.")
+        );
+        assert!(added.pools[1].get("minimumConfirmations").is_none());
+        assert!(added.pools[1].get("creditImmatureRewards").is_none());
+
+        for bad in ["0", "-1", "6.5", "six", "10001"] {
+            assert!(
+                set_credit_confirmations(&mut added, "bitcoin", &form(bad)).is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(added.pools[1].get("minimumConfirmations"), None);
+    }
+
+    #[test]
+    fn a_coin_mined_only_in_direct_solo_has_no_block_to_credit() {
+        let mut added = Added {
+            pools: vec![json!({"id": "btc-solo", "coin": "bitcoin", "soloCoinbasePayout": true})],
+            ..Added::default()
+        };
+        let form =
+            |v: &str| HashMap::from([(CREDIT_CONFIRMATIONS_FIELD.to_string(), v.to_string())]);
+        assert!(!has_held_pools(&added, "bitcoin"));
+        assert_eq!(
+            set_credit_confirmations(&mut added, "bitcoin", &form("")).unwrap(),
+            None
+        );
+        assert!(set_credit_confirmations(&mut added, "bitcoin", &form("6")).is_err());
+        assert!(added.pools[0].get("minimumConfirmations").is_none());
+    }
 
     fn defs() -> BTreeMap<String, CoinDef> {
         parse_coin_defs(
