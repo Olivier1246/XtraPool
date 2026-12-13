@@ -13,6 +13,7 @@ mod kaspa;
 mod nodes;
 mod ops;
 mod rules;
+mod zecnero;
 
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
@@ -663,6 +664,18 @@ async fn nodes_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Re
             }
         };
         let fields = match &node.wallet {
+            Some(wallet) if family == Family::Zecnero => format!(
+                r#"<p><label>Adresse du nœud (nom ou adresse IP)<br><input type="text" name="host" value="{host}" required maxlength="253"></label></p>
+<p><label>Port RPC du nœud<br><input type="text" name="port" value="{port}" required inputmode="numeric" maxlength="5"></label></p>
+<p><label>Adresse du service de portefeuille<br><input type="text" name="wallet_host" value="{wallet_host}" required maxlength="253"></label></p>
+<p><label>Port du service de portefeuille<br><input type="text" name="wallet_port" value="{wallet_port}" required inputmode="numeric" maxlength="5"></label></p>
+<p><label>Jeton du service de portefeuille<br><input type="password" name="wallet_token" placeholder="inchangé si laissé vide" maxlength="256" autocomplete="new-password"></label></p>
+<p class="muted">Zecnero : le nœud est joint sans identifiant (<code>enable_cookie_auth = false</code>), le service de portefeuille avec son jeton. Les deux ports ne doivent être joignables que par ce serveur.</p>"#,
+                host = esc(&node.host),
+                port = port(node.port),
+                wallet_host = esc(&wallet.host),
+                wallet_port = port(wallet.port),
+            ),
             Some(wallet) if family == Family::Kaspa => format!(
                 r#"<p><label>Adresse du nœud (nom ou adresse IP)<br><input type="text" name="host" value="{host}" required maxlength="253"></label></p>
 <p><label>Port gRPC du nœud<br><input type="text" name="port" value="{port}" required inputmode="numeric" maxlength="5"></label></p>
@@ -719,6 +732,7 @@ async fn nodes_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Re
 Le mot de passe enregistré n'est jamais affiché.<br>
 Pour Monero et sa famille, le portefeuille est un service à part, et ni lui ni le nœud ne peuvent être protégés par leur option <code>--rpc-login</code> : Miningcore ne sait pas s'y identifier. Ils ne doivent être joignables que par ce serveur.<br>
 Pour Kaspa et sa famille, le portefeuille est aussi un service à part ; Miningcore joint les deux programmes sans identifiant, et envoie le mot de passe du portefeuille au service de portefeuille à chaque paiement. Ils ne doivent être joignables que par ce serveur.<br>
+Pour Zecnero, le portefeuille est aussi un service à part (<code>zecnero-wallet serve</code>) ; Miningcore joint le nœud sans identifiant et le service de portefeuille avec son jeton, qui n'est jamais affiché. Le port du nœud permet de l'arrêter, le service de portefeuille peut dépenser les fonds de la pool : ils ne doivent être joignables que par ce serveur.<br>
 « Vérifier et appliquer » interroge d'abord le nœud ; s'il ne répond pas, rien n'est changé.
 Sinon Miningcore est redémarré, ce qui <strong>déconnecte tous les mineurs, de quelques secondes à une minute environ</strong>, puis contrôlé ; en cas d'échec, l'accès précédent est rétabli.
 Avec une connexion chiffrée, le certificat du nœud doit être reconnu par ce serveur.</div>
@@ -817,6 +831,12 @@ async fn nodes_save(
             kaspa_access_check(&node, &services, &address)
                 .await
                 .map(|(steps, _)| steps.join(" "))
+        }
+        Family::Zecnero => {
+            let address = nodes::pool_address(&current_base, &model, &coin).unwrap_or_default();
+            zecnero::access_check(&node, &address)
+                .await
+                .map(|steps| steps.join(" "))
         }
     };
     let probe_step = match probed {
@@ -1028,6 +1048,48 @@ async fn monero_checks(new: &coins::NewCoin) -> Result<Vec<String>, String> {
     Ok(steps)
 }
 
+/// The checks of a Zecnero coin before it is added: the addresses are unified addresses
+/// of the node's network, the wallet can pay the fee address, and node and wallet service
+/// pass the checks of an access change.
+async fn zecnero_checks(new: &coins::NewCoin) -> Result<Vec<String>, String> {
+    let wallet = new
+        .node
+        .wallet
+        .as_ref()
+        .ok_or("service de portefeuille non renseigné")?;
+    // The addresses first: a typing mistake is told apart from a wallet that lacks the address.
+    if !zecnero::unified_address(&new.node, &new.address).await? {
+        return Err(
+            "l'adresse de la pool n'est pas une adresse unifiée du réseau de ce nœud".into(),
+        );
+    }
+    let mut steps = zecnero::access_check(&new.node, &new.address).await?;
+    if let Some(fee_address) = &new.fee_address {
+        if !zecnero::unified_address(&new.node, fee_address).await? {
+            return Err(
+                "l'adresse des frais n'est pas une adresse unifiée du réseau de ce nœud".into(),
+            );
+        }
+        let check = zecnero::wallet_address(wallet, fee_address).await?;
+        if !check.payable {
+            return Err(format!(
+                "le portefeuille ne pourrait pas payer l'adresse des frais ({})",
+                if check.reason.is_empty() {
+                    "raison non précisée"
+                } else {
+                    &check.reason
+                }
+            ));
+        }
+        steps.push(
+            "Adresse de la pool et adresse des frais : adresses unifiées de ce réseau.".into(),
+        );
+    } else {
+        steps.push("Adresse de la pool : adresse unifiée de ce réseau.".into());
+    }
+    Ok(steps)
+}
+
 /// The "add a coin" pages. Without a coin in `values`: the choice of the coin. With one:
 /// the form of its family. `values` refills what was typed when the form comes back with
 /// an error; the RPC password is never sent back.
@@ -1088,11 +1150,11 @@ fn coin_form(
         let body = format!(
             r#"<header><h1>Ajouter une monnaie</h1><p><a href="/admin/">Retour</a></p></header>
 {error}
-<div class="note">Monnaies proposées : celles des familles « bitcoin » (Bitcoin, Litecoin, Dogecoin et leurs dérivés), « progpow » (Ravencoin, Firo et leurs dérivés), « cryptonote » (Monero et ses dérivés) et « kaspa » (Kaspa et ses dérivés) de Miningcore, minées séparément. Le minage fusionné n'est pas créé ici.<br>
-Essayées sur le laboratoire : Bitcoin, Litecoin, Dogecoin, Ravencoin, Monero et Kaspa.<br>
+<div class="note">Monnaies proposées : celles des familles « bitcoin » (Bitcoin, Litecoin, Dogecoin et leurs dérivés), « progpow » (Ravencoin, Firo et leurs dérivés), « cryptonote » (Monero et ses dérivés), « kaspa » (Kaspa et ses dérivés) et « zecnero » de Miningcore, minées séparément. Le minage fusionné n'est pas créé ici.<br>
+Essayées sur le laboratoire : Bitcoin, Litecoin, Dogecoin, Ravencoin, Monero, Kaspa et Zecnero. Zecnero demande la version xtrapool-4 de Miningcore : avant elle, il n'est pas dans cette liste.<br>
 Une monnaie absente de cette liste mais qui fonctionne comme l'une d'elles se déclare d'abord dans <a href="/admin/coins/define">Définir une monnaie</a>.</div>
 <form method="get" action="/admin/coins/new">
-<p><label>Monnaie<br><select name="coin" required><option value="">— choisir —</option>{defined}{bitcoin}{progpow}{equihash}{cryptonote}{kaspa}</select></label></p>
+<p><label>Monnaie<br><select name="coin" required><option value="">— choisir —</option>{defined}{bitcoin}{progpow}{equihash}{cryptonote}{kaspa}{zecnero}</select></label></p>
 <p class="row"><button type="submit">Continuer</button></p>
 </form>"#,
             defined = group(None, "Monnaies définies ici"),
@@ -1100,6 +1162,7 @@ Une monnaie absente de cette liste mais qui fonctionne comme l'une d'elles se d�
             progpow = group(Some("progpow"), "Famille Ravencoin (progpow)"),
             cryptonote = group(Some("cryptonote"), "Famille Monero (cryptonote)"),
             kaspa = group(Some("kaspa"), "Famille Kaspa"),
+            zecnero = group(Some("zecnero"), "Zecnero"),
             equihash = group(Some("equihash"), "Famille Zcash (equihash)"),
         );
         return page("Ajouter une monnaie", &body).into_response();
@@ -1138,9 +1201,14 @@ Une monnaie absente de cette liste mais qui fonctionne comme l'une d'elles se d�
         "Mode PPLNS",
         &format!(
             r#"<p><label>Fenêtre PPLNS (facteur)<br><input type="text" name="pplns_factor" value="{}" inputmode="decimal" maxlength="10"></label>
-<span class="muted">{} est la valeur de l'exemple de Miningcore pour cette famille.</span></p>"#,
+<span class="muted">{} est la valeur de l'exemple {}.</span></p>"#,
             or("pplns_factor", pplns_example),
             pplns_example.replace('.', ","),
+            if def.family == Family::Zecnero {
+                "Monero de Miningcore"
+            } else {
+                "de Miningcore pour cette famille"
+            },
         ),
     );
     let (note, access, address_label, address_hint, mining_hint) = match def.family {
@@ -1221,6 +1289,31 @@ Le nœud doit être lancé avec son index UTXO (pour Kaspa : option <code>--utxo
             "Avec son préfixe, par exemple « kaspa:… ». Pour Kaspa, le portefeuille en donne une par <code>kaspawallet new-address</code>.",
             r#"<p class="muted">Valeurs de l'exemple Kaspa de Miningcore : difficulté de départ 4 (minimale 2) sur un port, 256 (minimale 128) sur un port à haute difficulté.</p>"#,
         ),
+        Family::Zecnero => (
+            "« Vérifier et ajouter » interroge d'abord le nœud et le service de portefeuille ; au moindre refus, rien n'est changé.<br>
+<strong>Le nœud est joint sans identifiant</strong> : <code>zecnerod</code> n'en a pas de fixe, il doit tourner avec <code>enable_cookie_auth = false</code>. Son port RPC permet de l'arrêter, et le service de portefeuille peut dépenser les fonds de la pool : <strong>ces deux ports ne doivent être joignables que par ce serveur</strong> (pare-feu de la machine du nœud).<br>
+Chaque bloc paie l'adresse de minage réglée dans le nœud (<code>miner_address</code>) : ce doit être celle du portefeuille de la pool.".to_string(),
+            format!(
+                r#"<h2>Nœud de la monnaie</h2>
+<p><label>Adresse du nœud (nom ou adresse IP)<br><input type="text" name="host" value="{host}" required maxlength="253"></label></p>
+<p><label>Port RPC du nœud<br><input type="text" name="port" value="{port}" required inputmode="numeric" maxlength="5"></label>
+<span class="muted">8732 sur le réseau principal.</span></p>
+<h2>Service de portefeuille</h2>
+<p class="muted">Programme séparé du nœud (<code>zecnero-wallet serve</code>), qui tient ouvert le portefeuille de la pool, protège les pièces minées et paie les mineurs.</p>
+<p><label>Adresse du service de portefeuille<br><input type="text" name="wallet_host" value="{wallet_host}" required maxlength="253"></label></p>
+<p><label>Port du service de portefeuille<br><input type="text" name="wallet_port" value="{wallet_port}" required inputmode="numeric" maxlength="5"></label>
+<span class="muted">8735 sur le réseau principal.</span></p>
+<p><label>Jeton du service de portefeuille<br><input type="password" name="wallet_token" required maxlength="256" autocomplete="new-password"></label>
+<span class="muted">Le contenu du fichier <code>.rpc-token</code> créé à côté du portefeuille. Il est vérifié auprès du service, puis écrit dans la configuration de Miningcore. Qui le détient peut dépenser les fonds de la pool.</span></p>"#,
+                host = value("host"),
+                port = value("port"),
+                wallet_host = value("wallet_host"),
+                wallet_port = value("wallet_port"),
+            ),
+            "Adresse de la pool (l'adresse unifiée du portefeuille ouvert par le service)",
+            "Elle commence par « nu1 » et se lit avec <code>zecnero-wallet unified-address</code>. Ce n'est pas l'adresse de minage (« N1… »), qui va dans <code>zecnerod.toml</code>. L'adresse des frais, s'il y en a, est aussi une adresse unifiée. Les mineurs se connectent avec leur propre adresse unifiée.",
+            r#"<p class="muted">Les difficultés sont des nombres entiers, de 1 à 42 524 428, comme pour la famille Monero : une difficulté de 1 vaut un seul hachage, et une difficulté de départ trop basse fait envoyer au mineur plus de parts que Miningcore n'en traite. Valeurs de l'exemple Monero de Miningcore, RandomX aussi : 7 500 (minimale 1 000) pour de petites machines, 25 000 (10 000) pour des machines moyennes. Les blocs sont crédités après 30 confirmations (réglable ensuite, page « Difficultés »).</p>"#,
+        ),
     };
     let body = format!(
         r#"<header><h1>Ajouter une monnaie</h1><p><a href="/admin/">Retour</a></p></header>
@@ -1234,11 +1327,11 @@ Si tous les contrôles passent, Miningcore est redémarré, ce qui <strong>déco
 <p>{name} ({symbol}) — {coin} · <a href="/admin/coins/new">changer de monnaie</a></p>
 {access}
 <h2>Adresses</h2>
-<p><label>{address_label}<br><input type="text" name="address" value="{address}" required maxlength="110" autocomplete="off"></label><br>
+<p><label>{address_label}<br><input type="text" name="address" value="{address}" required maxlength="{address_max}" autocomplete="off"></label><br>
 <span class="muted">{address_hint}</span></p>
 {shielded}
 <p><label>Frais de la pool, en %<br><input type="text" name="fee_percent" value="{fee_percent}" required inputmode="decimal" maxlength="8"></label></p>
-<p><label>Adresse qui reçoit les frais (obligatoire si les frais ne sont pas nuls)<br><input type="text" name="fee_address" value="{fee_address}" maxlength="110" autocomplete="off"></label></p>
+<p><label>Adresse qui reçoit les frais (obligatoire si les frais ne sont pas nuls)<br><input type="text" name="fee_address" value="{fee_address}" maxlength="{address_max}" autocomplete="off"></label></p>
 <h2>Minage</h2>
 <p><label>Adresse d'écoute des ports de minage<br><input type="text" name="listen" value="{listen}" required maxlength="253"></label>
 <span class="muted">« * » : toutes les adresses de ce serveur.</span></p>
@@ -1262,6 +1355,12 @@ Si tous les contrôles passent, Miningcore est redémarré, ce qui <strong>déco
         },
         fee_percent = value("fee_percent"),
         fee_address = value("fee_address"),
+        // A unified address is longer than the addresses of the other families.
+        address_max = if def.family == Family::Zecnero {
+            512
+        } else {
+            110
+        },
         listen = or("listen", "*"),
     );
     page("Ajouter une monnaie", &body).into_response()
@@ -1385,6 +1484,11 @@ async fn coin_new_save(
     let mut first_steps = Vec::new();
     if new.family == Family::Cryptonote {
         match monero_checks(&new).await {
+            Ok(steps) => first_steps = steps,
+            Err(e) => return back(&format!("{unchanged} : {e}.")),
+        }
+    } else if new.family == Family::Zecnero {
+        match zecnero_checks(&new).await {
             Ok(steps) => first_steps = steps,
             Err(e) => return back(&format!("{unchanged} : {e}.")),
         }
@@ -1822,8 +1926,22 @@ async fn coin_difficulty_page(AxumState(app): AxumState<Shared>, headers: Header
         if fields.is_empty() {
             continue;
         }
-        fields.push_str(&credit_confirmations_fieldset(&app, &defs, &added, &coin));
+        if coins::family_of(&defs, &coin) == Family::Zecnero {
+            fields.push_str(&format!(
+                r#"<fieldset><legend>Confirmations avant de créditer un bloc</legend>
+<p><label>Nombre de confirmations (de {min} à {max})<br><input type="text" name="{name}" value="{value}" inputmode="numeric" maxlength="5"></label></p>
+<p class="muted">Un bloc trouvé est crédité aux mineurs à ce nombre de confirmations. Jamais moins de {min} : le réseau peut encore défaire un bloc qui en a 20. Repère pour des blocs de moins de 2 minutes : 30.<br>
+Les pièces d'un bloc ne peuvent être protégées, donc dépensées, que 100 blocs après lui : d'ici là les paiements partent de ce que le portefeuille de la pool peut déjà dépenser, et attendent s'il n'y en a pas assez. <strong>Si un bloc déjà crédité devenait orphelin, la perte serait pour la pool.</strong></p></fieldset>"#,
+                min = zecnero::MIN_CONFIRMATIONS,
+                max = coins::MAX_CREDIT_CONFIRMATIONS,
+                name = coins::CREDIT_CONFIRMATIONS_FIELD,
+                value = coins::zecnero_confirmations(&added, &coin),
+            ));
+        } else {
+            fields.push_str(&credit_confirmations_fieldset(&app, &defs, &added, &coin));
+        }
         let hint = match coins::family_of(&defs, &coin) {
+            Family::Zecnero => "Nombres entiers, de 1 à 42 524 428, comme pour la famille Monero. Une difficulté de 1 vaut un seul hachage : à sa connexion, un mineur envoie autant de parts par seconde que son nombre de hachages par seconde divisé par la difficulté de départ. Trop basse, il en envoie plus que Miningcore n'en traite et sa connexion est coupée.",
             Family::Cryptonote => "Famille Monero : nombres entiers, de 1 à 42 524 428. Une difficulté de 1 vaut un seul hachage : à sa connexion, un mineur envoie autant de parts par seconde que son nombre de hachages par seconde divisé par la difficulté de départ. Trop basse, il en envoie plus que Miningcore n'en traite et sa connexion est coupée. Valeurs de l'exemple Monero de Miningcore : 7 500 (minimale 1 000) pour de petites machines, 25 000 (10 000) pour des machines moyennes, 200 000 (100 000) pour de grosses machines.",
             Family::Bitcoin => "À sa connexion, un mineur envoie d'autant plus de parts par seconde que la difficulté de départ est basse : la choisir d'après les machines attendues.",
             Family::Kaspa => "À sa connexion, un mineur envoie d'autant plus de parts par seconde que la difficulté de départ est basse : la choisir d'après les machines attendues. Valeurs de l'exemple Kaspa de Miningcore : 4 (minimale 2) sur un port, 256 (minimale 128) sur un port à haute difficulté.",
@@ -1952,8 +2070,13 @@ async fn coin_difficulty_save(
         Ok(lines) => lines,
         Err(e) => return refused(&format!("{e} Rien n'a été changé.")),
     };
-    // Read only where the page offers the field: elsewhere it is not part of the form.
-    if credit_confirmations_offered(&app, &defs, &added, &coin).is_ok() {
+    if coins::family_of(&defs, &coin) == Family::Zecnero {
+        match coins::set_zecnero_confirmations(&mut wanted_added, &coin, &form) {
+            Ok(line) => changed.extend(line),
+            Err(e) => return refused(&format!("{e} Rien n'a été changé.")),
+        }
+    } else if credit_confirmations_offered(&app, &defs, &added, &coin).is_ok() {
+        // Read only where the page offers the field: elsewhere it is not part of the form.
         match coins::set_credit_confirmations(&mut wanted_added, &coin, &form) {
             Ok(line) => changed.extend(line),
             Err(e) => return refused(&format!("{e} Rien n'a été changé.")),

@@ -705,7 +705,7 @@
 
     const select = el('select', { id: 'lookup-pool' },
       options.map((o) => el('option', { value: o.id, selected: o.id === S.lookup.pool }, o.label)));
-    const input = el('input', { id: 'lookup-address', type: 'text', value: S.lookup.address, placeholder: 'Your wallet address', autocomplete: 'off', spellcheck: 'false', maxlength: '120' });
+    const input = el('input', { id: 'lookup-address', type: 'text', value: S.lookup.address, placeholder: 'Your wallet address', autocomplete: 'off', spellcheck: 'false', maxlength: '512' });
     select.addEventListener('change', () => { S.lookup.pool = select.value; S.lookup.address = ''; render(); });
     const form = el('form', { class: 'lookup' },
       el('label', {}, 'Pool', select),
@@ -735,12 +735,12 @@
   /**
    * Hashes that a difficulty of 1 stands for, on average, per family of Miningcore coins:
    * 2^32 for the Bitcoin family and for the progpow family (Ravencoin), 1 for the Monero
-   * family (its difficulty is the number of hashes itself) and for the Kaspa family (the
-   * difficulty Miningcore publishes for it is 2^256 / target, the average number of hashes
-   * per block). The blocks a miner finds per day are hashrate x 86400 / (difficulty x that
+   * family (its difficulty is the number of hashes itself) and for the Kaspa family and
+   * Zecnero (the difficulty Miningcore publishes for them is 2^256 / target, the average
+   * number of hashes per block). The blocks a miner finds per day are hashrate x 86400 / (difficulty x that
    * number). Other families are not offered.
    */
-  const HASHES_PER_DIFFICULTY = { bitcoin: 4294967296, progpow: 4294967296, cryptonote: 1, kaspa: 1 };
+  const HASHES_PER_DIFFICULTY = { bitcoin: 4294967296, progpow: 4294967296, cryptonote: 1, kaspa: 1, zecnero: 1 };
   const familyOf = (poolId) => {
     const api = S.pools.get(poolId);
     if (!api || !api.coin) return undefined;

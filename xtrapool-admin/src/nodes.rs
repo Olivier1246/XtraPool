@@ -35,7 +35,8 @@ pub struct WalletAccess {
     pub host: String,
     pub port: u16,
     /// Kaspa family: the password of the wallet, which Miningcore sends to the wallet
-    /// service each time it signs a payment. Absent for the Monero family.
+    /// service each time it signs a payment. Zecnero: the token of the wallet service.
+    /// Absent for the Monero family.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
 }
@@ -51,6 +52,9 @@ pub enum Family {
     /// Kaspa and its derivatives: a node and a separate wallet service, both reached
     /// through gRPC without login; the wallet has a password.
     Kaspa,
+    /// Zecnero: a node without wallet nor login, and a wallet service reached with a
+    /// bearer token.
+    Zecnero,
 }
 
 /// Node access per coin name.
@@ -141,9 +145,14 @@ pub fn read_node(base: &Value, model: &Model, coin: &str) -> Option<NodeAccess> 
                 .unwrap_or_default()
                 .to_string(),
             port: w.get("port").and_then(Value::as_u64).unwrap_or(0) as u16,
-            password: pool
-                .get("paymentProcessing")
-                .and_then(|p| p.get("walletPassword"))
+            // Zecnero keeps the token of the wallet service on the wallet entry itself;
+            // the Kaspa family keeps the wallet password with the payment settings.
+            password: w
+                .get("password")
+                .or_else(|| {
+                    pool.get("paymentProcessing")
+                        .and_then(|p| p.get("walletPassword"))
+                })
                 .and_then(Value::as_str)
                 .map(str::to_string),
         }),
@@ -254,9 +263,23 @@ pub fn apply_nodes(base: &mut Value, model: &Model, nodes: &Nodes) {
                 w.insert("port".into(), json!(wallet.port));
             }
         }
-        // Kaspa family: the wallet password travels with the access to the wallet service.
+        // The secret of the wallet travels with the access to the wallet service: on the
+        // wallet entry when the pool keeps it there (Zecnero: the service's token), with
+        // the payment settings otherwise (Kaspa family: the wallet password).
+        let on_entry = daemons
+            .iter()
+            .find(|d| is_wallet(d))
+            .is_some_and(|w| w.get("password").is_some());
         if let Some(password) = node.wallet.as_ref().and_then(|w| w.password.as_ref()) {
-            if let Some(payments) = pool
+            if on_entry {
+                if let Some(w) = daemons
+                    .iter_mut()
+                    .find(|d| is_wallet(d))
+                    .and_then(Value::as_object_mut)
+                {
+                    w.insert("password".into(), json!(password));
+                }
+            } else if let Some(payments) = pool
                 .get_mut("paymentProcessing")
                 .and_then(Value::as_object_mut)
             {
@@ -342,6 +365,22 @@ pub fn from_form(
             } else {
                 return Err(
                     "Mot de passe du portefeuille invalide (256 caractères au plus).".into(),
+                );
+            })
+        } else if family == Family::Zecnero {
+            let typed = field("wallet_token");
+            Some(if typed.is_empty() {
+                current
+                    .and_then(|c| c.wallet.as_ref())
+                    .and_then(|w| w.password.clone())
+                    .filter(|p| !p.is_empty())
+                    .ok_or("Jeton du service de portefeuille requis.")?
+            } else if crate::zecnero::valid_token(typed) {
+                typed.to_string()
+            } else {
+                return Err(
+                    "Jeton du service de portefeuille invalide : 16 à 256 lettres ou chiffres, tel qu'il est dans le fichier .rpc-token du portefeuille."
+                        .into(),
                 );
             })
         } else {
@@ -489,6 +528,40 @@ async fn post(
         ),
         None => String::new(),
     };
+    post_authorized(host, port, ssl, &authorization, path, body).await
+}
+
+/// One JSON POST with a bearer token (Zecnero wallet service).
+pub async fn post_bearer(
+    host: &str,
+    port: u16,
+    token: &str,
+    body: &str,
+) -> Result<(u16, Value), String> {
+    post_authorized(
+        host,
+        port,
+        false,
+        &format!("Authorization: Bearer {token}\r\n"),
+        "/",
+        body,
+    )
+    .await
+}
+
+/// One JSON POST without login (Zecnero node, cookie authentication off).
+pub async fn post_plain(host: &str, port: u16, body: &str) -> Result<(u16, Value), String> {
+    post_authorized(host, port, false, "", "/", body).await
+}
+
+async fn post_authorized(
+    host: &str,
+    port: u16,
+    ssl: bool,
+    authorization: &str,
+    path: &str,
+    body: &str,
+) -> Result<(u16, Value), String> {
     let request = format!(
         "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\n{authorization}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len(),
@@ -1337,5 +1410,63 @@ mod tests {
                 "kaspawalletd.kaspawalletd".to_string()
             )
         );
+    }
+
+    #[test]
+    fn a_zecnero_coin_keeps_the_token_of_its_wallet_service_on_the_wallet_entry() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let mut base = json!({"pools": [{
+            "id": "zmr-pplns", "coin": "zecnero", "address": "nu1pool",
+            "daemons": [
+                {"host": "192.168.0.40", "port": 8732},
+                {"host": "192.168.0.40", "port": 8735, "category": "wallet", "password": token}
+            ],
+            "paymentProcessing": {"enabled": true, "minimumConfirmations": 30}
+        }]});
+        let model = Model::from_base(&base).unwrap();
+        let node = read_node(&base, &model, "zecnero").unwrap();
+        assert_eq!(node.user, "");
+        let wallet = node.wallet.clone().unwrap();
+        assert_eq!((wallet.host.as_str(), wallet.port), ("192.168.0.40", 8735));
+        assert_eq!(wallet.password.as_deref(), Some(token));
+
+        // an empty token field keeps the one in place
+        let ok = [
+            ("host", "192.168.0.41"),
+            ("port", "8732"),
+            ("wallet_host", "192.168.0.41"),
+            ("wallet_port", "8735"),
+        ];
+        let kept = from_form(&form(&ok), Some(&node), Family::Zecnero).unwrap();
+        assert_eq!(
+            kept.wallet.as_ref().unwrap().password.as_deref(),
+            Some(token)
+        );
+        // without one in place it is required, and it has a shape
+        assert!(from_form(&form(&ok), None, Family::Zecnero).is_err());
+        let mut typed = form(&ok);
+        typed.insert("wallet_token".into(), "tooshort".into());
+        assert!(from_form(&typed, Some(&node), Family::Zecnero).is_err());
+        typed.insert(
+            "wallet_token".into(),
+            "fedcba9876543210fedcba9876543210".into(),
+        );
+        let changed = from_form(&typed, Some(&node), Family::Zecnero).unwrap();
+
+        // the new access is laid over the pool: token on the wallet entry, nothing with
+        // the payment settings, no login on the node
+        let mut nodes = Nodes::new();
+        nodes.insert("zecnero".into(), changed);
+        apply_nodes(&mut base, &model, &nodes);
+        let pool = &base["pools"][0];
+        assert_eq!(
+            pool["daemons"],
+            json!([
+                {"host": "192.168.0.41", "port": 8732},
+                {"host": "192.168.0.41", "port": 8735, "category": "wallet",
+                 "password": "fedcba9876543210fedcba9876543210"}
+            ])
+        );
+        assert!(pool["paymentProcessing"].get("walletPassword").is_none());
     }
 }

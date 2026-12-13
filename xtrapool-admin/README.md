@@ -60,7 +60,7 @@ Règles particulières (établies par test, voir `Specification_activation_monna
 
 Page « Ajouter une monnaie » (`/admin/coins/new`), ajoutée le 08/12/2026. Elle demande d'abord la monnaie (liste tirée de `coins.json` de Miningcore, rangée par famille), puis affiche le formulaire de sa famille. Pour la famille Bitcoin, décrite ici, le formulaire demande : l'accès à son nœud, l'adresse de la pool, les frais et leur adresse, l'adresse d'écoute, puis pour chaque mode coché (solo, PPLNS) le port de minage, les difficultés et le paiement minimum.
 
-- **Monnaies proposées** : celles des familles « bitcoin » (149 des 225 définitions du fork : Bitcoin, Litecoin, Dogecoin et leurs dérivés), « progpow » (19 définitions : Ravencoin, Firo et leurs dérivés, voir plus bas), « equihash » (10 définitions : Zcash et sa famille, voir plus bas), « cryptonote » (7 définitions : Monero et six autres) et « kaspa » (18 définitions : Kaspa et ses dérivés, voir plus bas) de Miningcore, minées séparément, et les monnaies définies depuis la page « Définir une monnaie » (voir plus bas), rangées en tête de liste. Ce sont les cinq familles dont la disposition des pools a été essayée sur le laboratoire (pour equihash : sans part ni bloc, voir sa section). Les 22 autres définitions (famille Ethereum et douze familles d'une seule monnaie) ne sont pas proposées.
+- **Monnaies proposées** : celles des familles « bitcoin » (149 des 225 définitions du fork : Bitcoin, Litecoin, Dogecoin et leurs dérivés), « progpow » (19 définitions : Ravencoin, Firo et leurs dérivés, voir plus bas), « equihash » (10 définitions : Zcash et sa famille, voir plus bas), « cryptonote » (7 définitions : Monero et six autres), « kaspa » (18 définitions : Kaspa et ses dérivés, voir plus bas) et, à partir de la version `xtrapool-4` de la copie de Miningcore, « zecnero » (Zecnero, voir plus bas) de Miningcore, minées séparément, et les monnaies définies depuis la page « Définir une monnaie » (voir plus bas), rangées en tête de liste. Ce sont les cinq familles dont la disposition des pools a été essayée sur le laboratoire (pour equihash : sans part ni bloc, voir sa section). Les 22 autres définitions (famille Ethereum et douze familles d'une seule monnaie) ne sont pas proposées.
 - **Rien n'est écrit dans la configuration de référence.** Les pools créées sont gardées dans `pools.json` (dossier d'état du service) avec le nom d'affichage de la monnaie, et ajoutées à la suite à chaque génération.
 - **Avant tout redémarrage**, le service interroge le nœud : il doit répondre, reconnaître l'adresse de la pool et celle des frais. Le nœud indique aussi la forme de l'adresse de la pool : seules une adresse classique d'une clé (P2PKH) et une adresse bech32 d'une clé (P2WPKH) sont acceptées, parce que ce sont les deux que Miningcore décode correctement pour cette famille (lu dans son code : `BitcoinUtils.cs`). Pour une adresse bech32, `addressType` et `bechPrefix` sont renseignés automatiquement.
 - **L'adresse de la pool doit appartenir au portefeuille du nœud** dès qu'un mode où la pool détient les récompenses est coché (PPLNS, ou solo non direct). Miningcore se contente d'un avertissement dans ce cas ; le service refuse, parce que la pool ne pourrait pas payer.
@@ -281,6 +281,51 @@ Essais sur le laboratoire, à travers nginx (Monero 0.18.3.1, paquet Ubuntu ; ch
 - **Suite du même jour, d'après les messages d'Olivier (aucun journal relu)** : difficulté de départ portée à 10 000 depuis la page « Difficultés ». Un mineur Monero tourne, sa difficulté a augmenté, et la page « Mon mineur » du site affiche sa puissance de calcul, sa courbe et le nombre de machines connectées. L'ajustement automatique n'agit qu'après 90 s de connexion : une difficulté qui augmente suppose donc une connexion tenue au moins ce temps. Non précisé : le port utilisé, la difficulté atteinte, la difficulté minimale réglée.
 - Non constaté à ce jour sur ce serveur : un bloc Monero, un paiement, le mode solo.
 
+### Zecnero
+
+Ajouté le 13/12/2026. Zecnero (ZMR) a sa propre famille, « zecnero », dans la copie de Miningcore de la pool **à partir de la version `xtrapool-4`** ; avec une version antérieure, la monnaie n'est pas dans la liste. Détail côté Miningcore : `docs/zecnero.md` de sa copie.
+
+Ce que la pool exige, et pourquoi :
+
+- **Deux programmes** : le nœud `zecnerod` (sans portefeuille) et le service de portefeuille `zecnero-wallet serve`, qui tient ouvert le portefeuille de la pool, protège les pièces minées (`shield`) et paie les mineurs (`send`).
+- **Le nœud est joint sans identifiant.** `zecnerod` n'a pas d'identifiant fixe : soit un cookie qui change à chaque démarrage, soit rien. La pool le joint donc avec `enable_cookie_auth = false` sous `[rpc]`. **Ce port permet d'arrêter le nœud** : il ne doit être joignable que par le serveur de la pool (pare-feu de la machine du nœud).
+- **Le service de portefeuille est joint avec son jeton** (fichier `.rpc-token` créé à côté du portefeuille). **Qui détient ce jeton peut dépenser les fonds de la pool.** Il est écrit dans la configuration de Miningcore, sur l'entrée du service (`daemons`, catégorie `wallet`, champ `password`), et gardé dans `pools.json` et `nodes.json` comme les autres secrets ; il n'est jamais affiché.
+- **Deux adresses à ne pas confondre** : l'adresse de minage (« N1… » sur le réseau principal, donnée par `zecnero-wallet receive`) se règle dans le nœud (`miner_address` sous `[mining]`) : chaque bloc la paie. L'adresse de la pool demandée par le formulaire est l'adresse unifiée du même portefeuille (« nu1… », donnée par `zecnero-wallet unified-address`). Les mineurs se connectent avec leur propre adresse unifiée ; l'adresse des frais en est une aussi.
+- **Le solo fonctionne comme le PPLNS** : la récompense arrive au portefeuille de la pool, qui paie ensuite le mineur. Le solo direct n'est pas proposé.
+
+Le formulaire demande : adresse et port RPC du nœud (8732 sur le réseau principal), adresse et port du service de portefeuille (8735), jeton, adresse de la pool, frais et leur adresse, adresse d'écoute, puis pour chaque mode le port de minage, les difficultés et le paiement minimum. Les difficultés suivent la règle de la famille Monero (nombres entiers de 1 à 42 524 428 ; une difficulté de 1 vaut un hachage). Les autres réglages des pools (délais, bannissement, ajustement automatique) reprennent ceux écrits pour la famille Monero ; `randomXRealm` reçoit le préfixe des pools (`zmr`), pour que le solo et le PPLNS partagent leurs machines RandomX ; `blockRefreshInterval` vaut 1000 ms.
+
+**Contrôles avant tout redémarrage** (`src/zecnero.rs`), tous essayés sur le laboratoire sauf mention :
+
+| Contrôle | Refus affiché |
+| --- | --- |
+| Jeton : 16 à 256 lettres ou chiffres | « Jeton du service de portefeuille invalide… » |
+| Adresses : forme d'une adresse unifiée (commence par « nu », minuscules et chiffres) | « Adresse de la pool invalide. » (une adresse de minage est refusée ici) |
+| Le nœud répond (`getblockchaininfo`) | « injoignable… » ; avec le cookie activé : « le nœud demande son cookie… » ; si le port est celui du service de portefeuille : « ce port est celui du service de portefeuille… » |
+| Le nœud a au moins un pair (sauf chaîne privée Regtest) | « le nœud n'a aucun pair… » (non essayé : le laboratoire est en Regtest) |
+| Le nœud donne du travail en `rx/zecnero2` (`getblocktemplate`) | sans `miner_address` : « le nœud n'a pas d'adresse de minage… » ; autre refus (synchronisation…) : message du nœud (non essayé) |
+| L'adresse de la pool et celle des frais sont des adresses unifiées du réseau du nœud (`z_validateaddress`) | « …n'est pas une adresse unifiée du réseau de ce nœud » |
+| Le service de portefeuille accepte le jeton (`getinfo`) | « le service de portefeuille refuse le jeton… » |
+| Nœud et service de portefeuille sur le même réseau ; portefeuille capable de dépenser | messages correspondants (non essayés) |
+| L'adresse de la pool est l'une de celles du portefeuille (`validate_address`, `own_index`) | « l'adresse de la pool n'est pas une adresse du portefeuille… » |
+| Le portefeuille peut payer l'adresse des frais (`can_withdraw_to`) | raison donnée par le portefeuille (non essayé) |
+
+**Confirmations avant de créditer un bloc** : écrites à l'ajout à 30 (`paymentProcessing.minimumConfirmations`), modifiables dans la page « Difficultés », de 21 à 10 000. Jamais moins de 21 : le réseau peut défaire un bloc qui a 20 confirmations, et Miningcore remonterait de lui-même une valeur plus basse à 21. Ce réglage est propre à Zecnero : il ne dépend pas de celui des monnaies de la famille Bitcoin (section « Confirmations avant de créditer un bloc »). Les pièces d'un bloc ne peuvent être protégées, donc dépensées, que 100 blocs après lui : entre-temps les paiements partent de ce que le portefeuille peut déjà dépenser, et attendent sinon.
+
+**Essais sur le laboratoire le 13/12/2026** (programmes officiels `zecnerod` 1.0.0, `zecnero-wallet` 0.4.2, `xmrig-zecnero` 6.26.0 ; chaîne privée Regtest aux règles du réseau principal ; Miningcore construit depuis la branche `zecnero-family` ; service lancé seul, sans nginx) :
+
+| Essai | Résultat |
+| --- | --- |
+| Refus avant redémarrage : jeton faux, jeton trop court, adresse de minage à la place de l'adresse de la pool, adresse unifiée d'un autre portefeuille, adresse des frais invalide, port du nœud fermé, ports échangés, nœud sans `miner_address`, nœud avec cookie, difficulté non entière | Refusés avec le message attendu ; rien d'écrit, Miningcore non redémarré |
+| Ajout, solo + PPLNS, 1 % de frais | Ajouté en 6,2 s ; l'API de Miningcore annonce les deux pools (famille `zecnero`, algorithme « RandomX-Zecnero v2 ») |
+| Minage sur le port PPLNS créé par la page, avec `xmrig-zecnero` | Blocs acceptés par le nœud |
+| « Accès aux nœuds » : jeton laissé vide, jeton faux, nœud joint par une autre adresse, jeton ressaisi | « Aucun changement » ; refusé ; appliqué en gardant le jeton (en 58 s cette fois-là, durée non expliquée) ; appliqué en 5,7 s |
+| « Difficultés » : 20 confirmations ; 30 (inchangé) ; difficulté 2,5 ; 25 confirmations avec une difficulté de 2 | Refusé ; « Aucun changement » ; refusé ; appliqué en 5,5 s, l'API annonce 25 |
+| Paiement avec la configuration écrite par la page | Blocs crédités à 25 confirmations, pièces protégées, paiement envoyé puis soldé une fois final |
+| Retrait de la monnaie pendant que la pool doit des récompenses | Refusé |
+
+Non essayé : le réseau de test public et le réseau principal ; un nœud qui a des pairs ; un nœud en cours de synchronisation ; un nœud et un portefeuille sur des réseaux différents ; un portefeuille en lecture seule ; le retrait de la monnaie une fois tout payé ; le passage par nginx ; l'ajout avec la version `xtrapool-4` installée par `install.sh` (elle n'est pas encore publiée).
+
 ## Définir une monnaie
 
 Page « Définir une monnaie » (`/admin/coins/define`), ajoutée le 09/12/2026. Elle sert pour une monnaie absente de la liste de Miningcore (`coins.json`) mais qui fonctionne comme une monnaie de cette liste : une dérivée. Une fois définie, la monnaie figure en tête de la liste de « Ajouter une monnaie ».
@@ -456,6 +501,7 @@ Page « Accès aux nœuds » (`/admin/nodes`), ajoutée le 08/12/2026 : pour cha
 - **Le portefeuille du nouveau nœud doit tenir les adresses de la pool** (familles Bitcoin, progpow et equihash ; ajouté le 10/12/2026) : l'adresse de chaque pool qui détient les récompenses avant de les payer (toutes sauf le solo direct), et l'adresse protégée s'il y en a une. Sinon le changement est refusé avant tout redémarrage. Miningcore, lui, démarre quand même dans ce cas, avec un simple avertissement dans son journal, et les paiements échoueraient.
 - **Monero et sa famille** : le formulaire demande l'adresse et le port du nœud et ceux du service de portefeuille, sans identifiant. Avant d'appliquer, le service vérifie que le nœud répond et que le portefeuille ouvert par le service de portefeuille est bien celui de la pool. La connexion chiffrée n'est proposée que vers le nœud et n'a pas été essayée pour cette famille.
 - **Kaspa et sa famille** : le formulaire demande l'adresse et le port du nœud, ceux du service de portefeuille, et le mot de passe du portefeuille (champ laissé vide = inchangé). Avant d'appliquer, le service refait les contrôles de l'ajout : nœud prêt, adresse de la pool tenue par le service de portefeuille, mot de passe accepté. Les noms des services gRPC ne se changent pas ici. Essais : section « Kaspa et sa famille ».
+- **Zecnero** (ajouté le 13/12/2026) : le formulaire demande l'adresse et le port du nœud (sans identifiant), ceux du service de portefeuille, et son jeton (champ laissé vide = inchangé). Avant d'appliquer, le service refait les contrôles de l'ajout : nœud qui donne du travail, jeton accepté, adresse de la pool tenue par le portefeuille. Essais : section « Zecnero ».
 
 Essais sur le laboratoire, à travers nginx :
 
@@ -554,7 +600,8 @@ Par construction :
 - Quand la commande de redémarrage échoue, la page affiche son message (par exemple `Failed to restart miningcore.service: Access denied`).
 - Sessions en mémoire : redémarrer le service déconnecte l'administrateur.
 - Un seul compte administrateur.
-- Ajout de monnaie : familles « bitcoin », « progpow », « equihash », « cryptonote » et « kaspa » seulement, minage séparé seulement. Le minage fusionné et les autres familles (Ethereum…) se déclarent encore dans la configuration de référence, à la main.
+- Ajout de monnaie : familles « bitcoin », « progpow », « equihash », « cryptonote », « kaspa » et « zecnero » (celle-ci avec la version `xtrapool-4` de Miningcore) seulement, minage séparé seulement. Le minage fusionné et les autres familles (Ethereum…) se déclarent encore dans la configuration de référence, à la main.
+- Zecnero : essayé sur une chaîne privée seulement (section « Zecnero ») ; ni réseau de test public, ni réseau principal.
 - Kaspa : essayée sur une chaîne privée seulement ; voir dans sa section ce qui a été constaté sur Miningcore (paiement reporté, arrêt de Miningcore après un paiement au résultat inconnu, comptage des parts).
 - Quand Miningcore s'arrête sur un paiement au résultat inconnu, quelle que soit la monnaie, il ne redémarre qu'après une procédure faite dans un terminal (section Kaspa) : les pages de ce service ne la remplacent pas.
 - Une monnaie absente de `coins.json` de Miningcore doit d'abord être définie (« Définir une monnaie ») : famille « bitcoin » seulement, d'après un modèle, avec un algorithme que Miningcore possède. Aucune monnaie réelle n'a été définie ainsi ; limites des essais dans cette section.
@@ -584,6 +631,7 @@ Par construction :
 | `src/rules.rs` | Règles pures : états des monnaies → configuration Miningcore. Tests unitaires. |
 | `src/ops.rs` | Fichiers, lectures en base, redémarrage, contrôle, retour arrière. |
 | `src/nodes.rs` | Accès aux nœuds : fichier `nodes.json`, contrôle de la saisie, interrogation du nœud (avec ou sans TLS), forme des adresses ; pour la famille Monero, interrogation du nœud et du service de portefeuille. Tests unitaires. |
+| `src/zecnero.rs` | Zecnero : questions au nœud `zecnerod` et au service `zecnero-wallet serve`, forme du jeton et des adresses. Tests unitaires. |
 | `src/kaspa.rs` | Famille Kaspa : client gRPC, questions au nœud et au service de portefeuille, contrôle des adresses. Tests unitaires. |
 | `src/coins.rs` | Monnaies ajoutées depuis la page : fichier `pools.json`, famille de chaque monnaie, contrôle du formulaire, construction des pools, modification des difficultés d'un port. Tests unitaires. |
 | `src/define.rs` | Monnaies définies depuis la page : fichier `coins.custom.json`, modèle, algorithmes proposés, contrôle du formulaire, réglage `coinTemplates`. Tests unitaires. |
