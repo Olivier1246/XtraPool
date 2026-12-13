@@ -324,7 +324,7 @@ Le formulaire demande : adresse et port RPC du nœud (8732 sur le réseau princi
 | Paiement avec la configuration écrite par la page | Blocs crédités à 25 confirmations, pièces protégées, paiement envoyé puis soldé une fois final |
 | Retrait de la monnaie pendant que la pool doit des récompenses | Refusé |
 
-Non essayé : le réseau de test public et le réseau principal ; un nœud qui a des pairs ; un nœud en cours de synchronisation ; un nœud et un portefeuille sur des réseaux différents ; un portefeuille en lecture seule ; le retrait de la monnaie une fois tout payé ; le passage par nginx ; l'ajout avec la version `xtrapool-4` installée par `install.sh` (elle n'est pas encore publiée).
+Non essayé : le réseau de test public et le réseau principal ; un nœud qui a des pairs ; un nœud en cours de synchronisation ; un nœud et un portefeuille sur des réseaux différents ; un portefeuille en lecture seule ; le retrait de la monnaie une fois tout payé ; le passage par nginx ; la mise à jour d'un serveur par `install.sh --upgrade-miningcore` vers `xtrapool-4`. Essayé à la place, le 13/12/2026 : la branche `xtrapool-4` récupérée comme le fait `install.sh` et compilée par son script `build-ubuntu-24.04.sh` (0 erreur), puis ce Miningcore démarré sur la configuration écrite par la page : les deux pools Zecnero servies.
 
 ## Définir une monnaie
 

@@ -21,7 +21,7 @@ sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168
 | --- | --- |
 | Paquets | nginx, PostgreSQL, .NET 10, git, polkit (`polkitd`), outils de compilation et bibliothèques nécessaires à Miningcore (`apt`) |
 | Rust | Installe rustup et cargo dans `/opt/rust` si cargo est absent, puis compile `xtrapool-admin` |
-| Miningcore | Récupère la copie de Miningcore propre à XtraPool (`Olivier1246/miningcore`, version `xtrapool-3` : le fork NINJAK1DD v0.4.0-rc.3, sa mise à jour de sécurité .NET de décembre 2026 et les ajouts de la pool, dont depuis `xtrapool-3` le crédit d'un bloc avant sa maturité), la compile dans `/opt/miningcore`, installe son unité systemd et crée son jeton d'administration |
+| Miningcore | Récupère la copie de Miningcore propre à XtraPool (`Olivier1246/miningcore`, version `xtrapool-4` : le fork NINJAK1DD v0.4.0-rc.3, sa mise à jour de sécurité .NET de décembre 2026 et les ajouts de la pool, dont depuis `xtrapool-3` le crédit d'un bloc avant sa maturité et depuis `xtrapool-4` la famille Zecnero), la compile dans `/opt/miningcore`, installe son unité systemd et crée son jeton d'administration |
 | Base de données | Crée le compte et la base `miningcore`, applique le schéma et le contrôle des paiements du fork (paiements suspendus au départ) |
 | Configuration de référence | Écrit `/etc/xtrapool-admin/config.base.json` : réglages généraux de Miningcore (valeurs de l'exemple du fork, journaux et état dans les dossiers de l'unité systemd, accès à la base créée) et **aucune monnaie** |
 | Comptes et dossiers | Ceux du point 2 |
