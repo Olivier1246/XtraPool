@@ -115,7 +115,7 @@ Joué sur le laboratoire avec les programmes officiels de Kaspa (rusty-kaspa 2.1
 3. Page d'administration, « Ajouter une monnaie », choisir Zecnero : adresse et port du nœud (8732), adresse et port du service de portefeuille (8735), jeton (contenu du fichier `.rpc-token` à côté du portefeuille), adresse de la pool (l'adresse unifiée « nu1… » donnée par `zecnero-wallet unified-address`, pas l'adresse de minage), frais, puis les modes.
 4. « Vérifier et ajouter » : le service interroge le nœud (travail en `rx/zecnero2`, pairs, adresses) et le service de portefeuille (jeton, adresse de la pool). Au moindre refus, rien n'est changé.
 
-Les blocs sont crédités après 30 confirmations, réglable de 21 à 10 000 dans « Difficultés ». Détail et essais : `xtrapool-admin/README.md`, section « Zecnero ». Joué sur le laboratoire sur une chaîne privée seulement.
+Les blocs sont crédités après 30 confirmations, réglable de 21 à 10 000 dans « Difficultés ». Détail et essais : `xtrapool-admin/README.md`, section « Zecnero ». Procédure complète, de l'installation du nœud au premier mineur : `Installer_Zecnero.md`. Joué sur le laboratoire sur une chaîne privée seulement.
 
 **Changer les difficultés d'une monnaie déjà ajoutée** : page d'administration, « Difficultés ». La monnaie n'a pas à être retirée ; Miningcore est redémarré.
 
