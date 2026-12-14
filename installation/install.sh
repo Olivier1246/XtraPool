@@ -39,7 +39,7 @@ UPGRADE_MININGCORE=0
 # XtraPool's own copy of the NINJAK1DD fork: its "xtrapool" branch starts from the fork's
 # v0.4.0-rc.3 and carries the pool's additions (hash algorithms). Each version is a branch
 # named xtrapool-N that is never moved once published.
-MININGCORE_TAG="xtrapool-4"
+MININGCORE_TAG="xtrapool-5"
 MININGCORE_REPO="https://github.com/Olivier1246/miningcore"
 # Rust installed by a previous run of this script lives in /opt/rust.
 use_own_rust() { export RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo PATH="/opt/rust/cargo/bin:$PATH"; }
@@ -70,7 +70,7 @@ Usage: install.sh --host NAME [options]     first installation
   --db NAME            Miningcore database name (default: miningcore)
   --skip-packages      Do not install system packages (they must already be there)
   --skip-miningcore    Do not install the Miningcore database nor Miningcore
-  --miningcore-tag TAG Version of XtraPool's copy of Miningcore to build (default: xtrapool-4)
+  --miningcore-tag TAG Version of XtraPool's copy of Miningcore to build (default: xtrapool-5)
   --upgrade-miningcore Replace an installed Miningcore by that version. It is built first,
                        then Miningcore is stopped, replaced and started again: mining is
                        interrupted during that restart only. The previous version is kept

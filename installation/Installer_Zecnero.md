@@ -9,7 +9,7 @@ Pour miner et payer Zecnero sur la pool du VPS, avec le nœud dans le conteneur 
 - **Le port RPC du nœud permet de l'arrêter**, et il est ouvert sans identifiant. Seul le pare-feu du conteneur le protège (point 1.9).
 - **Le service de portefeuille peut dépenser les fonds de la pool.** Il est protégé par un jeton et par le même pare-feu.
 - **Les 24 mots du portefeuille ne s'affichent qu'une fois**, à sa création. Ils sont la seule sauvegarde.
-- La pool a été essayée sur une chaîne privée seulement. Le réseau principal de Zecnero était jeune le 14/12/2026 (hauteur estimée par le nœud : 1 751) : le premier changement de clé RandomX, au bloc 2 113, n'a jamais été essayé avec la pool.
+- La pool a été mise au point sur une chaîne privée. Sur le réseau principal, seuls le travail et les parts ont été constatés (14/12/2026, section « Constats sur le réseau principal ») : ni bloc trouvé, ni paiement, ni changement de clé RandomX en cours de minage.
 
 ## Le chemin d'une demande
 
@@ -254,7 +254,14 @@ ls -l /var/lib/zecnero/wallet/
 
 - `--allow-non-loopback` est exigé par le programme pour écouter ailleurs que sur 127.0.0.1.
 - Au premier démarrage, le service crée le jeton : `/var/lib/zecnero/wallet/pool.wallet.rpc-token`, droits `-rw-------`.
-- Si la phrase de passe contient des caractères que systemd interprète (guillemets, `\`, `$`, espaces en bout de ligne), le service ne s'ouvrira pas : préférez des lettres, des chiffres et des tirets.
+- **Phrase de passe avec des caractères spéciaux** : écrivez-la entre guillemets doubles, `ZWALLET_PASSPHRASE="…"`. Entre ces guillemets, chaque `\` de la phrase s'écrit `\\`, et `"`, `$` et l'accent grave se font précéder d'un `\` ; `'` `;` `*` `!` `?` s'écrivent tels quels. Sans guillemets, systemd supprime les `\` et lit un `'` en tête comme une citation. Règles lues dans la documentation de systemd (`EnvironmentFile=`), non essayées sur le laboratoire.
+- Pour contrôler ce que systemd transmet, sans afficher la phrase, comparez les deux empreintes :
+  ```bash
+  systemd-run --wait --pipe -q -p EnvironmentFile=/etc/zecnero/wallet.env \
+    sh -c 'printf %s "$ZWALLET_PASSPHRASE" | sha256sum'
+  read -rs P; printf %s "$P" | sha256sum; unset P
+  ```
+  La seconde commande attend que vous tapiez la phrase (saisie masquée).
 
 ### 1.8 Contrôler le service de portefeuille et relever le jeton
 
@@ -368,7 +375,7 @@ Attendu : les deux ports ouverts ; `"chain":"main"` ; `401` pour la dernière (l
 
 ### 3.2 Mettre à jour la pool et Miningcore
 
-Zecnero demande la version `xtrapool-4` de Miningcore :
+Zecnero demande la version `xtrapool-4` de Miningcore ou une suivante ; le script installe `xtrapool-5`, qui corrige l'envoi des travaux (voir « Constats sur le réseau principal ») :
 
 ```bash
 cd ~/XtraPool
@@ -383,7 +390,7 @@ cat /opt/miningcore/.xtrapool-source
 systemctl is-active miningcore xtrapool-admin
 ```
 
-Attendu : une ligne qui finit par `xtrapool-4`, et deux fois `active`.
+Attendu : une ligne qui finit par `xtrapool-5`, et deux fois `active`.
 
 Mémoire : Miningcore garde une clé RandomX par monnaie RandomX, 268 Mio mesurés pour celle de Zecnero, deux pendant un changement de clé. Le VPS avait 6 435 Mo disponibles le 13/12/2026.
 
@@ -485,10 +492,22 @@ Dans l'ordre inverse :
 | 6 | Conteneur | `ufw` : 8732 et 8735 depuis 192.168.0.38 seulement |
 | 7 | Passerelle | Deux couples dans `noeuds`, virgules vérifiées, rechargement |
 | 8 | VPS | Ports 8732 et 8735 joints à travers le tunnel |
-| 9 | VPS | `git pull`, `install.sh --upgrade-miningcore`, `xtrapool-4` |
+| 9 | VPS | `git pull`, `install.sh --upgrade-miningcore`, `xtrapool-5` |
 | 10 | VPS | `ufw allow` pour chaque port de minage |
 | 11 | Page d'administration | « Ajouter une monnaie », Zecnero |
 | 12 | Partout | Un mineur `xmrig-zecnero` connecté, parts acceptées |
+
+## Constats sur le réseau principal
+
+D'après les messages d'Olivier ; je n'ai pas accès à ces machines.
+
+| Date | Constat | Suite |
+| --- | --- | --- |
+| 14/12/2026 | Téléchargement : une des six commandes `curl` échoue (« Could not resolve host ») | Passager : relancer la ligne du fichier manquant ; la vérification des sommes rattrape un fichier incomplet |
+| 14/12/2026 | Zecnero ajouté sur le VPS, port de minage 3339 ; un mineur y a 1 021 parts acceptées, aucune refusée, à la hauteur 3 046 | Premier minage sur le réseau principal. À cette hauteur la clé RandomX est celle du bloc 2 048 : la pool valide donc des parts avec une autre clé que la première. Le changement de clé lui-même n'a pas été observé |
+| 14/12/2026 | La pool envoie un nouveau travail au mineur environ une fois par seconde, à hauteur constante | Cause : le nœud range les transactions en attente dans un ordre tiré au hasard à chaque `getblocktemplate`, ce qui change la racine de Merkle sans changer le travail. Corrigé dans Miningcore `xtrapool-5` : un travail quand le sommet change, et au plus un toutes les 20 secondes quand seules les transactions changent (`templateUpdateMinInterval`). Reproduit et vérifié sur le laboratoire : 51 travaux en 60 s avant, 1 après. À confirmer sur le VPS après mise à jour |
+
+Non relevé : un bloc trouvé, un paiement.
 
 ## Ce qui a été essayé, et ce qui ne l'a pas été
 
@@ -515,7 +534,7 @@ Non essayé :
 - La synchronisation avec le réseau principal, un nœud qui a des pairs, `getblocktemplate` sur le réseau principal.
 - `install.sh --upgrade-miningcore` de bout en bout vers `xtrapool-4` (remplacement et redémarrage par systemd).
 - Le réseau de test public, que le plan prévoyait avant le réseau principal.
-- Sur le réseau principal : une part à difficulté réelle, un bloc, un paiement, plusieurs mineurs, le changement de clé RandomX au bloc 2 113, le mode solo jusqu'au paiement.
+- Sur le réseau principal : un bloc, un paiement, plusieurs mineurs, un changement de clé RandomX pendant le minage, le mode solo jusqu'au paiement. Les parts y ont été constatées par Olivier (« Constats sur le réseau principal »).
 - Le retrait (point 7).
 
 Documents liés : `Ajouter_un_noeud.md` (le chemin pour les autres monnaies) et `Tunnel_WireGuard.md` (tunnel et passerelle), tous deux documents du projet ; `xtrapool-admin/README.md` section « Zecnero » (la page et ses contrôles), `docs/zecnero.md` de la copie de Miningcore.
