@@ -23,6 +23,7 @@ Le moteur est [Miningcore](https://github.com/NINJAK1DD/miningcore), fork NINJAK
 | [`site-public/`](site-public/) | Site public : trois fichiers statiques, sans dépendance |
 | [`installation/`](installation/) | Script d'installation (`install.sh`), guide, configuration nginx, unité systemd, règle polkit, compte PostgreSQL en lecture seule |
 | [`Specification_activation_monnaies.md`](Specification_activation_monnaies.md) | Comment une monnaie s'active et se désactive, règles constatées |
+| [`installation/Installer_Zecnero.md`](installation/Installer_Zecnero.md) | Zecnero de bout en bout : nœud et portefeuille dans leur conteneur, passerelle, VPS, page d'administration, contrôles avec un mineur |
 | [`installation/Ajouter_une_monnaie.md`](installation/Ajouter_une_monnaie.md) | Ajouter une monnaie depuis la page d'administration ; réglages du nœud et du portefeuille, nœud local ou distant |
 | [`installation/Choix_proxy_securite.md`](installation/Choix_proxy_securite.md) | Comparaison des proxys HTTPS sous l'angle sécurité |
 | [`test-regtest/`](test-regtest/), [`test-multi-monnaies/`](test-multi-monnaies/) | Rapports et fichiers des tests de minage et de paiement |
