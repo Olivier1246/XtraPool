@@ -9,7 +9,8 @@ Pour miner et payer Zecnero sur la pool du VPS, avec le nœud dans le conteneur 
 - **Le port RPC du nœud permet de l'arrêter**, et il est ouvert sans identifiant. Seul le pare-feu du conteneur le protège (point 1.9).
 - **Le service de portefeuille peut dépenser les fonds de la pool.** Il est protégé par un jeton et par le même pare-feu.
 - **Les 24 mots du portefeuille ne s'affichent qu'une fois**, à sa création. Ils sont la seule sauvegarde.
-- La pool a été mise au point sur une chaîne privée. Sur le réseau principal, seuls le travail et les parts ont été constatés (14/12/2026, section « Constats sur le réseau principal ») : ni bloc trouvé, ni paiement, ni changement de clé RandomX en cours de minage.
+- La pool a été mise au point sur une chaîne privée. Sur le réseau principal, un bloc et un paiement ont été constatés en PPLNS le 15/12/2026 (section « Constats sur le réseau principal ») ; pas encore le mode solo, ni un changement de clé RandomX en cours de minage.
+- **Les paiements sont suspendus à l'installation de la pool** : tant qu'ils ne sont pas repris (point 4 bis), les blocs sont crédités mais rien n'est payé.
 
 ## Le chemin d'une demande
 
@@ -431,7 +432,34 @@ Avec vos propres numéros si vous en avez choisi d'autres. **Ne jamais ouvrir su
 - **Le solo fonctionne comme le PPLNS** : la récompense arrive au portefeuille de la pool, qui paie ensuite le mineur.
 - **L'ajout redémarre Miningcore** : les mineurs des autres monnaies sont coupés de quelques secondes à une minute.
 - Si un contrôle échoue, **rien n'est changé** et la page dit lequel : nœud injoignable, cookie resté activé, `miner_address` absente, nœud sans pair ou pas synchronisé, jeton refusé, adresse de la pool qui n'est pas celle du portefeuille.
-- **Les paiements sont suspendus au départ** sur cette installation (réglage d'origine du fork).
+- **Les paiements sont suspendus au départ** sur cette installation (réglage d'origine du fork) : voir le point 4 bis.
+
+## 4 bis. Reprendre les paiements
+
+À faire une seule fois par serveur, sur le VPS. Miningcore s'installe avec les paiements suspendus : les blocs sont trouvés, confirmés et crédités aux mineurs, mais aucun paiement ne part. Son journal le dit une fois après chaque démarrage : `Database wallet payout control is paused; new wallet batches are blocked`.
+
+Lire l'état :
+
+```bash
+sudo -u postgres psql -X -d miningcore -c "select * from miningcore_payout_control.state"
+```
+
+`paused = t` : suspendus. Notez la valeur de `revision`, puis reprenez les paiements en la donnant à la place de `REVISION` :
+
+```bash
+sudo -u postgres psql -X -d miningcore -c "SELECT miningcore_payout_control.set_paused(false, REVISION, 'reprise des paiements');"
+sudo -u postgres psql -X -d miningcore -c "select * from miningcore_payout_control.state"
+```
+
+Attendu : `paused = f`, et `revision` augmentée de 1.
+
+- **La reprise vaut pour toutes les monnaies de la pool**, pas seulement Zecnero : c'est un réglage de la base, commun à toutes les pools.
+- **Elle est durable** : elle est enregistrée dans la base et survit aux redémarrages de Miningcore et du serveur. Le script d'installation n'y touche qu'à la création de la base ; relancé, y compris avec `--upgrade-miningcore`, il la laisse telle quelle.
+- Miningcore n'a pas à être redémarré : il s'en aperçoit au cycle de paiement suivant.
+- Pour suspendre de nouveau : la même commande avec `true` et la `revision` du moment. Elle n'arrête pas un paiement déjà envoyé.
+- Seul un administrateur de la base peut changer cet état : le compte qu'utilise Miningcore n'en a pas le droit (lu dans le script du fork).
+
+Détail côté Miningcore : `docs/emergency-wallet-stop.md` de sa copie.
 
 ## 5. Contrôles de fin, avec un mineur
 
@@ -457,9 +485,27 @@ L'identifiant est l'adresse unifiée (`nu1…`) **du mineur**, pas celle de la p
 | Moment | Ce qui se passe |
 | --- | --- |
 | Bloc trouvé | Il apparaît « en attente » sur le site |
-| 30 confirmations | Il est crédité aux mineurs |
-| 100 blocs après lui | Ses pièces peuvent être protégées (`shield`), donc dépensées. D'ici là, les paiements partent de ce que le portefeuille peut déjà dépenser, et attendent sinon |
-| Paiement envoyé | Le solde du mineur reste affiché jusqu'à ce que la transaction soit finale (21 confirmations, environ 26 minutes), puis il est soldé |
+| 30 confirmations | Il est crédité aux mineurs, au cycle de paiement suivant (journal : `Unlocked block …`) |
+| 100 blocs après lui | Ses pièces peuvent être protégées (`shield`), donc dépensées (journal : `Shielding mined coins`). D'ici là, les paiements partent de ce que le portefeuille peut déjà dépenser, et attendent sinon |
+| Même cycle que la protection | Le paiement est tenté et reporté (`Payment of … deferred: InsufficientFunds`) : la protection n'est pas encore dans un bloc. C'est normal, rien n'est débité |
+| Cycle suivant | Paiement envoyé (`Paying …`, `Payment request … transaction …`) |
+| Paiement envoyé | Le solde du mineur reste affiché jusqu'à ce que la transaction soit finale (21 confirmations, environ 26 minutes), puis il est soldé (`Payment … is final`) |
+
+Si rien de tout cela n'apparaît après `Unlocked block`, les paiements sont suspendus : point 4 bis.
+
+Pour suivre : `journalctl -u miningcore -f --no-pager | grep -iE "payout control|Zecnero Payout|Admitted"`. Sur le VPS, le cycle de paiement passe toutes les 30 minutes (déduit des heures du journal du 15/12/2026).
+
+Pour lire ce que le portefeuille de la pool peut dépenser, dans le conteneur du nœud (la commande n'affiche pas le jeton) :
+
+```bash
+TOKEN="$(cat /var/lib/zecnero/wallet/pool.wallet.rpc-token)"
+curl -s -m 8 -H 'content-type: application/json' -H "Authorization: Bearer $TOKEN" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"balance","params":{}}' http://192.168.0.40:8735/; echo
+```
+
+`spendable_now` est ce qu'un paiement peut dépenser tout de suite, en plus petite unité (100 000 000 pour 1 ZMR). `unconfirmed` compte les pièces de moins de 21 confirmations ; il ne bloque pas la dépense.
+
+**En PPLNS, le premier bloc d'une pool ne paie qu'une petite part à ses mineurs.** La récompense se répartit sur une fenêtre de parts valant deux fois la difficulté du réseau (facteur 2) ; un bloc trouvé tôt n'en couvre qu'une partie, et le reste n'est attribué à personne : il reste dans le portefeuille de la pool. Constaté le 15/12/2026 : bloc trouvé à 13 % d'effort, 0,4632 ZMR au mineur sur 6,0625. En solo, le mineur qui trouve le bloc reçoit la récompense moins les frais.
 
 Les frais des transactions de paiement sont payés par le portefeuille de la pool.
 
@@ -495,6 +541,7 @@ Dans l'ordre inverse :
 | 9 | VPS | `git pull`, `install.sh --upgrade-miningcore`, `xtrapool-5` |
 | 10 | VPS | `ufw allow` pour chaque port de minage |
 | 11 | Page d'administration | « Ajouter une monnaie », Zecnero |
+| 11 bis | VPS | Paiements repris, une fois pour toutes les monnaies (point 4 bis) |
 | 12 | Partout | Un mineur `xmrig-zecnero` connecté, parts acceptées |
 
 ## Constats sur le réseau principal
@@ -507,7 +554,12 @@ D'après les messages d'Olivier ; je n'ai pas accès à ces machines.
 | 14/12/2026 | Zecnero ajouté sur le VPS, port de minage 3339 ; un mineur y a 1 021 parts acceptées, aucune refusée, à la hauteur 3 046 | Premier minage sur le réseau principal. À cette hauteur la clé RandomX est celle du bloc 2 048 : la pool valide donc des parts avec une autre clé que la première. Le changement de clé lui-même n'a pas été observé |
 | 14/12/2026 | La pool envoie un nouveau travail au mineur environ une fois par seconde, à hauteur constante | Cause : le nœud range les transactions en attente dans un ordre tiré au hasard à chaque `getblocktemplate`, ce qui change la racine de Merkle sans changer le travail. Corrigé dans Miningcore `xtrapool-5` : un travail quand le sommet change, et au plus un toutes les 20 secondes quand seules les transactions changent (`templateUpdateMinInterval`). Reproduit et vérifié sur le laboratoire : 51 travaux en 60 s avant, 1 après. À confirmer sur le VPS après mise à jour |
 
-Non relevé : un bloc trouvé, un paiement.
+| 15/12/2026, 01:42 UTC | Bloc 3 329 trouvé sur le port PPLNS (effort 13 %, 6,0625 ZMR) | Premier bloc de la pool sur le réseau principal |
+| 15/12/2026, 03:21 | Bloc crédité, puis `Database wallet payout control is paused` : aucun paiement | Les paiements étaient suspendus depuis l'installation (`paused = t`, `revision = 1`). Repris par Olivier avec la commande du point 4 bis ; état ensuite `paused = f`, `revision = 2` |
+| 15/12/2026, 05:51 | Lot admis, pièces protégées, paiement de 0,46320902 ZMR reporté (`InsufficientFunds`) | Normal : protection et paiement dans le même cycle. Le portefeuille annonce ensuite 6,06235 ZMR dépensables (6,0625 moins 0,00015 de frais de protection) |
+| 15/12/2026, cycle suivant | Paiement reçu par le portefeuille personnel d'Olivier ; le portefeuille de la pool passe à 5,59904098 ZMR | 0,46320902 payés et 0,0001 de frais : les comptes tombent juste. Premier paiement Zecnero de la pool |
+
+Non relevé : la ligne `Payment … is final` et le solde du mineur remis à zéro ; un bloc et un paiement en solo.
 
 ## Ce qui a été essayé, et ce qui ne l'a pas été
 
@@ -534,7 +586,7 @@ Non essayé :
 - La synchronisation avec le réseau principal, un nœud qui a des pairs, `getblocktemplate` sur le réseau principal.
 - `install.sh --upgrade-miningcore` de bout en bout vers `xtrapool-4` (remplacement et redémarrage par systemd).
 - Le réseau de test public, que le plan prévoyait avant le réseau principal.
-- Sur le réseau principal : un bloc, un paiement, plusieurs mineurs, un changement de clé RandomX pendant le minage, le mode solo jusqu'au paiement. Les parts y ont été constatées par Olivier (« Constats sur le réseau principal »).
+- Sur le réseau principal : plusieurs mineurs payés par un même lot, un changement de clé RandomX pendant le minage, le mode solo jusqu'au paiement, un paiement `rejected` ou `expired`. Un bloc et un paiement en PPLNS ont été constatés par Olivier (« Constats sur le réseau principal »).
 - Le retrait (point 7).
 
 Documents liés : `Ajouter_un_noeud.md` (le chemin pour les autres monnaies) et `Tunnel_WireGuard.md` (tunnel et passerelle), tous deux documents du projet ; `xtrapool-admin/README.md` section « Zecnero » (la page et ses contrôles), `docs/zecnero.md` de la copie de Miningcore.
