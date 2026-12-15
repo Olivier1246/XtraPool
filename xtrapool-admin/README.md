@@ -5,7 +5,7 @@ Service d'administration de la pool, en Rust. Une page protégée par mot de pas
 - ajouter une monnaie (ses pools solo et PPLNS, son nœud, ses adresses, ses frais), ou en retirer une ;
 - définir une monnaie absente de la liste de Miningcore, d'après une monnaie de cette liste ;
 - cocher ou décocher une monnaie (elle disparaît du site et son minage s'arrête) ;
-- changer le nom de la pool ;
+- changer le nom de la pool, et l'adresse de connexion que le site donne aux mineurs ;
 - régler l'accès au nœud de chaque monnaie (adresse, port, identifiants, chiffrement) ;
 - modifier les difficultés des ports de minage d'une monnaie ajoutée, sans la retirer.
 
@@ -397,6 +397,30 @@ Limites de ces essais :
 - Seul le modèle Bitcoin a servi à miner. Les modèles à masternodes, MWEB, etc. sont copiés tels quels, sans essai.
 - `verthash` demande un fichier de données que les pages ne règlent pas : une pool sur cet algorithme ne démarre pas (constaté ci-dessus ; vrai aussi pour Vertcoin dans « Ajouter une monnaie »).
 
+## Adresse de connexion des mineurs
+
+Ajouté le 15/12/2026, à la demande d'Olivier, pour donner à la pool un second nom (`xtrapool.net`) sans modifier de fichier. Sur le tableau de bord, sous le nom de la pool : le nom d'hôte ou l'adresse IPv4 que le site affiche devant chaque port de minage (`stratum+tcp://NOM:PORT`).
+
+- **C'est un affichage.** Le changer ne redémarre pas Miningcore et ne coupe aucun mineur ; les mineurs déjà réglés sur un autre nom qui pointe vers le serveur continuent de fonctionner. Les ports de minage vont droit à Miningcore, sans certificat.
+- **Le service ne vérifie pas que le nom pointe vers le serveur** : c'est à contrôler dans le DNS avant de le saisir.
+- Passe par « Vérifier les changements », comme le nom de la pool. La valeur est gardée dans `state.json` (`stratumHost`) et écrite dans `site.json`.
+- Champ vidé, ou nom donné à l'installation : retour au réglage `stratum_host` de `admin.json`, et rien n'est gardé dans `state.json`.
+- Refusé : une adresse avec « http:// », un port, un espace, un caractère autre que lettres sans accent, chiffres, tirets et points.
+- Le nom sous lequel le site lui-même répond (HTTPS) ne se règle pas ici : c'est le serveur web placé devant (Caddy sur le VPS, ou la configuration nginx) qui le décide.
+
+Essayé le 15/12/2026 sur le laboratoire, par requêtes HTTP sur le service lancé seul :
+
+| Essai | Résultat |
+| --- | --- |
+| « https://xtrapool.net », « xtrapool.net:3339 » | Refusés, rien de changé |
+| Le nom déjà en place | « Aucun changement » |
+| `xtrapool.net` | « Adresse de connexion des mineurs : « pool.lan » → « xtrapool.net » », « Aucun redémarrage nécessaire » ; appliqué : `site.json` et `state.json` portent le nouveau nom, la configuration de Miningcore est inchangée, Miningcore n'est pas touché |
+| Formulaire sans ce champ (page ouverte avant la mise à jour) | Le nom en place est gardé |
+| Champ vidé | Retour au nom de l'installation ; `state.json` ne porte plus le champ |
+| Redémarrage du service | Le nom saisi est toujours dans `site.json` et dans la page |
+
+Non essayé : la page dans un navigateur ; le site public lisant ce `site.json` (il affichait déjà la valeur de ce champ, inchangé) ; un serveur réel.
+
 ## Retirer une monnaie
 
 Page « Retirer une monnaie » (`/admin/coins/remove`). Seules les monnaies ajoutées depuis la page y figurent ; celles écrites dans la configuration de référence se désactivent par leur case à cocher.
@@ -533,7 +557,7 @@ Mesures complémentaires du même jour, pendant les essais d'ajout de monnaie : 
 ## Compilation
 
 ```bash
-cargo test                # 90 tests, plus un essai réservé au laboratoire (`-- --ignored live`)
+cargo test                # 93 tests, plus un essai réservé au laboratoire (`-- --ignored live`)
 cargo build --release     # binaire : target/release/xtrapool-admin
 ```
 
@@ -566,7 +590,7 @@ printf '%s\n' 'votre mot de passe' | ./xtrapool-admin hash-password
 | `site_file` | Fichier public pour le site. |
 | `coin_labels` | Noms affichés des monnaies (facultatif). |
 | `default_pool_name` | Nom utilisé tant qu'aucun état n'est enregistré (`XtraPool` par défaut). |
-| `stratum_host` | Nom d'hôte public auquel les mineurs se connectent, affiché par le site (facultatif). |
+| `stratum_host` | Nom d'hôte public auquel les mineurs se connectent, affiché par le site (facultatif). Depuis le 15/12/2026 il se change depuis la page (« Adresse de connexion des mineurs ») : la valeur saisie est gardée dans `state.json` et l'emporte sur celle-ci. |
 | `database` | Compte PostgreSQL propre au service (facultatif) : `host`, `port`, `user`, `password`, `database`. Absent, le service reprend le compte présent dans la configuration de Miningcore. |
 
 La page est servie sous `/admin/`.

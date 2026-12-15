@@ -469,6 +469,8 @@ Détail côté Miningcore : `docs/emergency-wallet-stop.md` de sa copie.
 ./xmrig-zecnero -o xtrapool.ddns.net:3351 -a rx/zecnero2 -u ADRESSE_nu1_DU_MINEUR.rig1 -p x
 ```
 
+Olivier a créé le 15/12/2026 un second nom pour la pool, `xtrapool.net`, gardé en parallèle de `xtrapool.ddns.net` : une fois son DNS et Caddy réglés, il s'emploie à la place dans ces commandes.
+
 L'identifiant est l'adresse unifiée (`nu1…`) **du mineur**, pas celle de la pool, suivie d'un point et d'un nom de machine au choix.
 
 | Où | Contrôle | Attendu |
