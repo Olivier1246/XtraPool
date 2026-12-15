@@ -40,6 +40,15 @@ Options : `--host` (obligatoire), `--self-signed`, `--behind-proxy` (voir « Der
 - **Les nœuds des monnaies** : à installer à part, sur cette machine ou une autre.
 - Pare-feu, sauvegardes, supervision, certificat public.
 
+**Les paiements sont suspendus à l'installation** (réglage d'origine du fork) : les blocs sont crédités aux mineurs, mais rien n'est payé tant qu'un administrateur ne les a pas repris. La reprise se fait une fois, vaut pour toutes les monnaies et reste en place après un redémarrage ou une mise à jour :
+
+```bash
+sudo -u postgres psql -X -d miningcore -c "select * from miningcore_payout_control.state"
+sudo -u postgres psql -X -d miningcore -c "SELECT miningcore_payout_control.set_paused(false, REVISION, 'reprise des paiements');"
+```
+
+`REVISION` est la valeur de la colonne `revision` lue par la première commande. Constaté le 15/12/2026 sur le VPS d'Olivier : avant, le journal de Miningcore disait `Database wallet payout control is paused` ; après, le paiement en attente est parti sans redémarrage. Détail : `Installer_Zecnero.md`, point 4 bis.
+
 **Après le script, il n'y a plus de fichier à modifier** : ouvrir l'administration, « Ajouter une monnaie », saisir l'accès au nœud, les adresses et les ports. Miningcore démarre à l'ajout de la première monnaie. Détail : `Ajouter_une_monnaie.md`.
 
 Deux cas où la configuration de référence n'est pas écrite par le script : elle existe déjà (elle n'est jamais écrasée), ou le compte PostgreSQL `miningcore` existait avant le script (son mot de passe n'est alors pas connu du script ; le fichier est à écrire à la main).
