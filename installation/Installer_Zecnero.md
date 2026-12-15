@@ -505,7 +505,9 @@ curl -s -m 8 -H 'content-type: application/json' -H "Authorization: Bearer $TOKE
 
 `spendable_now` est ce qu'un paiement peut dépenser tout de suite, en plus petite unité (100 000 000 pour 1 ZMR). `unconfirmed` compte les pièces de moins de 21 confirmations ; il ne bloque pas la dépense.
 
-**En PPLNS, le premier bloc d'une pool ne paie qu'une petite part à ses mineurs.** La récompense se répartit sur une fenêtre de parts valant deux fois la difficulté du réseau (facteur 2) ; un bloc trouvé tôt n'en couvre qu'une partie, et le reste n'est attribué à personne : il reste dans le portefeuille de la pool. Constaté le 15/12/2026 : bloc trouvé à 13 % d'effort, 0,4632 ZMR au mineur sur 6,0625. En solo, le mineur qui trouve le bloc reçoit la récompense moins les frais.
+**Un paiement à l'adresse des frais n'est pas listé.** Quand un mineur utilise comme identifiant l'adresse des frais de la pool, son solde reçoit ses parts et les frais, il est payé et soldé normalement (mouvement « Balance reset after payment »), mais Miningcore n'écrit pas de ligne dans la liste des paiements : sur le site, « Total paid » reste à 0 et le tableau des paiements reste vide pour cette adresse. C'est le comportement du fork pour toutes les monnaies (lu : `PayoutHandlerBase.PersistPaymentsAsync`). Le paiement se vérifie alors dans les mouvements du solde de la page « My miner » et dans le portefeuille qui le reçoit.
+
+**En PPLNS, le premier bloc d'une pool ne paie qu'une petite part à ses mineurs.** La récompense se répartit sur une fenêtre de parts valant deux fois la difficulté du réseau (facteur 2) ; un bloc trouvé tôt n'en couvre qu'une partie, et le reste n'est attribué à personne : il reste dans le portefeuille de la pool. Constaté le 15/12/2026 : bloc trouvé à 13 % d'effort, 0,4026 ZMR au mineur pour ses parts sur 6,0625, soit 6,6 %. En solo, le mineur qui trouve le bloc reçoit la récompense moins les frais.
 
 Les frais des transactions de paiement sont payés par le portefeuille de la pool.
 
@@ -559,7 +561,10 @@ D'après les messages d'Olivier ; je n'ai pas accès à ces machines.
 | 15/12/2026, 05:51 | Lot admis, pièces protégées, paiement de 0,46320902 ZMR reporté (`InsufficientFunds`) | Normal : protection et paiement dans le même cycle. Le portefeuille annonce ensuite 6,06235 ZMR dépensables (6,0625 moins 0,00015 de frais de protection) |
 | 15/12/2026, cycle suivant | Paiement reçu par le portefeuille personnel d'Olivier ; le portefeuille de la pool passe à 5,59904098 ZMR | 0,46320902 payés et 0,0001 de frais : les comptes tombent juste. Premier paiement Zecnero de la pool |
 
-Non relevé : la ligne `Payment … is final` et le solde du mineur remis à zéro ; un bloc et un paiement en solo.
+| 15/12/2026, 05:31 UTC | Solde du mineur débité (« Balance reset after payment », −0,46320902 ZMR) ; le portefeuille de la pool annonce 5,59904098 ZMR, tout à plus de 21 confirmations | Le paiement est final, soldé une seule fois |
+| 15/12/2026 | Le paiement n'apparaît pas dans la liste des paiements du site, « Total paid » reste à 0 | L'adresse du mineur est aussi l'adresse des frais de la pool : ses mouvements montrent 0,060625 ZMR de frais (1 % du bloc) et 0,402584 ZMR pour ses parts. Miningcore ne liste pas un paiement à une adresse de frais (voir « Après un premier bloc »). Olivier garde cette adresse de frais |
+
+Non relevé : un paiement à un mineur dont l'adresse n'est pas celle des frais (sa ligne dans la liste des paiements) ; un bloc et un paiement en solo.
 
 ## Ce qui a été essayé, et ce qui ne l'a pas été
 
