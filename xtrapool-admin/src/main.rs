@@ -276,6 +276,20 @@ fn load_view(app: &App) -> Result<View, String> {
     })
 }
 
+/// A host name or an IPv4 address, as a miner types it before the port: labels of
+/// letters, digits and hyphens separated by dots, 253 characters at most.
+fn valid_stratum_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+}
+
 fn valid_pool_name(name: &str) -> bool {
     let count = name.chars().count();
     (1..=40).contains(&count)
@@ -399,12 +413,23 @@ async fn dashboard(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Res
 <h2>Nom de la pool</h2>
 <p><input type="text" name="pool_name" value="{name}" maxlength="40" required>
 <span class="muted">Affiché sur le site. Le changer ne redémarre rien.</span></p>
+<h2>Adresse de connexion des mineurs</h2>
+<p><input type="text" name="stratum_host" value="{stratum_host}" maxlength="253">
+<span class="muted">Nom ou adresse IP que le site donne aux mineurs, devant le port de minage. Le changer ne redémarre rien et ne coupe aucun mineur : c'est un affichage. Ce nom doit pointer vers ce serveur (DNS) ; ce service ne le vérifie pas. Champ vidé : retour au nom donné à l'installation{installed}.</span></p>
 <h2>Monnaies</h2>
 <table><thead><tr><th>Monnaie active</th><th>État</th><th>Détail</th></tr></thead><tbody>{rows}</tbody></table>
 <p class="muted">Décocher une monnaie la retire du site et arrête son minage. Ses récompenses déjà gagnées continuent d'être payées, puis elle s'éteint.</p>
 <p><button type="submit">Vérifier les changements</button></p>
 </form>"#,
         name = esc(&view.state.pool_name),
+        stratum_host = esc(&view
+            .state
+            .shown_stratum_host(&app.settings)
+            .unwrap_or_default()),
+        installed = match &app.settings.stratum_host {
+            Some(host) => format!(" (<code>{}</code>)", esc(host)),
+            None => String::new(),
+        },
         csrf = esc(&csrf),
     );
     page("Administration", &body).into_response()
@@ -412,7 +437,11 @@ async fn dashboard(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Res
 
 /// Reads the form and computes the state it asks for. Used by both the preview and
 /// the apply step, so what is applied is always recomputed on the server.
-async fn wanted_state(view: &View, form: &HashMap<String, String>) -> Result<State, String> {
+async fn wanted_state(
+    app: &App,
+    view: &View,
+    form: &HashMap<String, String>,
+) -> Result<State, String> {
     let name = form
         .get("pool_name")
         .map(|n| n.trim().to_string())
@@ -423,6 +452,7 @@ async fn wanted_state(view: &View, form: &HashMap<String, String>) -> Result<Sta
                 .into(),
         );
     }
+    let stratum_host = wanted_stratum_host(&app.settings, &view.state, form)?;
     let mut coins = BTreeMap::new();
     for coin in &view.model.coins {
         let ticked = form
@@ -449,8 +479,32 @@ async fn wanted_state(view: &View, form: &HashMap<String, String>) -> Result<Sta
     }
     Ok(State {
         pool_name: name,
+        stratum_host,
         coins,
     })
+}
+
+/// The host name the form asks for. A form without the field (an older page still open)
+/// keeps the one in place; an empty field, or the name given at installation, goes back
+/// to the settings file.
+fn wanted_stratum_host(
+    settings: &ops::Settings,
+    current: &State,
+    form: &HashMap<String, String>,
+) -> Result<Option<String>, String> {
+    let Some(typed) = form.get("stratum_host").map(|h| h.trim()) else {
+        return Ok(current.stratum_host.clone());
+    };
+    if typed.is_empty() || settings.stratum_host.as_deref() == Some(typed) {
+        return Ok(None);
+    }
+    if !valid_stratum_host(typed) {
+        return Err(
+            "Adresse de connexion invalide : un nom d'hôte ou une adresse IPv4, sans « http:// », sans port ni espace (par exemple pool.example.org)."
+                .into(),
+        );
+    }
+    Ok(Some(typed.to_string()))
 }
 
 fn changes(app: &App, view: &View, wanted: &State) -> Vec<String> {
@@ -460,6 +514,17 @@ fn changes(app: &App, view: &View, wanted: &State) -> Vec<String> {
             "Nom de la pool : « {} » → « {} »",
             esc(&view.state.pool_name),
             esc(&wanted.pool_name)
+        ));
+    }
+    let (before, after) = (
+        view.state.shown_stratum_host(&app.settings),
+        wanted.shown_stratum_host(&app.settings),
+    );
+    if before != after {
+        list.push(format!(
+            "Adresse de connexion des mineurs : « {} » → « {} »",
+            esc(before.as_deref().unwrap_or("aucune")),
+            esc(after.as_deref().unwrap_or("aucune"))
         ));
     }
     for coin in &view.model.coins {
@@ -503,7 +568,7 @@ async fn preview(
             )
         }
     };
-    let wanted = match wanted_state(&view, &form).await {
+    let wanted = match wanted_state(&app, &view, &form).await {
         Ok(w) => w,
         Err(e) => return message_page(StatusCode::BAD_REQUEST, "Changement refusé", "bad", &e),
     };
@@ -526,9 +591,10 @@ async fn preview(
         );
     }
     let mut hidden = format!(
-        r#"<input type="hidden" name="csrf" value="{}"><input type="hidden" name="pool_name" value="{}">"#,
+        r#"<input type="hidden" name="csrf" value="{}"><input type="hidden" name="pool_name" value="{}"><input type="hidden" name="stratum_host" value="{}">"#,
         esc(&csrf),
-        esc(&wanted.pool_name)
+        esc(&wanted.pool_name),
+        esc(wanted.stratum_host.as_deref().unwrap_or_default())
     );
     for coin in &view.model.coins {
         if form
@@ -622,7 +688,7 @@ async fn apply(
             )
         }
     };
-    let wanted = match wanted_state(&view, &form).await {
+    let wanted = match wanted_state(&app, &view, &form).await {
         Ok(w) => w,
         Err(e) => return message_page(StatusCode::BAD_REQUEST, "Changement refusé", "bad", &e),
     };
@@ -2689,5 +2755,117 @@ mod tests {
         assert!(csrf_ok("token", &form));
         assert!(!csrf_ok("other", &form));
         assert!(!csrf_ok("token", &HashMap::new()));
+    }
+
+    fn example_settings() -> ops::Settings {
+        serde_json::from_str(include_str!("../admin.example.json")).unwrap()
+    }
+
+    #[test]
+    fn stratum_hosts() {
+        for ok in [
+            "xtrapool.net",
+            "xtrapool.ddns.net",
+            "pool.lan",
+            "192.168.0.37",
+            "a-b.example.org",
+            "localhost",
+        ] {
+            assert!(valid_stratum_host(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "http://xtrapool.net",
+            "xtrapool.net:3333",
+            "xtrapool.net/",
+            "xtra pool.net",
+            ".xtrapool.net",
+            "xtrapool.net.",
+            "xtrapool..net",
+            "-pool.net",
+            "pool-.net",
+            "pool_1.net",
+            "<script>",
+            "pôle.net",
+        ] {
+            assert!(!valid_stratum_host(bad), "{bad}");
+        }
+        assert!(valid_stratum_host(&format!("{}.net", "a".repeat(63))));
+        assert!(!valid_stratum_host(&format!("{}.net", "a".repeat(64))));
+        assert!(!valid_stratum_host(&["abcdefgh"; 32].join(".")));
+    }
+
+    #[test]
+    fn the_host_shown_to_miners_is_the_one_set_from_the_page_or_the_installed_one() {
+        let mut settings = example_settings();
+        settings.stratum_host = Some("xtrapool.ddns.net".into());
+        let mut state = State {
+            pool_name: "XtraPool".into(),
+            stratum_host: None,
+            coins: BTreeMap::new(),
+        };
+        let typed = |v: &str| HashMap::from([("stratum_host".to_string(), v.to_string())]);
+
+        assert_eq!(
+            state.shown_stratum_host(&settings).as_deref(),
+            Some("xtrapool.ddns.net")
+        );
+        // a new name is kept
+        assert_eq!(
+            wanted_stratum_host(&settings, &state, &typed(" xtrapool.net ")),
+            Ok(Some("xtrapool.net".to_string()))
+        );
+        // the installed name, or nothing, goes back to the settings file
+        assert_eq!(
+            wanted_stratum_host(&settings, &state, &typed("xtrapool.ddns.net")),
+            Ok(None)
+        );
+        assert_eq!(wanted_stratum_host(&settings, &state, &typed("")), Ok(None));
+        assert!(wanted_stratum_host(&settings, &state, &typed("https://xtrapool.net")).is_err());
+        assert!(wanted_stratum_host(&settings, &state, &typed("xtrapool.net:3339")).is_err());
+
+        state.stratum_host = Some("xtrapool.net".into());
+        assert_eq!(
+            state.shown_stratum_host(&settings).as_deref(),
+            Some("xtrapool.net")
+        );
+        // a form without the field (a page opened before the update) changes nothing
+        assert_eq!(
+            wanted_stratum_host(&settings, &state, &HashMap::new()),
+            Ok(Some("xtrapool.net".to_string()))
+        );
+        assert_eq!(wanted_stratum_host(&settings, &state, &typed("")), Ok(None));
+
+        // the public file carries the name set from the page
+        let model = rules::Model::from_base(&serde_json::json!({"pools": []})).unwrap();
+        let site: serde_json::Value =
+            serde_json::from_str(&ops::site_json(&settings, &model, &state)).unwrap();
+        assert_eq!(site["stratumHost"], "xtrapool.net");
+        state.stratum_host = None;
+        let site: serde_json::Value =
+            serde_json::from_str(&ops::site_json(&settings, &model, &state)).unwrap();
+        assert_eq!(site["stratumHost"], "xtrapool.ddns.net");
+        settings.stratum_host = None;
+        let site: serde_json::Value =
+            serde_json::from_str(&ops::site_json(&settings, &model, &state)).unwrap();
+        assert!(site["stratumHost"].is_null());
+    }
+
+    #[test]
+    fn a_state_file_written_before_the_host_field_is_still_read() {
+        let old: State = serde_json::from_str(r#"{"poolName":"XtraPool","coins":{}}"#).unwrap();
+        assert_eq!(old.stratum_host, None);
+        // and nothing is added to the file while no name is set from the page
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"poolName":"XtraPool","coins":{}}"#
+        );
+        let set = State {
+            stratum_host: Some("xtrapool.net".into()),
+            ..old
+        };
+        let text = serde_json::to_string(&set).unwrap();
+        assert!(text.contains(r#""stratumHost":"xtrapool.net""#), "{text}");
+        assert_eq!(serde_json::from_str::<State>(&text).unwrap(), set);
     }
 }

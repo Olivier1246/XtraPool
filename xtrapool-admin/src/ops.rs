@@ -140,7 +140,24 @@ impl Settings {
 pub struct State {
     #[serde(rename = "poolName")]
     pub pool_name: String,
+    /// Host name shown to miners, when the operator set one from the page. Without it
+    /// the site shows `stratum_host` of the settings file.
+    #[serde(
+        rename = "stratumHost",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stratum_host: Option<String>,
     pub coins: BTreeMap<String, CoinState>,
+}
+
+impl State {
+    /// The host name the public site gives miners to connect to.
+    pub fn shown_stratum_host(&self, settings: &Settings) -> Option<String> {
+        self.stratum_host
+            .clone()
+            .or_else(|| settings.stratum_host.clone())
+    }
 }
 
 /// Base configuration and the model derived from it.
@@ -167,6 +184,7 @@ pub fn load_state(settings: &Settings, model: &Model) -> Result<State, String> {
             .map_err(|e| format!("{} invalide : {e}", settings.state_file))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => State {
             pool_name: settings.default_pool_name.clone(),
+            stratum_host: None,
             coins: BTreeMap::new(),
         },
         Err(e) => return Err(format!("lecture de {} : {e}", settings.state_file)),
@@ -240,7 +258,7 @@ pub fn site_json(settings: &Settings, model: &Model, state: &State) -> String {
         .collect();
     let doc = json!({
         "poolName": state.pool_name,
-        "stratumHost": settings.stratum_host,
+        "stratumHost": state.shown_stratum_host(settings),
         "updated": unix_now(),
         "coins": coins,
     });
