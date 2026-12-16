@@ -7,7 +7,7 @@ Service d'administration de la pool, en Rust. Une page protégée par mot de pas
 - cocher ou décocher une monnaie (elle disparaît du site et son minage s'arrête) ;
 - changer le nom de la pool, et l'adresse de connexion que le site donne aux mineurs ;
 - régler l'accès au nœud de chaque monnaie (adresse, port, identifiants, chiffrement) ;
-- modifier les difficultés des ports de minage d'une monnaie ajoutée, sans la retirer.
+- modifier les difficultés des ports de minage d'une monnaie ajoutée, sans la retirer, et lui ouvrir des ports de minage chiffrés (TLS).
 
 Aucune de ces opérations ne demande de modifier un fichier.
 
@@ -471,6 +471,61 @@ Essais du 09/12/2026, sur un banc sans nœud ni Miningcore (`outils-labo/difficu
 
 **Utilisée sur le serveur d'Olivier le 09/12/2026**, d'après ses messages (aucun journal ni page de résultat relu) : difficulté de départ portée à 10 000 pour toutes les pools créées, Bitcoin et Monero. Le mineur Monero connecté ensuite a vu sa difficulté augmenter. C'est le premier constat que Miningcore redémarre avec des valeurs écrites par cette page et qu'un mineur les reçoit. Non précisé : les difficultés minimales, la durée du redémarrage. Aucun mineur Bitcoin n'a été signalé.
 
+## Ports de minage chiffrés (TLS)
+
+Ajouté le 16/12/2026, à la demande d'Olivier. Choix d'Olivier : un certificat privé de longue durée, et des ports chiffrés séparés des ports actuels, au numéro du port de minage plus 20000 (3333 → 23333, 3334 → 23334…).
+
+### Fonctionnement
+
+- **Miningcore chiffre lui-même** : un port qui porte `tls` et le chemin d'un fichier PKCS#12 (`tlsPfxFile`) n'accepte que des connexions chiffrées (lu dans son code : `StratumServer`, `PoolEndpoint`). Rien n'est placé devant lui.
+- **Le certificat** est créé une fois par le script d'installation : `stratum-tls.pfx`, dans le dossier de la configuration que lit Miningcore (`/var/lib/xtrapool-admin/miningcore/`), sans mot de passe, lisible par le service et par Miningcore seulement, valable 10 ans. Son empreinte SHA-256 est écrite à côté (`stratum-tls.fingerprint`). Le script ne le remplace jamais : des mineurs peuvent avoir enregistré son empreinte.
+- **Un port chiffré est le jumeau d'un port de minage** : mêmes réglages, numéro plus 20000, nom suivi de « TLS ». Il est reconstruit à partir de son port à chaque changement : ses difficultés suivent toujours celles du port, et il ne figure pas dans la liste des difficultés.
+- **Les ports actuels restent ouverts** : rien ne change pour les mineurs en place, ni pour les machines qui ne savent pas chiffrer.
+- Ouvrir ou fermer des ports chiffrés redémarre Miningcore, comme un changement de difficulté.
+
+### Dans les pages
+
+- « Difficultés et ports chiffrés » : pour chaque monnaie ajoutée depuis la page, une case « Ouvrir un port chiffré à côté de chaque port de minage ». Elle vaut pour toutes les pools de la monnaie.
+- « Ajouter une monnaie » : la même case, pour ouvrir les ports chiffrés dès l'ajout.
+- Sans le certificat, la page le dit et donne la commande qui le crée (`sudo installation/install.sh`) ; cocher la case est alors refusé.
+- Refusé aussi, avant tout redémarrage : un port chiffré dont le numéro dépasserait 65535, ou déjà pris par une autre pool ou par un autre programme du serveur.
+- **Le pare-feu du serveur n'est pas réglé par le service** : chaque port chiffré est à ouvrir à la main (`ufw allow 23333/tcp`).
+
+### Côté mineur
+
+- XMRig et ses dérivés : option `--tls`, sur le port chiffré. Le site affiche l'adresse en `stratum+ssl://`.
+- Le certificat est privé : par défaut le mineur chiffre sans vérifier à qui il parle. Pour le vérifier, il exige l'empreinte : `--tls-fingerprint EMPREINTE`. L'empreinte est affichée dans la page d'administration et sur le site, sous l'adresse chiffrée.
+- Une connexion non chiffrée sur un port chiffré, ou chiffrée sur un port ordinaire, est coupée par Miningcore.
+
+### Essais du 16/12/2026
+
+Sur le laboratoire : Miningcore `xtrapool-5`, Zecnero sur une chaîne privée, `xmrig-zecnero` 6.26.0, service lancé seul et piloté par requêtes HTTP.
+
+| Essai | Résultat |
+| --- | --- |
+| Le passage du script d'installation qui crée le certificat, deux fois | Créé la première fois (fichiers en 0640, `xtrapool-admin:miningcore`, lisibles par le compte de Miningcore, pas par celui de nginx ; valable jusqu'en 2036) ; « non modifié » la seconde |
+| Case cochée sans certificat | Refusé, rien de changé |
+| Case cochée, le port 23352 étant occupé par un autre programme | Refusé, rien de changé |
+| Case non cochée, rien d'autre de changé | « Aucun changement » |
+| Case cochée | Appliqué en 6,2 s : ports 23351 et 23352 ouverts, annoncés chiffrés par l'API de Miningcore, empreinte dans `site.json` |
+| `xmrig-zecnero --tls` sur le port chiffré | Connexion en TLS 1.3, parts acceptées |
+| Idem avec l'empreinte publiée ; avec une empreinte fausse | Parts acceptées ; connexion refusée par le mineur |
+| Sans `--tls` sur le port chiffré ; avec `--tls` sur le port ordinaire | Aucune connexion utilisable |
+| Minage sur le port ordinaire, ports chiffrés ouverts | Parts acceptées |
+| Difficulté du port ordinaire changée, depuis un formulaire sans la case (page ouverte avant cette version) | Le port chiffré prend la même difficulté et reste ouvert |
+| Page « Difficultés et ports chiffrés » | Seuls les ports ordinaires ont des champs de difficulté ; la case est cochée |
+| Case décochée | Appliqué en 6,8 s : ports chiffrés fermés, plus aucune trace dans `pools.json` ni dans `config.json` |
+| Site public dans Chrome sans affichage, avec un `site.json` portant les ports chiffrés et l'empreinte | Page de la monnaie : « Pool address » en `stratum+tcp://…:3352`, « Pool address (TLS) » en `stratum+ssl://…:23352`, puis « TLS fingerprint » avec l'empreinte ; aucune erreur de console |
+
+Non essayé :
+
+- la case de « Ajouter une monnaie » (elle utilise la même fonction que la page des difficultés ; aucune monnaie n'a été ajoutée avec elle) ;
+- les pages d'administration dans un navigateur (pilotées par requêtes HTTP seulement) ;
+- une autre famille que Zecnero, un autre logiciel de minage que `xmrig-zecnero`, une machine de minage Bitcoin ;
+- un serveur réel, le pare-feu, la charge avec beaucoup de mineurs chiffrés.
+
+Un des redémarrages de cet essai a pris 55 s au lieu de 6 : un mineur venait d'être connecté (voir « Durée réelle d'un redémarrage »).
+
 ## Confirmations avant de créditer un bloc
 
 Ajouté le 12/12/2026, à la demande d'Olivier : pouvoir créditer et payer les mineurs après quelques confirmations (6 sur Bitcoin), comme le font les grandes pools, au lieu d'attendre la maturité du bloc.
@@ -557,7 +612,7 @@ Mesures complémentaires du même jour, pendant les essais d'ajout de monnaie : 
 ## Compilation
 
 ```bash
-cargo test                # 93 tests, plus un essai réservé au laboratoire (`-- --ignored live`)
+cargo test                # 97 tests, plus un essai réservé au laboratoire (`-- --ignored live`)
 cargo build --release     # binaire : target/release/xtrapool-admin
 ```
 
@@ -586,6 +641,7 @@ printf '%s\n' 'votre mot de passe' | ./xtrapool-admin hash-password
 | `pools_file` | Fichier où sont gardées les pools des monnaies ajoutées depuis la page (facultatif ; par défaut `pools.json` à côté de `state_file`). Contient des mots de passe RPC et, pour la famille Kaspa, le mot de passe du portefeuille. |
 | `coins_file` | Liste des monnaies connues de Miningcore (facultatif ; par défaut `/opt/miningcore/coins.json`). La version de la copie de Miningcore est lue dans `.xtrapool-source`, dans le même dossier. |
 | `custom_coins_file` | Fichier des monnaies définies depuis la page (facultatif ; par défaut `coins.custom.json` dans le dossier de `miningcore_config`). Miningcore doit pouvoir le lire. |
+| `stratum_tls_pfx` | Fichier PKCS#12 (certificat et clé privée) des ports de minage chiffrés (facultatif ; par défaut `stratum-tls.pfx` dans le dossier de `miningcore_config`). Son empreinte se lit dans le fichier voisin `stratum-tls.fingerprint`. Miningcore doit pouvoir lire le premier. |
 | `state_file` | Fichier d'état du service. |
 | `site_file` | Fichier public pour le site. |
 | `coin_labels` | Noms affichés des monnaies (facultatif). |

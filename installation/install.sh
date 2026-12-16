@@ -594,6 +594,36 @@ else
     fi
 fi
 
+say "Certificat des ports de minage chiffrés"
+# A private, long-lived certificate for the encrypted mining ports (Miningcore reads a
+# PKCS#12 file). It lives next to the configuration the administration service writes,
+# where Miningcore can read it. Never replaced: miners may have pinned its fingerprint.
+TLS_PFX="/var/lib/xtrapool-admin/miningcore/stratum-tls.pfx"
+TLS_FINGERPRINT="/var/lib/xtrapool-admin/miningcore/stratum-tls.fingerprint"
+if [ -e "$TLS_PFX" ] && [ -e "$TLS_FINGERPRINT" ]; then
+    info "$TLS_PFX existe : non modifié"
+elif [ -e "$TLS_PFX" ]; then
+    info "ATTENTION : $TLS_PFX existe sans son empreinte ($TLS_FINGERPRINT) : laissé tel quel."
+else
+    TLS_TMP="$(mktemp -d)"
+    if [[ "$HOST" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then TLS_SAN="IP:$HOST"; else TLS_SAN="DNS:$HOST"; fi
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=$HOST" \
+        -addext "subjectAltName=$TLS_SAN" \
+        -keyout "$TLS_TMP/key.pem" -out "$TLS_TMP/cert.pem" 2>/dev/null \
+        || die "création du certificat des ports chiffrés impossible."
+    openssl pkcs12 -export -inkey "$TLS_TMP/key.pem" -in "$TLS_TMP/cert.pem" \
+        -out "$TLS_TMP/stratum-tls.pfx" -passout pass: \
+        || die "création du fichier PKCS#12 des ports chiffrés impossible."
+    openssl x509 -in "$TLS_TMP/cert.pem" -noout -fingerprint -sha256 \
+        | sed 's/.*=//; s/://g' | tr 'A-F' 'a-f' > "$TLS_TMP/stratum-tls.fingerprint"
+    install -m 0640 -o xtrapool-admin -g miningcore "$TLS_TMP/stratum-tls.pfx" "$TLS_PFX"
+    install -m 0640 -o xtrapool-admin -g miningcore "$TLS_TMP/stratum-tls.fingerprint" "$TLS_FINGERPRINT"
+    rm -rf "$TLS_TMP"
+    info "certificat privé créé pour $HOST (10 ans) : $TLS_PFX"
+    info "empreinte SHA-256 : $(cat "$TLS_FINGERPRINT")"
+    info "les ports chiffrés s'ouvrent ensuite par monnaie, dans la page d'administration"
+fi
+
 say "nginx"
 # The site Ubuntu enables by default answers on port 80 for any name this configuration
 # does not list (the server reached by its IP address, for instance) with its own page.

@@ -13,6 +13,7 @@ mod kaspa;
 mod nodes;
 mod ops;
 mod rules;
+mod tls;
 mod zecnero;
 
 use argon2::password_hash::rand_core::{OsRng, RngCore};
@@ -407,7 +408,7 @@ async fn dashboard(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Res
         r#"<header><h1>Administration — {name}</h1>
 <form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="{csrf}"><button type="submit">Se déconnecter</button></form></header>
 {status}{sync}
-<p><a href="/admin/coins/new">Ajouter une monnaie</a> · <a href="/admin/coins/remove">Retirer une monnaie</a> · <a href="/admin/coins/define">Définir une monnaie</a> · <a href="/admin/nodes">Accès aux nœuds des monnaies</a> · <a href="/admin/coins/difficulty">Difficultés</a></p>
+<p><a href="/admin/coins/new">Ajouter une monnaie</a> · <a href="/admin/coins/remove">Retirer une monnaie</a> · <a href="/admin/coins/define">Définir une monnaie</a> · <a href="/admin/nodes">Accès aux nœuds des monnaies</a> · <a href="/admin/coins/difficulty">Difficultés et ports chiffrés</a></p>
 <form method="post" action="/admin/preview">
 <input type="hidden" name="csrf" value="{csrf}">
 <h2>Nom de la pool</h2>
@@ -1402,10 +1403,14 @@ Si tous les contrôles passent, Miningcore est redémarré, ce qui <strong>déco
 <p><label>Adresse d'écoute des ports de minage<br><input type="text" name="listen" value="{listen}" required maxlength="253"></label>
 <span class="muted">« * » : toutes les adresses de ce serveur.</span></p>
 {mining_hint}{solo}{pplns}
-<p class="muted">Les difficultés se modifient ensuite sans retirer la monnaie, dans « Difficultés ».</p>
+<h2>Ports chiffrés (TLS)</h2>
+<p><label><input type="checkbox" name="tls"{tls}> Ouvrir aussi un port chiffré à côté de chaque port de minage</label>
+<span class="muted">Son numéro est celui du port de minage plus 20000 (3333 → 23333). Il est à ouvrir lui aussi dans le pare-feu du serveur. Demande le certificat créé par <code>sudo installation/install.sh</code>. Se change ensuite dans « Difficultés et ports chiffrés ».</span></p>
+<p class="muted">Les difficultés se modifient ensuite sans retirer la monnaie, dans « Difficultés et ports chiffrés ».</p>
 <p class="row"><button type="submit">Vérifier et ajouter</button></p>
 </form>"#,
         csrf = esc(csrf),
+        tls = checked("tls"),
         coin = esc(coin),
         name = esc(&def.name),
         symbol = esc(&def.symbol),
@@ -1465,6 +1470,52 @@ async fn coin_new_page(
             &e,
         ),
     }
+}
+
+/// (pool, port) of every mining port declared, for the checks of an encrypted port.
+fn used_ports(model: &Model) -> Vec<(String, u16)> {
+    model
+        .pools
+        .iter()
+        .flat_map(|pool| pool.ports.iter().map(|(_, port)| (pool.id.clone(), *port)))
+        .collect()
+}
+
+/// The part of a form that opens or closes the encrypted ports of a coin.
+fn tls_fieldset(app: &Shared, added: &coins::Added, coin: &str, clear_ports: &[u32]) -> String {
+    let twins = |ports: &[u32]| {
+        ports
+            .iter()
+            .map(|p| format!("{p} → {}", p + tls::PORT_OFFSET))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if !tls::available(&app.settings) {
+        return format!(
+            r#"<fieldset><legend>Ports chiffrés (TLS)</legend><p class="muted">Le certificat des ports chiffrés n'est pas en place sur ce serveur (<code>{}</code>). Il est créé par la mise à jour : <code>sudo installation/install.sh</code>. Les ports chiffrés pourront ensuite s'ouvrir ici.</p></fieldset>"#,
+            esc(&tls::pfx_path(&app.settings))
+        );
+    }
+    let fingerprint = match tls::fingerprint(&app.settings) {
+        Some(hex) => format!(
+            " Empreinte SHA-256 du certificat, qu'un mineur peut exiger (<code>--tls-fingerprint</code> pour XMRig) : <code>{hex}</code>."
+        ),
+        None => String::new(),
+    };
+    format!(
+        r#"<fieldset><legend>Ports chiffrés (TLS)</legend>
+<input type="hidden" name="tls_form" value="1">
+<p><label><input type="checkbox" name="tls"{checked}> Ouvrir un port chiffré à côté de chaque port de minage</label></p>
+<p class="muted">Chaque port chiffré porte le numéro de son port de minage plus {offset} ({twins}) et suit ses difficultés. Les ports actuels restent ouverts : rien ne change pour les mineurs en place. <strong>Ces ports sont aussi à ouvrir dans le pare-feu du serveur</strong> (<code>ufw allow PORT/tcp</code>).<br>
+Le certificat est privé : un mineur chiffre sa connexion (option <code>--tls</code> de XMRig), mais ne vérifie l'identité de la pool que s'il exige l'empreinte du certificat.{fingerprint}</p></fieldset>"#,
+        checked = if tls::enabled(added, coin) {
+            " checked"
+        } else {
+            ""
+        },
+        offset = tls::PORT_OFFSET,
+        twins = twins(clear_ports),
+    )
 }
 
 /// True when nothing on this server listens on the port yet.
@@ -1621,7 +1672,31 @@ async fn coin_new_save(
     }
 
     let prefix = coins::pool_prefix(&defs, &new.coin);
-    let pools = coins::build_pools(&new, &prefix);
+    let mut pools = coins::build_pools(&new, &prefix);
+    if form.get("tls").is_some_and(|v| v == "on") {
+        if !tls::available(&app.settings) {
+            return back(&format!(
+                "{unchanged} : le certificat des ports chiffrés n'est pas en place sur ce serveur. Lancer d'abord la mise à jour (sudo installation/install.sh), ou décocher « Ports chiffrés »."
+            ));
+        }
+        let mut twins = coins::Added {
+            pools,
+            ..Default::default()
+        };
+        let pfx = tls::pfx_path(&app.settings);
+        if let Err(e) = tls::set(&mut twins, &new.coin, Some(&pfx), &used_ports(&model)) {
+            return back(&format!("{unchanged} : {e}"));
+        }
+        for (pool, _, port) in tls::ports(&twins, &new.coin) {
+            if !u16::try_from(port).is_ok_and(|p| port_is_free(&new.listen, p)) {
+                return back(&format!(
+                    "{unchanged} : pool {pool}, le port chiffré {port} est déjà utilisé sur ce serveur."
+                ));
+            }
+            first_steps.push(format!("Port chiffré {port} ouvert pour la pool {pool}."));
+        }
+        pools = twins.pools;
+    }
     let mut new_base = base.clone();
     // A coin defined from the page: Miningcore must read its definition from now on.
     if let Err(e) = coins::merge_added(&mut new_base, &pools)
@@ -1968,6 +2043,10 @@ async fn coin_difficulty_page(AxumState(app): AxumState<Shared>, headers: Header
     let mut forms = String::new();
     for coin in added_coins(&view.model, &added) {
         let mut fields = String::new();
+        let clear_ports: Vec<u32> = coins::port_difficulties(&added, &coin)
+            .iter()
+            .filter_map(|p| p.port.parse().ok())
+            .collect();
         for port in coins::port_difficulties(&added, &coin) {
             let floor = match port.min_difficulty {
                 Some(min) => format!(
@@ -2006,6 +2085,7 @@ Les pièces d'un bloc ne peuvent être protégées, donc dépensées, que 100 bl
         } else {
             fields.push_str(&credit_confirmations_fieldset(&app, &defs, &added, &coin));
         }
+        fields.push_str(&tls_fieldset(&app, &added, &coin, &clear_ports));
         let hint = match coins::family_of(&defs, &coin) {
             Family::Zecnero => "Nombres entiers, de 1 à 42 524 428, comme pour la famille Monero. Une difficulté de 1 vaut un seul hachage : à sa connexion, un mineur envoie autant de parts par seconde que son nombre de hachages par seconde divisé par la difficulté de départ. Trop basse, il en envoie plus que Miningcore n'en traite et sa connexion est coupée.",
             Family::Cryptonote => "Famille Monero : nombres entiers, de 1 à 42 524 428. Une difficulté de 1 vaut un seul hachage : à sa connexion, un mineur envoie autant de parts par seconde que son nombre de hachages par seconde divisé par la difficulté de départ. Trop basse, il en envoie plus que Miningcore n'en traite et sa connexion est coupée. Valeurs de l'exemple Monero de Miningcore : 7 500 (minimale 1 000) pour de petites machines, 25 000 (10 000) pour des machines moyennes, 200 000 (100 000) pour de grosses machines.",
@@ -2027,7 +2107,7 @@ Les pièces d'un bloc ne peuvent être protégées, donc dépensées, que 100 bl
         forms = "<p>Aucune monnaie n'a été ajoutée depuis cette page.</p>".to_string();
     }
     let body = format!(
-        r#"<header><h1>Difficultés</h1><p><a href="/admin/">Retour</a></p></header>
+        r#"<header><h1>Difficultés et ports chiffrés</h1><p><a href="/admin/">Retour</a></p></header>
 <div class="note">Seules les monnaies ajoutées depuis cette page figurent ici.<br>
 La difficulté de départ est celle qu'un mineur reçoit à sa connexion. L'ajustement automatique la fait ensuite varier pour chaque mineur, sans descendre sous la difficulté minimale : avec les réglages écrits à l'ajout, il vise une part toutes les 15 secondes et n'agit pas avant 90 secondes.<br>
 « Vérifier et appliquer » redémarre Miningcore, ce qui <strong>déconnecte tous les mineurs, de quelques secondes à une minute environ</strong>, puis le contrôle ; en cas d'échec, les difficultés précédentes sont rétablies. Si rien n'a changé, rien n'est redémarré.</div>
@@ -2103,7 +2183,7 @@ async fn coin_difficulty_save(
         );
     };
     let refused =
-        |text: &str| message_page(StatusCode::BAD_REQUEST, "Difficultés refusées", "bad", text);
+        |text: &str| message_page(StatusCode::BAD_REQUEST, "Réglages refusés", "bad", text);
     let loaded = load_view(&app).and_then(|view| {
         Ok((
             coins::load_added(&app.settings)?,
@@ -2153,12 +2233,43 @@ async fn coin_difficulty_save(
     {
         return refused("Les confirmations avant de créditer un bloc ne se règlent pas pour cette monnaie avec le Miningcore installé. Rien n'a été changé.");
     }
+    // Encrypted ports: opened or closed when the form carries the choice (a page opened
+    // before this version does not); in every case they follow their clear ports.
+    let used = used_ports(&view.model);
+    if form.contains_key("tls_form") {
+        let wanted = form.get("tls").is_some_and(|v| v == "on");
+        if wanted && !tls::available(&app.settings) {
+            return refused("Le certificat des ports chiffrés n'est pas en place sur ce serveur : lancer d'abord la mise à jour (sudo installation/install.sh). Rien n'a été changé.");
+        }
+        let pfx = tls::pfx_path(&app.settings);
+        match tls::set(
+            &mut wanted_added,
+            &coin,
+            wanted.then_some(pfx.as_str()),
+            &used,
+        ) {
+            Ok(lines) => changed.extend(lines),
+            Err(e) => return refused(&format!("{e} Rien n'a été changé.")),
+        }
+        let open_now: Vec<u32> = tls::ports(&added, &coin).iter().map(|p| p.2).collect();
+        for (pool, _, port) in tls::ports(&wanted_added, &coin) {
+            let free =
+                open_now.contains(&port) || u16::try_from(port).is_ok_and(|p| port_is_free("*", p));
+            if !free {
+                return refused(&format!(
+                    "Pool {pool} : le port chiffré {port} est déjà utilisé sur ce serveur par un autre programme. Rien n'a été changé."
+                ));
+            }
+        }
+    } else if let Err(e) = tls::mirror(&mut wanted_added, &coin, &used) {
+        return refused(&format!("{e} Rien n'a été changé."));
+    }
     if changed.is_empty() {
         return message_page(
             StatusCode::OK,
             "Aucun changement",
             "ok",
-            "Les valeurs saisies sont celles en place. Rien n'a été modifié.",
+            "Les réglages saisis sont ceux en place. Rien n'a été modifié.",
         );
     }
     // Saved first, as for the other changes; put back if Miningcore does not come up.

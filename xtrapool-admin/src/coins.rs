@@ -702,6 +702,10 @@ pub fn port_difficulties(added: &Added, coin: &str) -> Vec<PortDifficulty> {
             continue;
         };
         for (port, settings) in ports {
+            // An encrypted port follows its clear twin: it has no settings of its own.
+            if crate::tls::is_tls(settings) {
+                continue;
+            }
             let Some(difficulty) = settings.get("difficulty").and_then(Value::as_f64) else {
                 continue;
             };

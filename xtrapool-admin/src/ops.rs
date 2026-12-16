@@ -77,6 +77,11 @@ pub struct Settings {
     /// be able to read it.
     #[serde(default)]
     pub custom_coins_file: Option<String>,
+    /// PKCS#12 file (certificate and private key) of the encrypted mining ports. Default:
+    /// `stratum-tls.pfx` next to the configuration generated for Miningcore, which must
+    /// be able to read it.
+    #[serde(default)]
+    pub stratum_tls_pfx: Option<String>,
 }
 
 fn default_coins_file() -> String {
@@ -259,6 +264,7 @@ pub fn site_json(settings: &Settings, model: &Model, state: &State) -> String {
     let doc = json!({
         "poolName": state.pool_name,
         "stratumHost": state.shown_stratum_host(settings),
+        "tlsFingerprint": crate::tls::fingerprint(settings),
         "updated": unix_now(),
         "coins": coins,
     });

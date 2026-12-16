@@ -26,6 +26,7 @@ sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168
 | Configuration de référence | Écrit `/etc/xtrapool-admin/config.base.json` : réglages généraux de Miningcore (valeurs de l'exemple du fork, journaux et état dans les dossiers de l'unité systemd, accès à la base créée) et **aucune monnaie** |
 | Comptes et dossiers | Ceux du point 2 |
 | Administration | Programme, réglages (`admin.json`), compte PostgreSQL en lecture seule, unité systemd, règle polkit, puis contrôle auprès de polkit que le compte du service a bien le droit de redémarrer Miningcore (rien n'est redémarré par ce contrôle) |
+| Certificat des ports chiffrés | Crée une fois, s'il manque, le certificat privé des ports de minage chiffrés (`/var/lib/xtrapool-admin/miningcore/stratum-tls.pfx`, valable 10 ans) et son empreinte. Aussi lors d'une mise à jour. Les ports chiffrés s'ouvrent ensuite par monnaie depuis la page |
 | Site et nginx | Fichiers du site, configuration nginx adaptée au nom donné, certificat privé avec `--self-signed` |
 
 Options : `--host` (obligatoire), `--self-signed`, `--behind-proxy` (voir « Derrière un autre serveur web »), `--admin-allow` (répétable), `--adopt-config`, `--binary`, `--db`, `--skip-packages`, `--skip-miningcore`, `--miningcore-tag`, `--upgrade-miningcore`. Détail : `install.sh --help`.
@@ -38,7 +39,7 @@ Options : `--host` (obligatoire), `--self-signed`, `--behind-proxy` (voir « Der
 **Ce que le script ne fait pas :**
 
 - **Les nœuds des monnaies** : à installer à part, sur cette machine ou une autre.
-- Pare-feu, sauvegardes, supervision, certificat public.
+- Pare-feu (dont l'ouverture des ports de minage, chiffrés ou non), sauvegardes, supervision, certificat public.
 
 **Les paiements sont suspendus à l'installation** (réglage d'origine du fork) : les blocs sont crédités aux mineurs, mais rien n'est payé tant qu'un administrateur ne les a pas repris. La reprise se fait une fois, vaut pour toutes les monnaies et reste en place après un redémarrage ou une mise à jour :
 
