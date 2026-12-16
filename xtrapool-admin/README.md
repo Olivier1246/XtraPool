@@ -515,11 +515,12 @@ Sur le laboratoire : Miningcore `xtrapool-5`, Zecnero sur une chaîne privée, `
 | Difficulté du port ordinaire changée, depuis un formulaire sans la case (page ouverte avant cette version) | Le port chiffré prend la même difficulté et reste ouvert |
 | Page « Difficultés et ports chiffrés » | Seuls les ports ordinaires ont des champs de difficulté ; la case est cochée |
 | Case décochée | Appliqué en 6,8 s : ports chiffrés fermés, plus aucune trace dans `pools.json` ni dans `config.json` |
+| Site public dans Chrome sans affichage, avec un `site.json` portant les ports chiffrés et l'empreinte | Page de la monnaie : « Pool address » en `stratum+tcp://…:3352`, « Pool address (TLS) » en `stratum+ssl://…:23352`, puis « TLS fingerprint » avec l'empreinte ; aucune erreur de console |
 
 Non essayé :
 
 - la case de « Ajouter une monnaie » (elle utilise la même fonction que la page des difficultés ; aucune monnaie n'a été ajoutée avec elle) ;
-- les pages et le site dans un navigateur : l'adresse `stratum+ssl://` et l'empreinte affichées par le site n'ont pas été regardées ;
+- les pages d'administration dans un navigateur (pilotées par requêtes HTTP seulement) ;
 - une autre famille que Zecnero, un autre logiciel de minage que `xmrig-zecnero`, une machine de minage Bitcoin ;
 - un serveur réel, le pare-feu, la charge avec beaucoup de mineurs chiffrés.
 
