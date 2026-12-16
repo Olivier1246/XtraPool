@@ -21,6 +21,8 @@ Site web des mineurs : trois fichiers statiques, sans dépendance et sans requê
 
 Aucun compte : l'adresse de portefeuille du mineur sert d'identifiant.
 
+Depuis le 16/12/2026, une pool qui a des ports chiffrés affiche aussi leur adresse (`stratum+ssl://…`, libellé « Pool address (TLS) ») et, dessous, l'empreinte SHA-256 du certificat lue dans `site.json` (`tlsFingerprint`). Non regardé dans un navigateur.
+
 ### Page d'une monnaie
 
 Indicateurs :

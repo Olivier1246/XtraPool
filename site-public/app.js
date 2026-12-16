@@ -470,11 +470,19 @@
 
     const rows = [];
     const apiPorts = (api && api.ports) || {};
+    let encrypted = false;
     for (const port of pool.ports) {
       const info = apiPorts[String(port)] || {};
+      encrypted = encrypted || !!info.tls;
       const url = (info.tls ? 'stratum+ssl://' : 'stratum+tcp://') + stratumHost() + ':' + port;
-      rows.push(el('dt', {}, 'Pool address'), el('dd', {}, el('code', {}, url), copyButton(url),
+      rows.push(el('dt', {}, info.tls ? 'Pool address (TLS)' : 'Pool address'), el('dd', {}, el('code', {}, url), copyButton(url),
         info.difficulty !== undefined ? el('span', { class: 'muted' }, 'starting difficulty ' + fmtNumber(info.difficulty, 6)) : null));
+    }
+    // The certificate is the pool's own: a miner that wants to check it pins its fingerprint.
+    const fingerprint = S.site.tlsFingerprint;
+    if (encrypted && typeof fingerprint === 'string' && /^[0-9a-f]{64}$/.test(fingerprint)) {
+      rows.push(el('dt', {}, 'TLS fingerprint'), el('dd', {}, el('code', {}, fingerprint), copyButton(fingerprint),
+        el('span', { class: 'muted' }, 'SHA-256, optional: --tls-fingerprint with XMRig')));
     }
     rows.push(el('dt', {}, 'Username'), el('dd', {}, user));
     const aux = pool.mergedWith ? coinOfPool(pool.mergedWith) : null;
