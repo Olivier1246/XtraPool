@@ -148,6 +148,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
 for needed in "$HERE/nginx/xtrapool.conf" "$HERE/systemd/xtrapool-admin.service" \
               "$HERE/polkit/50-xtrapool-admin.rules" "$HERE/postgres/admin_readonly_role.sql" \
+              "$HERE/postgres/admin_payout_role.sql" \
               "$REPO/site-public/index.html" "$REPO/xtrapool-admin/admin.example.json"; do
     [ -f "$needed" ] || die "fichier manquant : $needed (lancer le script depuis une copie complète du dépôt)."
 done
@@ -168,7 +169,8 @@ else
     command -v apt-get >/dev/null || die "apt-get introuvable : ce script installe les paquets sur Ubuntu ou Debian seulement (sinon --skip-packages)."
     # polkitd: without it the administration service is refused when it restarts Miningcore
     # (Ubuntu Server does not always install it).
-    PACKAGES=(nginx openssl python3 curl ca-certificates git build-essential pkg-config polkitd)
+    # acl: lets the administration service read Miningcore's log file, and nothing else of it.
+    PACKAGES=(nginx openssl python3 curl ca-certificates git build-essential pkg-config polkitd acl)
     if [ "$SKIP_MININGCORE" -eq 0 ]; then
         # List used for the lab build of the fork (test-regtest/Procedure_test_regtest.md).
         PACKAGES+=(dotnet-sdk-10.0 cmake ninja-build libssl-dev libboost-all-dev libsodium-dev
@@ -565,6 +567,62 @@ with open(sys.argv[2], "w") as out:
 PY
     chown root:xtrapool-admin "$SETTINGS"; chmod 0640 "$SETTINGS"
     info "créé : $SETTINGS"
+fi
+
+say "Compte PostgreSQL des paiements"
+# A second account, able to do one thing: suspend and resume the payments from the
+# administration page (Miningcore's own operator function). Created once, also on an
+# installation made before this account existed; its password goes into the settings.
+if ! [ -e "$SETTINGS" ]; then
+    info "réglages absents : étape sautée"
+elif python3 -c 'import json,sys; sys.exit(0 if "payout_database" in json.load(open(sys.argv[1])) else 1)' "$SETTINGS" 2>/dev/null; then
+    info "compte déjà réglé dans $SETTINGS : laissé tel quel"
+elif command -v psql >/dev/null && id postgres >/dev/null 2>&1 \
+   && runuser -u postgres -- psql -tAc "select 1 from pg_database where datname='$DB_NAME'" 2>/dev/null | grep -q 1 \
+   && runuser -u postgres -- psql -d "$DB_NAME" -tAc "select 1 from pg_namespace where nspname='miningcore_payout_control'" 2>/dev/null | grep -q 1; then
+    PAY_PASSWORD="$(openssl rand -hex 24)"
+    install -m 0644 "$HERE/postgres/admin_payout_role.sql" /tmp/xtrapool_admin_payout_role.sql
+    runuser -u postgres -- psql -q -d "$DB_NAME" -v ON_ERROR_STOP=1 -v role_password="$PAY_PASSWORD" \
+        -f /tmp/xtrapool_admin_payout_role.sql >/dev/null
+    rm -f /tmp/xtrapool_admin_payout_role.sql
+    XP_PAY_PASSWORD="$PAY_PASSWORD" XP_DB_NAME="$DB_NAME" python3 - "$SETTINGS" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+settings = json.load(open(path))
+settings["payout_database"] = {
+    "host": "127.0.0.1", "port": 5432, "user": "xtrapool_admin_pay",
+    "password": os.environ["XP_PAY_PASSWORD"], "database": os.environ["XP_DB_NAME"],
+}
+with open(path + ".new", "w") as out:
+    json.dump(settings, out, indent=2, ensure_ascii=False)
+    out.write("\n")
+os.chmod(path + ".new", 0o640)
+os.replace(path + ".new", path)
+PY
+    chown root:xtrapool-admin "$SETTINGS"; chmod 0640 "$SETTINGS"
+    info "compte xtrapool_admin_pay créé sur la base $DB_NAME et ajouté à $SETTINGS"
+    info "il ne peut que suspendre et reprendre les paiements ; la page redemande le mot de passe administrateur"
+else
+    info "base « $DB_NAME » ou contrôle des paiements introuvable sur cette machine : étape sautée."
+    info "La page montrera l'état des paiements sans pouvoir le changer."
+fi
+
+say "Lecture du journal de Miningcore"
+# The administration page shows the end of Miningcore's log. Its directory belongs to the
+# miningcore account alone (0750): the service account gets the right to read it, by an
+# access-control entry on this one directory, and on the files created in it afterwards.
+MC_LOG_DIR=/var/log/miningcore
+if ! command -v setfacl >/dev/null; then
+    info "ATTENTION : setfacl introuvable (paquet acl) : la page ne pourra pas afficher le journal."
+elif ! [ -d "$MC_LOG_DIR" ]; then
+    info "$MC_LOG_DIR n'existe pas encore (Miningcore le crée à son premier démarrage) : relancer ce script ensuite."
+elif setfacl -m u:xtrapool-admin:rx "$MC_LOG_DIR" 2>/dev/null \
+     && setfacl -d -m u:xtrapool-admin:r "$MC_LOG_DIR" 2>/dev/null; then
+    find "$MC_LOG_DIR" -maxdepth 1 -type f -name '*.log' -exec setfacl -m u:xtrapool-admin:r {} +
+    info "le compte xtrapool-admin peut lire $MC_LOG_DIR (lecture seule)"
+else
+    info "ATTENTION : droits de lecture non posés sur $MC_LOG_DIR (système de fichiers sans ACL ?) :"
+    info "la page ne pourra pas afficher le journal."
 fi
 
 say "Certificat"

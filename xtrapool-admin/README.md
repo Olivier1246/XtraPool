@@ -7,11 +7,13 @@ Service d'administration de la pool, en Rust. Une page protégée par mot de pas
 - cocher ou décocher une monnaie (elle disparaît du site et son minage s'arrête) ;
 - changer le nom de la pool, et l'adresse de connexion que le site donne aux mineurs ;
 - régler l'accès au nœud de chaque monnaie (adresse, port, identifiants, chiffrement) ;
-- modifier les difficultés des ports de minage d'une monnaie ajoutée, sans la retirer, et lui ouvrir des ports de minage chiffrés (TLS).
+- régler une monnaie ajoutée sans la retirer : frais, paiements minimums, ports de minage, difficultés, ports de minage chiffrés (TLS) ;
+- suivre la pool en direct (mineurs, puissance, blocs, soldes des portefeuilles, alertes) ;
+- suspendre ou reprendre les paiements, redémarrer Miningcore, lire la fin de son journal.
 
 Aucune de ces opérations ne demande de modifier un fichier.
 
-Il ne parle jamais aux mineurs et n'envoie aucun ordre aux portefeuilles : ses seules demandes à un nœud sont des questions de lecture (`getblockchaininfo`, `getnetworkinfo`, `validateaddress`, `getaddressinfo` ; pour la famille Monero `get_info` au nœud, `get_address` et `validate_address` au service de portefeuille ; pour la famille Kaspa `GetInfo`, `GetCurrentNetwork` et `GetConnectedPeerInfo` au nœud, `ShowAddresses` et `GetVersion` au service de portefeuille), pour vérifier un accès et des adresses avant de les appliquer. Une seule demande n'est pas une lecture : pour la famille Kaspa, le mot de passe du portefeuille est vérifié par une demande de signature qui ne porte aucune transaction (voir la section Kaspa) ; rien n'est signé ni envoyé. Il modifie le fichier de configuration de Miningcore, redémarre Miningcore, vérifie le résultat et revient en arrière si la vérification échoue.
+Il ne parle jamais aux mineurs et n'envoie aucun ordre aux portefeuilles : ses seules demandes à un nœud ou à un portefeuille sont des questions de lecture, dont depuis le 17/12/2026 le solde de chaque portefeuille (`getblockchaininfo`, `getnetworkinfo`, `validateaddress`, `getaddressinfo` ; pour la famille Monero `get_info` au nœud, `get_address` et `validate_address` au service de portefeuille ; pour la famille Kaspa `GetInfo`, `GetCurrentNetwork` et `GetConnectedPeerInfo` au nœud, `ShowAddresses` et `GetVersion` au service de portefeuille), pour vérifier un accès et des adresses avant de les appliquer. Une seule demande n'est pas une lecture : pour la famille Kaspa, le mot de passe du portefeuille est vérifié par une demande de signature qui ne porte aucune transaction (voir la section Kaspa) ; rien n'est signé ni envoyé. Il modifie le fichier de configuration de Miningcore, redémarre Miningcore, vérifie le résultat et revient en arrière si la vérification échoue.
 
 État : version 0.1.0, testée les 07 et 08/12/2026 sur le laboratoire regtest (Miningcore fork NINJAK1DD v0.4.0-rc.3). Installée le 08/12/2026 sur un premier serveur réel (Ubuntu 26.04.1, réseau local) : Bitcoin y a été ajouté depuis la page et Miningcore redémarré par le service ; Monero y a été ajouté le 09/12/2026 et un premier mineur Monero y a eu ses parts acceptées (section Monero). Détail : `installation/README.md`, point 8 bis. La page « Définir une monnaie » a été ajoutée et essayée sur le laboratoire le 09/12/2026, avec la copie de Miningcore de la pool (`xtrapool-1`). La page « Difficultés » a été ajoutée le même jour, après le premier essai d'un vrai mineur sur ce serveur ; elle a été essayée sur un banc sans Miningcore, puis utilisée par Olivier sur ce serveur (voir sa section). La famille Kaspa a été ajoutée le 09/12/2026 et essayée sur le laboratoire avec les programmes officiels de Kaspa, sur une chaîne privée.
 
@@ -55,6 +57,118 @@ Règles particulières (établies par test, voir `Specification_activation_monna
 2. Sinon : copie du fichier en place vers `config.json.previous`, écriture du nouveau, lancement de la commande de redémarrage.
 3. Contrôle, pendant `health_timeout_secs` au plus : l'API de Miningcore sert exactement les pools attendues et chaque port de minage attendu accepte une connexion.
 4. En cas d'échec : remise en place du fichier précédent, nouveau redémarrage, nouveau contrôle. L'état enregistré n'est pas modifié.
+
+## Nouvelle présentation, tableau de bord, réglages d'une monnaie, Miningcore et paiements (17/12/2026)
+
+Ajouté à la demande d'Olivier, d'après une maquette qu'il a validée. Ses choix : le style sombre du site public ; un tableau de bord en direct ; la suspension et la reprise des paiements depuis la page ; les frais, les paiements minimums et les ports modifiables sans retirer la monnaie ; l'état et le journal de Miningcore ; un bouton pour redémarrer Miningcore.
+
+### Présentation
+
+- Un seul thème, sombre, aux couleurs du site. Un menu à gauche sur toutes les pages : Tableau de bord, Monnaies, Paiements, Accès aux nœuds, Miningcore, Réglages de la pool.
+- **Toujours aucun script** : les pages restent des formulaires, et la politique de sécurité de contenu interdit tout script. Le tableau de bord se relit seul toutes les 30 secondes (une instruction de la page elle-même, `meta refresh`).
+- Le nom de la pool et l'adresse de connexion des mineurs sont passés du tableau de bord à la page « Réglages de la pool ». Les pages « Ajouter », « Retirer », « Définir une monnaie » et « Accès aux nœuds » gardent leur contenu.
+- L'ancienne page « Difficultés et ports chiffrés » est remplacée par une page de réglages par monnaie ; son adresse renvoie à « Monnaies ». Un formulaire de l'ancienne page resté ouvert est encore accepté.
+
+### Tableau de bord
+
+| Zone | Contenu | D'où vient la valeur |
+| --- | --- | --- |
+| Miningcore | Actif ou non, version de la copie, nombre de pools servies | API locale de Miningcore, note laissée par le script d'installation |
+| Paiements | En marche ou suspendus | Contrôle des paiements, dans la base |
+| Mineurs connectés | Somme sur toutes les pools | API de Miningcore |
+| Blocs en attente | Blocs trouvés qui attendent leurs confirmations | Base (`blocks`) |
+| Monnaies | Par monnaie : case « active », pairs du nœud et hauteur, mineurs, puissance, dû aux mineurs, ports chiffrés, lien « Régler » | API de Miningcore, base (`balances`), fichiers du service |
+| Derniers blocs | Les 8 derniers, toutes pools confondues | Base (`blocks`) |
+| Portefeuilles de la pool | Ce que chaque portefeuille peut dépenser, à côté de ce qui est dû | Question de lecture au portefeuille de chaque monnaie |
+
+- **Les pairs et la hauteur sont ceux que Miningcore annonce** pour le nœud : le service ne pose pas de question de plus au nœud pour cela.
+- **Solde des portefeuilles** : une question de lecture par monnaie dont une pool détient les récompenses, toutes posées en même temps, 4 secondes au plus chacune. Rien n'est signé ni envoyé.
+
+| Famille | Question | Valeur affichée |
+| --- | --- | --- |
+| Bitcoin, progpow, equihash | `getbalance` au nœud | Solde du portefeuille du nœud. Pour la famille equihash, c'est le solde transparent : l'adresse protégée n'est pas interrogée |
+| Monero | `get_balance` au service de portefeuille | `unlocked_balance`, divisé par l'unité de la monnaie lue dans `coins.json` |
+| Kaspa | `GetBalance` au service de portefeuille | `available` (ce qui attend des confirmations n'est pas compté) |
+| Zecnero | `balance` au service de portefeuille | `spendable_now` |
+
+- **Alertes**, en tête de page : Miningcore ne répond pas ; configuration différente de l'état enregistré ; paiements suspendus ; lot de paiements non clos ; base illisible ; pool non servie ; nœud sans pair (un seul pair pour la famille Monero, dont les paiements en demandent deux) ; portefeuille illisible ; portefeuille qui ne couvre pas ce qui est dû.
+- **Relecture automatique et cases à cocher** : une page relue perd une case cochée ou décochée qui n'a pas encore été envoyée. Le lien « arrêter », en haut de page, suspend la relecture ; à utiliser avant de cocher ou décocher une monnaie.
+
+### Réglages d'une monnaie
+
+Page « Monnaies », puis « Régler » (`/admin/coins/edit?coin=…`), pour une monnaie ajoutée depuis la page. Tout se règle sans retirer la monnaie :
+
+| Réglage | Contrôle avant tout redémarrage |
+| --- | --- |
+| Frais de la pool, en % | De 0 à moins de 100 |
+| Adresse des frais | Forme de l'adresse, puis question au nœud (et au portefeuille pour Zecnero), comme à l'ajout. Posée seulement quand l'adresse change |
+| Paiement minimum, par pool | Nombre positif. Pour la famille Monero, le minimum des adresses à identifiant de paiement suit |
+| Port de minage, par pool | De 1024 à 65535 ; pas le port d'une autre pool, ni deux fois le même ; pas un port déjà pris par un autre programme du serveur |
+| Difficultés, confirmations, ports chiffrés | Comme avant (sections plus bas) |
+
+- Les frais s'écrivent sur toutes les pools de la monnaie. Une monnaie dont les frais ont été écrits à la main avec plusieurs destinataires, ou différents d'une pool à l'autre, garde ses frais : la page le dit et ne les propose pas.
+- **Changer un port coupe les mineurs réglés sur l'ancien** : il n'y a pas de redirection. Le nouveau port est à ouvrir dans le pare-feu du serveur. Un port chiffré suit son port (numéro plus 20000).
+- Les frais changés valent pour les blocs crédités ensuite (lu dans le fonctionnement de Miningcore, non constaté sur un bloc).
+- « Vérifier et appliquer » redémarre Miningcore, comme pour les difficultés ; en cas d'échec, les réglages précédents sont rétablis. Saisie identique : « Aucun changement », rien n'est redémarré.
+
+### Miningcore et paiements
+
+Page « Miningcore » (`/admin/miningcore`).
+
+**Service.** Version de la copie, pools servies sur pools attendues, ports de minage ouverts sur ports attendus. Quand Miningcore est redémarré par `systemctl` (réglage `restart_command`), la page demande aussi à systemd l'état de l'unité, l'heure de démarrage et la mémoire (`systemctl show`, une lecture).
+
+**Redémarrer Miningcore.** Un bouton, avec une case de confirmation. La configuration n'est pas modifiée ; le service attend ensuite que Miningcore serve ce qui est attendu, 150 s au plus. Les mineurs sont déconnectés.
+
+**Paiements aux mineurs.** État (en marche ou suspendus), motif et date du dernier changement, révision. Un bouton suspend ou reprend les paiements de toutes les monnaies, avec un motif (gardé dans la base) et **le mot de passe administrateur, redemandé** : c'est le seul changement de la page qui laisse l'argent sortir des portefeuilles de la pool.
+
+- Le changement passe par la fonction que Miningcore prévoit pour un opérateur (`miningcore_payout_control.set_paused`), sans redémarrage. La base refuse si l'état a changé depuis la lecture de la page, ou si un lot de paiements n'est pas clos.
+- **Un compte PostgreSQL à part**, `xtrapool_admin_pay`, créé par le script d'installation (réglage `payout_database`). Il lit le contrôle des paiements et appelle cette fonction ; il ne lit ni n'écrit aucune autre table, et ne peut pas clore un lot de paiements. Ce n'est pas le compte de Miningcore : Miningcore refuse de démarrer si son propre compte pouvait changer cet état. Sans ce compte, la page montre l'état sans pouvoir le changer.
+- Les échecs de mot de passe comptent avec ceux de la connexion (5 en 5 minutes).
+- Clore un lot de paiements resté ouvert après un arrêt de Miningcore reste une procédure au terminal (section Kaspa).
+
+**Journal.** Les 200 dernières lignes au plus du fichier journal de Miningcore, la plus récente en haut, avec un filtre par monnaie et par niveau (tout, avertissements et erreurs, erreurs).
+
+- Le fichier est celui que nomme la configuration de référence (`logging.logBaseDirectory` et `logging.logFile`), ou le réglage `miningcore_log`. Seuls les 512 derniers Kio sont lus.
+- **Droit de lecture** : le dossier `/var/log/miningcore` n'est lisible que par le compte de Miningcore. Le script d'installation y pose une entrée de contrôle d'accès (paquet `acl`) qui donne au compte du service la lecture de ce dossier et de ses fichiers `.log`, rien d'autre.
+- Les demandes reçues par l'API de Miningcore ne sont pas affichées : ce service et le site en font en permanence.
+- **Masquage** : tout texte que la configuration garde sous une clé nommée mot de passe, jeton ou secret est remplacé par « ••• » s'il apparaît dans une ligne. Rien de tel n'a été trouvé dans le journal du laboratoire.
+
+### Essais du 17/12/2026
+
+Tests du service : 113 (16 nouveaux), plus deux essais réservés au laboratoire.
+
+Sur le laboratoire : Miningcore `xtrapool-5`, Zecnero sur une chaîne privée, `xmrig-zecnero` 6.26.0, service lancé seul. Pages regardées dans Chrome sans affichage (largeur d'un ordinateur et d'un téléphone, aucune erreur de console, pas de défilement horizontal) ; formulaires envoyés par requêtes HTTP.
+
+| Essai | Résultat |
+| --- | --- |
+| Tableau de bord | Pools servies, mineurs, blocs en attente, dû aux mineurs, derniers blocs, solde du portefeuille ; alerte « le nœud n'a aucun pair » (vrai sur une chaîne privée) |
+| Réglages : saisie identique | « Aucun changement », rien de redémarré |
+| Réglages refusés : frais à 100 % ; frais sans adresse ; adresse de minage ; adresse unifiée d'un autre réseau ; paiement minimum nul ; port 80 ; port de l'autre pool ; port occupé par un autre programme ; monnaie non ajoutée depuis la page | Refusés avec la raison ; `pools.json` et la configuration inchangés |
+| Frais 1 → 1,5 % avec une autre adresse, paiement minimum 0,5 → 0,4, port 3352 → 3353, ports chiffrés ouverts, en une fois | Appliqué en 5,7 s ; valeurs annoncées par l'API de Miningcore ; ports 3353, 23351 et 23353 ouverts, 3352 fermé |
+| Minage sur le port déplacé | 84 parts acceptées en 45 s |
+| Retour aux réglages d'avant | Appliqué ; `pools.json` identique, octet pour octet, à celui d'avant l'essai |
+| Formulaire de l'ancienne page (difficultés seules) | Accepté : « Aucun changement » |
+| Paiements : mauvais mot de passe ; motif vide ; révision périmée | Refusés, rien de changé |
+| Paiements : suspendre, puis reprendre | État changé dans la base (révisions 3 puis 4), par le compte `xtrapool_admin_pay`, motif gardé ; le tableau de bord affiche « Suspendus » et l'alerte |
+| Compte `xtrapool_admin_pay` interrogé directement | Lit l'état ; refusé sur `balances`, sur la clôture d'un lot et sur une écriture directe de l'état |
+| Redémarrer Miningcore : sans la case ; avec | Refusé ; redémarré en 38 s, 2 pools et 4 ports contrôlés |
+| Journal : tout ; avertissements et erreurs ; erreurs d'une monnaie | Lignes filtrées, les suites d'une erreur dans leur ordre ; aucune demande de l'API |
+| Journal : fichier introuvable | « Journal illisible », avec la raison |
+| État selon systemd, avec un programme de laboratoire à la place de `systemctl` | État, heure de démarrage et mémoire affichés |
+| Solde des portefeuilles du laboratoire, comparé à ce que dit leur propre programme | Bitcoin 500 (`bitcoin-cli getbalance` : 500) ; Monero 0 dépensable (son portefeuille : 0 dépensable, 598 en attente) ; Kaspa 149,956308 (`kaspawallet balance` : 149,956308) ; Zecnero 1 234,106 |
+| Sans session ; formulaire sans jeton | Renvoi à la connexion ; refus (403) |
+| Passage du script d'installation qui crée le compte des paiements et le droit de lecture du journal, deux fois | Compte créé et ajouté aux réglages, puis « laissé tel quel ». Journal lisible par le compte du service, pas par celui de nginx ; un fichier créé ensuite par Miningcore l'est aussi ; le service ne peut pas y écrire |
+
+Non essayé :
+
+- un serveur réel : systemd (le vrai `systemctl show`, l'unité du service avec ses protections), le droit de lecture du journal après un redémarrage de Miningcore par systemd, le script d'installation en entier ;
+- les réglages d'une monnaie pour une autre famille que Zecnero (les contrôles de l'adresse des frais des familles Bitcoin, Monero et Kaspa reprennent ceux de l'ajout, mais n'ont pas été joués depuis cette page) ;
+- le tableau de bord avec plusieurs monnaies, une monnaie en extinction, la famille equihash ;
+- des frais changés, constatés sur un bloc crédité ensuite ;
+- un journal de plusieurs centaines de Mo (seule la fin est lue) ;
+- un autre navigateur que Chrome ; les pages pilotées par des clics.
+
+Constaté pendant ces essais, dans le journal de Miningcore : une erreur de son API (`NullReferenceException` dans `ToPoolInfo`) pendant qu'il redémarre, quand ce service lui demande ses pools avant qu'elles soient prêtes. Le contrôle attend simplement la réponse suivante. Non corrigé : c'est dans Miningcore.
 
 ## Ajouter une monnaie
 
@@ -324,7 +438,7 @@ Le formulaire demande : adresse et port RPC du nœud (8732 sur le réseau princi
 | Paiement avec la configuration écrite par la page | Blocs crédités à 25 confirmations, pièces protégées, paiement envoyé puis soldé une fois final |
 | Retrait de la monnaie pendant que la pool doit des récompenses | Refusé |
 
-**Réseau principal (14/12/2026, messages d'Olivier)** : Zecnero ajouté sur le VPS (port 3339), un mineur avec 1 021 parts acceptées et aucune refusée à la hauteur 3 046. Le 15/12/2026 : un bloc trouvé en PPLNS, crédité, puis payé et soldé une fois les paiements repris dans la base (ils sont suspendus à l'installation, et aucune page de ce service ne les reprend). Ce paiement n'est pas listé sur le site parce que l'adresse du mineur est aussi l'adresse des frais de la pool. La pool envoyait un travail par seconde à hauteur constante : corrigé dans Miningcore `xtrapool-5` (détail : `installation/Installer_Zecnero.md`, « Constats sur le réseau principal »).
+**Réseau principal (14/12/2026, messages d'Olivier)** : Zecnero ajouté sur le VPS (port 3339), un mineur avec 1 021 parts acceptées et aucune refusée à la hauteur 3 046. Le 15/12/2026 : un bloc trouvé en PPLNS, crédité, puis payé et soldé une fois les paiements repris dans la base (ils sont suspendus à l'installation ; depuis le 17/12/2026 la page « Miningcore » les reprend). Ce paiement n'est pas listé sur le site parce que l'adresse du mineur est aussi l'adresse des frais de la pool. La pool envoyait un travail par seconde à hauteur constante : corrigé dans Miningcore `xtrapool-5` (détail : `installation/Installer_Zecnero.md`, « Constats sur le réseau principal »).
 
 Non essayé : le réseau de test public ; sur le réseau principal, un bloc et un paiement en solo ; un nœud en cours de synchronisation ; un nœud et un portefeuille sur des réseaux différents ; un portefeuille en lecture seule ; le retrait de la monnaie une fois tout payé ; le passage par nginx ; la mise à jour d'un serveur par `install.sh --upgrade-miningcore` vers `xtrapool-4`. Essayé à la place, le 13/12/2026 : la branche `xtrapool-4` récupérée comme le fait `install.sh` et compilée par son script `build-ubuntu-24.04.sh` (0 erreur), puis ce Miningcore démarré sur la configuration écrite par la page : les deux pools Zecnero servies.
 
@@ -399,7 +513,7 @@ Limites de ces essais :
 
 ## Adresse de connexion des mineurs
 
-Ajouté le 15/12/2026, à la demande d'Olivier, pour donner à la pool un second nom (`xtrapool.net`) sans modifier de fichier. Sur le tableau de bord, sous le nom de la pool : le nom d'hôte ou l'adresse IPv4 que le site affiche devant chaque port de minage (`stratum+tcp://NOM:PORT`).
+Ajouté le 15/12/2026, à la demande d'Olivier, pour donner à la pool un second nom (`xtrapool.net`) sans modifier de fichier. Sur la page « Réglages de la pool » depuis le 17/12/2026 (auparavant sur le tableau de bord), sous le nom de la pool : le nom d'hôte ou l'adresse IPv4 que le site affiche devant chaque port de minage (`stratum+tcp://NOM:PORT`).
 
 - **C'est un affichage.** Le changer ne redémarre pas Miningcore et ne coupe aucun mineur ; les mineurs déjà réglés sur un autre nom qui pointe vers le serveur continuent de fonctionner. Les ports de minage vont droit à Miningcore, sans certificat.
 - **Le service ne vérifie pas que le nom pointe vers le serveur** : c'est à contrôler dans le DNS avant de le saisir.
@@ -429,7 +543,7 @@ Page « Retirer une monnaie » (`/admin/coins/remove`). Seules les monnaies ajou
 - Une case de confirmation est exigée.
 - Les pools sont retirées de `pools.json`, l'accès au nœud de `nodes.json`, puis la séquence habituelle s'applique. L'historique (parts, blocs, paiements) reste dans la base.
 - Retirer la dernière monnaie retire la configuration de Miningcore et l'arrête.
-- **Seules les difficultés d'une monnaie ajoutée se modifient sans la retirer** (page « Difficultés », ci-dessous). Pour le reste (frais, ports, paiement minimum), il n'y a pas d'écran : il faut la retirer puis l'ajouter de nouveau, ce qui n'est possible que lorsque la pool ne lui doit plus rien.
+- Depuis le 17/12/2026, les frais, les paiements minimums, les ports, les difficultés et les ports chiffrés d'une monnaie ajoutée se modifient sans la retirer (« Réglages d'une monnaie », plus haut). Pour le reste (adresse de la pool, modes solo et PPLNS, adresse d'écoute), il faut la retirer puis l'ajouter de nouveau, ce qui n'est possible que lorsque la pool ne lui doit plus rien.
 
 Essais sur le laboratoire :
 
@@ -443,7 +557,7 @@ Essais sur le laboratoire :
 
 ## Modifier les difficultés
 
-Page « Difficultés » (`/admin/coins/difficulty`), ajoutée le 09/12/2026. Pour chaque monnaie ajoutée depuis la page et chacun de ses ports de minage : la difficulté de départ (celle qu'un mineur reçoit à sa connexion) et la difficulté minimale de l'ajustement automatique. Les monnaies écrites dans la configuration de référence n'y figurent pas.
+Page « Difficultés » (`/admin/coins/difficulty`), ajoutée le 09/12/2026 ; **depuis le 17/12/2026 ces champs sont dans la page de réglages de chaque monnaie** (« Monnaies », puis « Régler »), avec les mêmes contrôles. Pour chaque monnaie ajoutée depuis la page et chacun de ses ports de minage : la difficulté de départ (celle qu'un mineur reçoit à sa connexion) et la difficulté minimale de l'ajustement automatique. Les monnaies écrites dans la configuration de référence n'y figurent pas.
 
 - Mêmes contrôles qu'à l'ajout : nombres positifs, minimale au plus égale à celle de départ ; pour la famille Monero, nombres entiers de 1 à 42 524 428. Une difficulté de départ au-dessus de la difficulté maximale du port (`maxDiff`, quand le fichier en porte une) est refusée : Miningcore ne démarrerait pas.
 - Seuls `difficulty` et `varDiff.minDiff` des ports sont réécrits dans `pools.json`. Le reste de la pool n'est pas touché.
@@ -485,7 +599,7 @@ Ajouté le 16/12/2026, à la demande d'Olivier. Choix d'Olivier : un certificat 
 
 ### Dans les pages
 
-- « Difficultés et ports chiffrés » : pour chaque monnaie ajoutée depuis la page, une case « Ouvrir un port chiffré à côté de chaque port de minage ». Elle vaut pour toutes les pools de la monnaie.
+- Page de réglages de la monnaie (« Difficultés et ports chiffrés » jusqu'au 16/12/2026) : pour chaque monnaie ajoutée depuis la page, une case « Ouvrir un port chiffré à côté de chaque port de minage ». Elle vaut pour toutes les pools de la monnaie.
 - « Ajouter une monnaie » : la même case, pour ouvrir les ports chiffrés dès l'ajout.
 - Sans le certificat, la page le dit et donne la commande qui le crée (`sudo installation/install.sh`) ; cocher la case est alors refusé.
 - Refusé aussi, avant tout redémarrage : un port chiffré dont le numéro dépasserait 65535, ou déjà pris par une autre pool ou par un autre programme du serveur.
@@ -612,7 +726,7 @@ Mesures complémentaires du même jour, pendant les essais d'ajout de monnaie : 
 ## Compilation
 
 ```bash
-cargo test                # 97 tests, plus un essai réservé au laboratoire (`-- --ignored live`)
+cargo test                # 113 tests, plus deux essais réservés au laboratoire (`-- --ignored live`)
 cargo build --release     # binaire : target/release/xtrapool-admin
 ```
 
@@ -642,6 +756,8 @@ printf '%s\n' 'votre mot de passe' | ./xtrapool-admin hash-password
 | `coins_file` | Liste des monnaies connues de Miningcore (facultatif ; par défaut `/opt/miningcore/coins.json`). La version de la copie de Miningcore est lue dans `.xtrapool-source`, dans le même dossier. |
 | `custom_coins_file` | Fichier des monnaies définies depuis la page (facultatif ; par défaut `coins.custom.json` dans le dossier de `miningcore_config`). Miningcore doit pouvoir le lire. |
 | `stratum_tls_pfx` | Fichier PKCS#12 (certificat et clé privée) des ports de minage chiffrés (facultatif ; par défaut `stratum-tls.pfx` dans le dossier de `miningcore_config`). Son empreinte se lit dans le fichier voisin `stratum-tls.fingerprint`. Miningcore doit pouvoir lire le premier. |
+| `payout_database` | Compte PostgreSQL qui peut suspendre et reprendre les paiements, et rien d'autre (facultatif) : `host`, `port`, `user`, `password`, `database`. Le script d'installation le crée (`xtrapool_admin_pay`) et l'ajoute aux réglages, y compris sur une installation existante. Absent, la page montre l'état des paiements sans pouvoir le changer. |
+| `miningcore_log` | Fichier journal de Miningcore (facultatif ; par défaut celui que nomme la configuration de référence, `logging.logBaseDirectory` et `logging.logFile`). Le compte du service doit pouvoir le lire. |
 | `state_file` | Fichier d'état du service. |
 | `site_file` | Fichier public pour le site. |
 | `coin_labels` | Noms affichés des monnaies (facultatif). |
@@ -662,12 +778,15 @@ Vérifié en test :
 - Deux applications simultanées : la seconde est refusée (409).
 - Nom de pool contenant du HTML : refusé. Tout texte affiché est échappé.
 - En-têtes : `Cache-Control: no-store`, `X-Frame-Options: DENY`, `Content-Security-Policy` sans script.
+- Suspendre ou reprendre les paiements : mot de passe administrateur redemandé ; refusé avec un mauvais mot de passe, sans motif ou sur un état périmé (17/12/2026).
+- Redémarrer Miningcore : refusé sans la case de confirmation.
 
 Par construction :
 
 - La commande de redémarrage vient uniquement du fichier de réglages ; rien de ce que saisit l'administrateur n'y entre.
 - Le service n'utilise ni le jeton d'administration de Miningcore ni son API d'administration.
-- Les requêtes sur la base sont des lectures (`SELECT`) sur les tables `blocks` et `balances`.
+- Les requêtes sur la base sont des lectures (`SELECT`) sur les tables `blocks` et `balances`, et sur le contrôle des paiements. Une seule écriture existe : l'appel de la fonction qui suspend ou reprend les paiements, par un compte à part qui ne peut rien d'autre (`payout_database`).
+- Le journal de Miningcore est lu, jamais écrit ; ce que la configuration garde sous une clé de mot de passe ou de jeton y est masqué.
 - Le mot de passe n'est stocké que haché (Argon2id).
 
 À l'installation (détail et commandes dans `installation/README.md`) :
@@ -689,7 +808,8 @@ Par construction :
 - Une monnaie absente de `coins.json` de Miningcore doit d'abord être définie (« Définir une monnaie ») : famille « bitcoin » seulement, d'après un modèle, avec un algorithme que Miningcore possède. Aucune monnaie réelle n'a été définie ainsi ; limites des essais dans cette section.
 - Monero : essayé sur une chaîne de test privée derrière un relais de laboratoire. Sur le vrai réseau, seuls le travail et les parts ont été constatés (premier essai réel, section Monero) : ni bloc, ni paiement. Réseau de test public et connexion chiffrée vers le nœud non essayés.
 - Ajout de monnaie essayé avec Bitcoin, Litecoin, Dogecoin, Ravencoin, Monero et Kaspa sur des chaînes de test ; les autres monnaies de la liste ne l'ont pas été (une monnaie Bitcoin de la liste a servi à vérifier le formulaire, pointée sur le nœud Bitcoin du laboratoire). Les adresses au format « cashaddr » de Bitcoin Cash ne sont pas prises en charge par le formulaire.
-- Une monnaie ajoutée ne se modifie que pour ses difficultés (page « Difficultés ») ; pas de contrôle que le nœud est celui de la monnaie choisie (voir plus haut).
+- Une monnaie ajoutée se règle sans la retirer pour ses frais, ses paiements minimums, ses ports, ses difficultés et ses ports chiffrés ; pas pour l'adresse de la pool ni ses modes. Pas de contrôle que le nœud est celui de la monnaie choisie (voir plus haut).
+- Tableau de bord, réglages d'une monnaie, paiements et journal : essayés sur le laboratoire seulement ; ce qui ne l'a pas été est listé dans leur section.
 - Sous systemd, le service doit pouvoir lire les autorités de certification du système et `coins.json` : l'unité fournie ne l'empêche pas, mais ce n'a pas été essayé (pas de systemd sur le laboratoire).
 - Les commentaires de `config.base.json` ne sont pas recopiés dans `config.json`.
 - Un solde inférieur au paiement minimum ne bloque pas l'extinction d'une monnaie ; il est signalé comme « reliquat » sur la page. Ce reliquat reste dû aux mineurs concernés.
@@ -717,6 +837,8 @@ Par construction :
 | `src/kaspa.rs` | Famille Kaspa : client gRPC, questions au nœud et au service de portefeuille, contrôle des adresses. Tests unitaires. |
 | `src/coins.rs` | Monnaies ajoutées depuis la page : fichier `pools.json`, famille de chaque monnaie, contrôle du formulaire, construction des pools, modification des difficultés d'un port. Tests unitaires. |
 | `src/define.rs` | Monnaies définies depuis la page : fichier `coins.custom.json`, modèle, algorithmes proposés, contrôle du formulaire, réglage `coinTemplates`. Tests unitaires. |
-| `src/main.rs` | Serveur web, sessions, pages. |
+| `src/live.rs` | Ce que le tableau de bord lit : chiffres de l'API de Miningcore et de la base, solde des portefeuilles, contrôle des paiements, état du service, fin du journal. Tests unitaires. |
+| `src/tls.rs` | Ports de minage chiffrés : certificat, jumeaux des ports. Tests unitaires. |
+| `src/main.rs` | Serveur web, sessions, pages et leur style. |
 | `admin.example.json` | Modèle de réglages. |
 | `lab/` | Scripts utilisés pour le test sur le laboratoire. |

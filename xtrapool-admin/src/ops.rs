@@ -82,6 +82,15 @@ pub struct Settings {
     /// be able to read it.
     #[serde(default)]
     pub stratum_tls_pfx: Option<String>,
+    /// PostgreSQL account allowed to suspend and resume the payments (the operator
+    /// function of Miningcore's payout control, and nothing else). Without it the page
+    /// shows the state of the payments but cannot change it.
+    #[serde(default)]
+    pub payout_database: Option<Database>,
+    /// Miningcore's log file. Default: the one its reference configuration names
+    /// (`logging.logBaseDirectory` and `logging.logFile`).
+    #[serde(default)]
+    pub miningcore_log: Option<String>,
 }
 
 fn default_coins_file() -> String {
@@ -292,7 +301,7 @@ impl DrainInfo {
     }
 }
 
-fn pg_config(own: Option<&Database>, base: &Value) -> Result<tokio_postgres::Config, String> {
+pub fn pg_config(own: Option<&Database>, base: &Value) -> Result<tokio_postgres::Config, String> {
     let mut config = tokio_postgres::Config::new();
     config
         .connect_timeout(Duration::from_secs(5))
@@ -442,7 +451,7 @@ pub fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
 
 /// Minimal `GET` on the local Miningcore API. A full HTTP client would pull in far
 /// more code than this one loopback request justifies.
-async fn api_get(settings: &Settings, path: &str) -> Result<Value, String> {
+pub async fn api_get(settings: &Settings, path: &str) -> Result<Value, String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let authority = api_authority(&settings.miningcore_api)?;
     let exchange = async {
@@ -490,7 +499,7 @@ pub async fn api_pools(settings: &Settings) -> Result<BTreeSet<String>, String> 
         .unwrap_or_default())
 }
 
-async fn port_open(listen: &str, port: u16) -> bool {
+pub async fn port_open(listen: &str, port: u16) -> bool {
     let host = match listen {
         "*" | "0.0.0.0" | "" => "127.0.0.1",
         "::" | "[::]" => "::1",
@@ -575,6 +584,34 @@ async fn restart(settings: &Settings) -> Result<(), String> {
             output.status
         )
     })
+}
+
+/// Restarts Miningcore on the configuration in place, on the administrator's request,
+/// then waits until it serves what that configuration declares.
+pub async fn restart_only(settings: &Settings, expected: &Expected) -> Outcome {
+    let started = Instant::now();
+    let mut out = Outcome::default();
+    match restart(settings).await {
+        Err(e) => out.steps.push(format!("Redémarrage refusé : {e}.")),
+        Ok(()) => {
+            out.restarted = true;
+            match wait_healthy(settings, expected).await {
+                Ok(()) => {
+                    out.ok = true;
+                    out.steps.push(format!(
+                        "Miningcore redémarré : {} pool(s) servie(s), {} port(s) de minage ouvert(s).",
+                        expected.enabled_pools.len(),
+                        expected.stratum_ports.len()
+                    ));
+                }
+                Err(e) => out.steps.push(format!(
+                    "Miningcore a été relancé mais ne sert pas ce qui est attendu : {e}. Sa configuration n'a pas été modifiée ; voir son journal."
+                )),
+            }
+        }
+    }
+    out.seconds = started.elapsed().as_secs_f64();
+    out
 }
 
 /// Result of an apply, in the order things happened.

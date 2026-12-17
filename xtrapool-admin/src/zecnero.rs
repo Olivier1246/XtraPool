@@ -251,6 +251,19 @@ pub async fn wallet_state(wallet: &WalletAccess) -> Result<WalletState, String> 
     })
 }
 
+/// What the pool wallet can spend now, in zatoshi (`balance`, `spendable_now`). A read.
+pub async fn wallet_spendable(wallet: &WalletAccess) -> Result<f64, String> {
+    let balance = wallet_call(wallet, "balance", json!({}))
+        .await?
+        .map_err(|(kind, message)| {
+            format!("le service de portefeuille refuse balance ({kind} : {message})")
+        })?;
+    balance
+        .get("spendable_now")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| "le service de portefeuille ne donne pas de solde dépensable".to_string())
+}
+
 /// What the wallet makes of an address.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WalletAddress {

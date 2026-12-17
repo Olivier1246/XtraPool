@@ -10,6 +10,7 @@
 mod coins;
 mod define;
 mod kaspa;
+mod live;
 mod nodes;
 mod ops;
 mod rules;
@@ -68,38 +69,158 @@ fn esc(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn page(title: &str, body: &str) -> Html<String> {
+/// Section of the side menu a page belongs to, from its title.
+fn section_of(title: &str) -> &'static str {
+    let t = title.to_lowercase();
+    if t.contains("tableau de bord") {
+        "dash"
+    } else if t.contains("miningcore") || t.contains("paiements") {
+        "core"
+    } else if t.contains("nœud") {
+        "nodes"
+    } else if t.contains("réglages de la pool") {
+        "settings"
+    } else if t.contains("monnaie") || t.contains("difficult") {
+        "coins"
+    } else {
+        ""
+    }
+}
+
+/// One dark theme, the colours of the public site. No script anywhere: the pages are
+/// plain forms, and the content security policy forbids scripts.
+const STYLE: &str = r#":root{color-scheme:dark;--bg:#0f1419;--panel:#171e26;--ink:#e6edf3;--muted:#9fadbc;--line:#28323f;--field:#56657a;--accent:#3ddc97;--accent-hi:#7af0bd;--accent-ink:#06281b;--ok:#4ecb8f;--warn:#e5b454;--bad:#ff8a80;--mono:ui-monospace,"SF Mono","Cascadia Mono","Roboto Mono",Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif}
+a{color:var(--accent)} a:hover{color:var(--accent-hi)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.shell{display:flex;flex-wrap:wrap;max-width:82rem;margin:0 auto;min-height:100vh}
+.side{flex:1 1 13rem;max-width:15.5rem;padding:1.5rem 1rem;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:1.25rem}
+.brand{padding:0 .85rem;font-weight:800;font-size:1.35rem;letter-spacing:-.02em} .brand small{display:block;font-weight:400;font-size:.8rem;color:var(--muted);letter-spacing:0}
+.side nav{display:flex;flex-direction:column;gap:2px}
+.side nav a{display:block;padding:.65rem .85rem;border-radius:8px;color:var(--muted);text-decoration:none;font-weight:600}
+.side nav a:hover{color:var(--ink)} .side nav a[aria-current=page]{background:var(--panel);color:var(--ink)}
+.side .foot{padding:0 .85rem;font-size:.9rem}
+main{flex:999 1 35rem;min-width:0;padding:1.75rem 2rem 2.5rem}
+main.alone{max-width:28rem;margin:4rem auto;flex:none}
+main>*+*{margin-top:1.4rem}
+h1{font-size:1.75rem;line-height:1.2;margin:0;letter-spacing:-.02em} h2{font-size:1.2rem;margin:1.6rem 0 .5rem} p{margin:.6rem 0}
+header{display:flex;justify-content:space-between;align-items:center;gap:.75rem 1rem;flex-wrap:wrap} header p{margin:0}
+table{border-collapse:separate;border-spacing:0;width:100%;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:clip}
+th,td{text-align:left;padding:.75rem .85rem;border-bottom:1px solid var(--line);vertical-align:middle}
+thead th{font-size:.75rem;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+tbody tr:last-child td,tbody tr:last-child th{border-bottom:0} tbody th{font-weight:600}
+.scroll{overflow-x:auto}
+input[type=text],input[type=password],select{font:inherit;min-height:2.75rem;padding:.45rem .7rem;width:18rem;max-width:100%;border-radius:8px;border:1px solid var(--field);background:var(--bg);color:var(--ink)}
+td input[type=text]{width:100%;min-width:5.5rem} input.wide{width:100%}
+input[type=checkbox]{width:1.25rem;height:1.25rem;accent-color:var(--accent);vertical-align:middle}
+label{color:var(--muted);font-size:.9rem} label input,label select{margin-top:.3rem;color:var(--ink)}
+button,.btn{display:inline-flex;align-items:center;justify-content:center;font:inherit;font-weight:700;min-height:2.75rem;padding:.4rem 1.1rem;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);cursor:pointer;text-decoration:none}
+button:hover,.btn:hover{background:var(--accent-hi);border-color:var(--accent-hi);color:var(--accent-ink)}
+button.ghost,.btn.ghost{background:transparent;color:var(--ink);border-color:var(--field);font-weight:600}
+button.ghost:hover,.btn.ghost:hover{background:var(--panel);color:var(--ink);border-color:var(--muted)}
+button.warn{background:transparent;color:var(--warn);border-color:var(--warn)} button.warn:hover{background:var(--panel);color:var(--warn);border-color:var(--warn)}
+.note{border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:8px;padding:.7rem 1rem;background:var(--panel)}
+.note.bad{border-left-color:var(--bad)} .note.ok{border-left-color:var(--ok)} .note.warn{border-left-color:var(--warn)}
+.note ol,.note ul{margin:.2rem 0;padding-left:1.2rem}
+.muted{color:var(--muted);font-size:.875rem} .row{display:flex;gap:.75rem 1rem;align-items:center;flex-wrap:wrap}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums} code{font-family:var(--mono);font-size:.9em;overflow-wrap:anywhere}
+.ok-t{color:var(--ok);font-weight:600} .warn-t{color:var(--warn);font-weight:600} .bad-t{color:var(--bad);font-weight:600}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:.9rem}
+.tile,.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1rem 1.15rem}
+.tile{display:flex;flex-direction:column;gap:.15rem} .tile .label{color:var(--muted);font-size:.85rem} .tile .value{font-size:1.3rem;font-weight:700} .tile .value.num{font-size:1.75rem;line-height:1.2}
+.card>h2:first-child{margin-top:0} .card table{background:transparent;border:0;border-radius:0} .card th:first-child,.card td:first-child{padding-left:0}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(19rem,1fr));gap:1.1rem;align-items:start} .cols>*{min-width:0}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:.9rem}
+.coin{display:flex;align-items:center;gap:.65rem} .coin small{display:block;color:var(--muted);font-weight:400;font-size:.78rem}
+.badge{width:2rem;height:2rem;border-radius:50%;flex:none;display:inline-flex;align-items:center;justify-content:center;font-size:.6rem;font-weight:800;background:#8fa3ba;color:#0b1420}
+.badge.k-bitcoin{background:#f7931a;color:#1a1205} .badge.k-litecoin{background:#5b84c4;color:#08111f} .badge.k-dogecoin{background:#d9bd4a;color:#1c1703} .badge.k-monero{background:#ff7a33;color:#1f0c02} .badge.k-ravencoin{background:#7d8ff5;color:#0a0d24} .badge.k-kaspa{background:#4fd1b5;color:#04201a} .badge.k-zcash{background:#f4c542;color:#1d1602}
+.badge.c0{background:#e58fb0;color:#2a0916} .badge.c1{background:#9ad17a;color:#0e2105} .badge.c2{background:#c8a2f0;color:#1d0b33} .badge.c3{background:#f0a45d;color:#261203} .badge.c4{background:#7cc7e8;color:#06202c} .badge.c5{background:#d6d06a;color:#211f03}
+h1 .badge{width:2.75rem;height:2.75rem;font-size:.75rem;vertical-align:middle;margin-right:.5rem}
+fieldset{border:1px solid var(--line);border-radius:10px;margin:1rem 0;padding:.4rem 1.1rem .8rem;background:var(--panel)} legend{padding:0 .4rem;font-weight:600}
+form.node{border-top:1px solid var(--line);margin-top:1.5rem;padding-top:.2rem}
+.log{background:#0b0f14;border:1px solid var(--line);border-radius:10px;padding:.9rem 1rem;font:.8rem/1.7 var(--mono);overflow-x:auto} .log div{white-space:pre-wrap;overflow-wrap:anywhere} .log .W{color:var(--warn)} .log .E,.log .F{color:var(--bad)}
+@media (max-width:40rem){.side{max-width:none;border-right:0;border-bottom:1px solid var(--line)} main{padding:1.25rem 1rem 2rem}}"#;
+
+/// The frame of every page. `nav`: with the side menu (every page but the login).
+/// `refresh`: the browser reads the page again after that many seconds.
+fn shell(title: &str, body: &str, nav: bool, refresh: Option<u32>) -> Html<String> {
+    let reload = refresh
+        .map(|s| format!(r#"<meta http-equiv="refresh" content="{s}">"#))
+        .unwrap_or_default();
+    let framed = if nav {
+        let current = section_of(title);
+        let item = |key: &str, href: &str, label: &str| {
+            format!(
+                r#"<a href="{href}"{}>{label}</a>"#,
+                if key == current {
+                    r#" aria-current="page""#
+                } else {
+                    ""
+                }
+            )
+        };
+        format!(
+            r#"<div class="shell"><aside class="side"><div class="brand">XtraPool<small>Administration</small></div>
+<nav aria-label="Sections">{}{}{}{}{}{}</nav>
+<div class="foot"><a href="/">Voir le site public</a></div></aside>
+<main>{body}</main></div>"#,
+            item("dash", "/admin/", "Tableau de bord"),
+            item("coins", "/admin/coins", "Monnaies"),
+            item("", "/admin/miningcore#paiements", "Paiements"),
+            item("nodes", "/admin/nodes", "Accès aux nœuds"),
+            item("core", "/admin/miningcore", "Miningcore"),
+            item("settings", "/admin/settings", "Réglages de la pool"),
+        )
+    } else {
+        format!(r#"<main class="alone">{body}</main>"#)
+    };
     Html(format!(
         r#"<!doctype html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
+<meta name="robots" content="noindex">{reload}
 <title>{title}</title>
-<style>
-:root{{color-scheme:light dark;--line:#8884;--accent:#0a66c2;--bad:#b3261e;--ok:#1a7f37}}
-body{{font:16px/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem}}
-h1{{font-size:1.4rem}} h2{{font-size:1.1rem;margin-top:2rem}}
-table{{border-collapse:collapse;width:100%}} th,td{{text-align:left;padding:.5rem .6rem;border-bottom:1px solid var(--line);vertical-align:top}}
-th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){{white-space:nowrap}} td .row{{flex-wrap:nowrap}}
-input[type=text],input[type=password]{{font:inherit;padding:.4rem .5rem;width:18rem;max-width:100%}}
-select{{font:inherit;padding:.4rem .5rem;max-width:100%}}
-input[type=checkbox]{{width:1.2rem;height:1.2rem}}
-button{{font:inherit;padding:.5rem 1rem;cursor:pointer}}
-.note{{border-left:4px solid var(--accent);padding:.5rem .8rem;margin:1rem 0;background:#8881}}
-.bad{{border-left-color:var(--bad)}} .ok{{border-left-color:var(--ok)}}
-.muted{{opacity:.7;font-size:.9rem}} .row{{display:flex;gap:1rem;align-items:center;flex-wrap:wrap}}
-header{{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap}}
-</style></head><body>{body}</body></html>"#
+<style>{STYLE}</style></head><body>{framed}</body></html>"#
     ))
 }
 
+fn page(title: &str, body: &str) -> Html<String> {
+    shell(title, body, true, None)
+}
+
 fn message_page(status: StatusCode, title: &str, class: &str, text: &str) -> Response {
+    // A refused login is shown without the menu: the visitor is not connected.
+    let connected = !matches!(
+        status,
+        StatusCode::UNAUTHORIZED | StatusCode::TOO_MANY_REQUESTS
+    );
+    let back = if connected {
+        r#"<a href="/admin/">Retour au tableau de bord</a>"#
+    } else {
+        r#"<a href="/admin/login">Retour</a>"#
+    };
     let body = format!(
-        r#"<h1>{}</h1><div class="note {class}">{}</div><p><a href="/admin/">Retour</a></p>"#,
+        r#"<h1>{}</h1><div class="note {class}">{}</div><p>{back}</p>"#,
         esc(title),
         esc(text)
     );
-    (status, page(title, &body)).into_response()
+    (status, shell(title, &body, connected, None)).into_response()
+}
+
+/// The coloured disc that stands for a coin, with its symbol: the colours of the site.
+fn badge(coin: &str, symbol: &str) -> String {
+    let class = match coin {
+        "bitcoin" | "litecoin" | "dogecoin" | "monero" | "ravencoin" | "kaspa" | "zcash" => {
+            format!("k-{coin}")
+        }
+        other => format!("c{}", other.bytes().map(u32::from).sum::<u32>() % 6),
+    };
+    let shown: String = symbol.chars().take(4).collect();
+    format!(
+        r#"<span class="badge {class}" aria-hidden="true">{}</span>"#,
+        esc(&shown.to_uppercase())
+    )
 }
 
 fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -174,39 +295,41 @@ fn release_hash_memory() {
 }
 
 async fn login_form() -> Html<String> {
-    page(
+    shell(
         "Administration — connexion",
         r#"<h1>Administration de la pool</h1>
 <form method="post" action="/admin/login">
 <p><label>Mot de passe<br><input type="password" name="password" autofocus required autocomplete="current-password"></label></p>
 <p><button type="submit">Se connecter</button></p></form>"#,
+        false,
+        None,
     )
 }
 
-async fn login(
-    AxumState(app): AxumState<Shared>,
-    Form(form): Form<HashMap<String, String>>,
-) -> Response {
+/// What a typed password is worth.
+enum PasswordCheck {
+    Right,
+    Wrong,
+    /// Too many wrong passwords in the last minutes: not even looked at.
+    Blocked,
+}
+
+/// Checks the administrator's password, for the login and for the changes that ask for
+/// it again. Wrong passwords count together, whatever asked for them.
+fn password_check(app: &App, password: &str) -> PasswordCheck {
     {
         let mut failures = app.login_failures.lock().unwrap();
         let now = Instant::now();
         failures.retain(|t| now.duration_since(*t) < LOGIN_WINDOW);
         if failures.len() >= LOGIN_MAX_FAILURES {
-            return message_page(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Trop de tentatives",
-                "bad",
-                "Trop d'échecs de connexion. Réessayez dans quelques minutes.",
-            );
+            return PasswordCheck::Blocked;
         }
     }
-    let password = form.get("password").cloned().unwrap_or_default();
-    let hash = app.settings.password_hash.clone();
-    // Verified on the service's single thread on purpose: a login blocks the service
+    // Verified on the service's single thread on purpose: a check blocks the service
     // for a few tens of milliseconds, which is acceptable for a single-operator page,
     // and it keeps Argon2's 19 MiB work buffer in the main heap where it can be
     // handed back to the system right after the check (see release_hash_memory).
-    let valid = PasswordHash::new(&hash)
+    let valid = PasswordHash::new(&app.settings.password_hash)
         .map(|parsed| {
             Argon2::default()
                 .verify_password(password.as_bytes(), &parsed)
@@ -214,14 +337,39 @@ async fn login(
         })
         .unwrap_or(false);
     release_hash_memory();
-    if !valid {
+    if valid {
+        PasswordCheck::Right
+    } else {
         app.login_failures.lock().unwrap().push(Instant::now());
-        return message_page(
-            StatusCode::UNAUTHORIZED,
-            "Connexion refusée",
-            "bad",
-            "Mot de passe incorrect.",
-        );
+        PasswordCheck::Wrong
+    }
+}
+
+async fn login(
+    AxumState(app): AxumState<Shared>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    match password_check(
+        &app,
+        form.get("password").map(String::as_str).unwrap_or_default(),
+    ) {
+        PasswordCheck::Blocked => {
+            return message_page(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Trop de tentatives",
+                "bad",
+                "Trop d'échecs de connexion. Réessayez dans quelques minutes.",
+            )
+        }
+        PasswordCheck::Wrong => {
+            return message_page(
+                StatusCode::UNAUTHORIZED,
+                "Connexion refusée",
+                "bad",
+                "Mot de passe incorrect.",
+            )
+        }
+        PasswordCheck::Right => {}
     }
     let token = random_token();
     app.sessions.lock().unwrap().insert(
@@ -335,7 +483,81 @@ async fn drain_infos(view: &View) -> BTreeMap<String, Result<DrainInfo, String>>
     infos
 }
 
-async fn dashboard(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Response {
+/// Symbol of a coin (`ZMR`), from Miningcore's list; its identifier when the list lacks it.
+fn symbol_of(defs: &BTreeMap<String, coins::CoinDef>, coin: &str) -> String {
+    defs.get(coin)
+        .map(|d| d.symbol.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| coin.to_uppercase())
+}
+
+/// Unit of the hashrate Miningcore publishes for a coin: solutions per second for the
+/// Equihash family, hashes per second for the others.
+fn hash_unit(defs: &BTreeMap<String, coins::CoinDef>, coin: &str) -> &'static str {
+    match defs.get(coin) {
+        Some(def) if def.listed_as == "equihash" => "Sol/s",
+        _ => "H/s",
+    }
+}
+
+/// The time of day, UTC, of this reading.
+fn utc_clock() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+        % 86_400;
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds % 3600 / 60,
+        seconds % 60
+    )
+}
+
+/// The figures of one coin, summed over its pools.
+#[derive(Default)]
+struct CoinLive {
+    served: usize,
+    pools: usize,
+    miners: u64,
+    hashrate: f64,
+    height: u64,
+    peers: u64,
+    due: f64,
+    pending: i64,
+}
+
+fn coin_live(
+    model: &Model,
+    coin: &str,
+    live: &BTreeMap<String, live::PoolLive>,
+    ledger: &live::Ledger,
+) -> CoinLive {
+    let mut out = CoinLive::default();
+    for pool in model.pools_of(coin) {
+        out.pools += 1;
+        if let Some(stats) = live.get(&pool.id) {
+            out.served += 1;
+            out.miners += stats.miners;
+            out.hashrate += stats.hashrate;
+            out.height = out.height.max(stats.height);
+            out.peers = out.peers.max(stats.peers);
+        }
+        out.due += ledger.due.get(&pool.id).copied().unwrap_or(0.0);
+        out.pending += ledger.pending.get(&pool.id).copied().unwrap_or(0);
+    }
+    out
+}
+
+/// How long the dashboard waits before the browser reads it again.
+const DASHBOARD_REFRESH_SECS: u32 = 30;
+
+async fn dashboard(
+    AxumState(app): AxumState<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
     let Some(csrf) = session_csrf(&app, &headers) else {
         return Redirect::to("/admin/login").into_response();
     };
@@ -350,6 +572,8 @@ async fn dashboard(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Res
             )
         }
     };
+    let added = coins::load_added(&app.settings).unwrap_or_default();
+    let defs = coins::load_coin_defs(&app.settings).unwrap_or_default();
     let infos = drain_infos(&view).await;
 
     // Does the file Miningcore runs with match what this service would generate?
@@ -361,67 +585,377 @@ async fn dashboard(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Res
                 == Some(ops::config_text(&config).as_str())
         })
         .unwrap_or(false);
-    let served = ops::api_pools(&app.settings).await;
+    let no_coin = view.model.pools.is_empty();
+
+    // Every reading at once: the page must not wait for them one after the other.
+    let (served, ledger, control) = tokio::join!(
+        live::pools(&app.settings),
+        live::ledger(view.db.as_ref(), &view.base),
+        live::payout_control(&app.settings, &view.base),
+    );
+    let mut asked = Vec::new();
+    for coin in &view.model.coins {
+        if view.state.coins[coin] == CoinState::Off || !view.model.has_custodial(coin) {
+            continue;
+        }
+        if let Some(wallet) =
+            live::wallet_query(&app.settings, &view.base, &view.model, &defs, coin)
+        {
+            asked.push((
+                coin.clone(),
+                tokio::spawn(async move { live::wallet_balance(&wallet).await }),
+            ));
+        }
+    }
+    let mut balances: Vec<(String, Result<f64, String>)> = Vec::new();
+    for (coin, task) in asked {
+        let answer = task
+            .await
+            .unwrap_or_else(|e| Err(format!("lecture interrompue : {e}")));
+        balances.push((coin, answer));
+    }
+
+    let empty_live = BTreeMap::new();
+    let live_pools = served.as_ref().unwrap_or(&empty_live);
+    let empty_ledger = live::Ledger::default();
+    let book = ledger.as_ref().unwrap_or(&empty_ledger);
+
+    let mut alerts: Vec<String> = Vec::new();
+    if no_coin {
+        alerts.push("Aucune monnaie n'est encore déclarée : Miningcore n'a rien à faire tourner. Commencer par « Ajouter une monnaie ».".into());
+    } else {
+        if let Err(e) = &served {
+            alerts.push(format!("Miningcore ne répond pas : {}.", esc(e)));
+        }
+        if !in_sync {
+            alerts.push("Le fichier de configuration de Miningcore ne correspond pas à l'état enregistré ici (premier lancement ou modification manuelle). Appliquer un changement le régénérera.".into());
+        }
+    }
+    match &control {
+        Ok(c) if c.paused => alerts.push(
+            r#"Les paiements sont suspendus : les blocs sont crédités aux mineurs, mais rien n'est payé. <a href="/admin/miningcore#paiements">Reprendre</a>"#.into(),
+        ),
+        Ok(c) if c.outstanding > 0 => alerts.push(format!(
+            "{} lot(s) de paiements non clos dans la base : voir le journal de Miningcore.",
+            c.outstanding
+        )),
+        _ => {}
+    }
+    if let Err(e) = &ledger {
+        if !no_coin {
+            alerts.push(format!("Base de données illisible : {}.", esc(e)));
+        }
+    }
 
     let mut rows = String::new();
+    let mut total_miners = 0u64;
+    let mut total_pending = 0i64;
     for coin in &view.model.coins {
         let state = view.state.coins[coin];
-        let pools: Vec<String> = view.model.pools_of(coin).map(|p| esc(&p.id)).collect();
-        let detail = match state {
-            CoinState::On => "Minage ouvert, monnaie affichée sur le site.".to_string(),
+        let label = app.settings.label(&view.model, coin);
+        let figures = coin_live(&view.model, coin, live_pools, book);
+        total_miners += figures.miners;
+        total_pending += figures.pending;
+        let symbol = symbol_of(&defs, coin);
+        let schemes: Vec<String> = view
+            .model
+            .pools_of(coin)
+            .map(|p| {
+                if p.direct_solo {
+                    "solo direct".to_string()
+                } else {
+                    p.scheme.to_lowercase()
+                }
+            })
+            .collect();
+        let family = coins::family_of(&defs, coin);
+        let node = match state {
+            CoinState::Off => {
+                r#"<span class="muted">Minage arrêté, aucun paiement</span>"#.to_string()
+            }
             CoinState::Drain => format!(
-                "Minage arrêté, monnaie masquée, paiements en cours. {}",
+                r#"<span class="warn-t">En extinction</span><div class="muted">{}</div>"#,
                 infos.get(coin).map(drain_text).unwrap_or_default()
             ),
-            CoinState::Off => "Minage arrêté, monnaie masquée, aucun paiement.".to_string(),
+            CoinState::On if served.is_err() => r#"<span class="muted">—</span>"#.to_string(),
+            CoinState::On if figures.served < figures.pools => {
+                alerts.push(format!(
+                    "{} : {} pool(s) sur {} servie(s) par Miningcore.",
+                    esc(&label),
+                    figures.served,
+                    figures.pools
+                ));
+                format!(
+                    r#"<span class="bad-t">{} pool(s) sur {} servie(s)</span>"#,
+                    figures.served, figures.pools
+                )
+            }
+            CoinState::On => {
+                let few = if family == Family::Cryptonote { 2 } else { 1 };
+                let class = if figures.peers < few {
+                    alerts.push(if figures.peers == 0 {
+                        format!("{} : le nœud n'a aucun pair.", esc(&label))
+                    } else {
+                        format!(
+                            "{} : le nœud n'a qu'un pair. Les paiements de cette famille ne partent qu'avec deux pairs au moins.",
+                            esc(&label)
+                        )
+                    });
+                    "warn-t"
+                } else {
+                    "ok-t"
+                };
+                format!(
+                    r#"<span class="{class}">{} pair(s)</span><div class="muted num">hauteur {}</div>"#,
+                    figures.peers,
+                    live::count_text(figures.height)
+                )
+            }
+        };
+        let is_added = added
+            .pools
+            .iter()
+            .any(|p| p.get("coin").and_then(Value::as_str) == Some(coin.as_str()));
+        let encrypted = if is_added && tls::enabled(&added, coin) {
+            r#"<span class="ok-t">Ouvert</span>"#
+        } else {
+            r#"<span class="muted">—</span>"#
+        };
+        let edit = if is_added {
+            format!(
+                r#"<a href="/admin/coins/edit?coin={}">Régler</a>"#,
+                esc(coin)
+            )
+        } else {
+            String::new()
+        };
+        let live_cells = if state == CoinState::On && served.is_ok() {
+            format!(
+                r#"<td class="num">{}</td><td class="num">{}</td>"#,
+                figures.miners,
+                live::hashrate_text(figures.hashrate, hash_unit(&defs, coin))
+            )
+        } else {
+            r#"<td class="muted">—</td><td class="muted">—</td>"#.to_string()
+        };
+        let due = if ledger.is_ok() {
+            format!("{} {}", live::amount_text(figures.due), esc(&symbol))
+        } else {
+            "—".to_string()
         };
         rows.push_str(&format!(
-            r#"<tr><td><label class="row"><input type="checkbox" name="coin_{coin}" value="on"{checked}> <strong>{label}</strong></label></td>
-<td>{state}</td><td>{detail}<div class="muted">Pools : {pools}</div></td></tr>"#,
+            r#"<tr><td><input type="checkbox" name="coin_{coin}" value="on" aria-label="{label} active"{checked}></td>
+<th scope="row"><div class="coin">{badge}<div>{label}<small>{schemes}</small></div></div></th>
+<td>{node}</td>{live_cells}<td class="num">{due}</td><td>{encrypted}</td><td>{edit}</td></tr>"#,
             coin = esc(coin),
+            label = esc(&label),
             checked = if state == CoinState::On { " checked" } else { "" },
-            label = esc(&app.settings.label(&view.model, coin)),
-            state = state.label_fr(),
-            pools = pools.join(", "),
+            badge = badge(coin, &symbol),
+            schemes = esc(&schemes.join(" · ")),
         ));
     }
 
-    let no_coin = view.model.pools.is_empty();
-    let status = match &served {
-        _ if no_coin => r#"<div class="note">Aucune monnaie n'est encore déclarée : Miningcore n'a rien à faire tourner. Commencez par « Ajouter une monnaie ».</div>"#.to_string(),
+    // Pool wallets: what each can spend now, against what the pool owes.
+    let mut wallet_rows = String::new();
+    for (coin, answer) in &balances {
+        let label = app.settings.label(&view.model, coin);
+        let symbol = symbol_of(&defs, coin);
+        let due = coin_live(&view.model, coin, live_pools, book).due;
+        let spendable = match answer {
+            Ok(amount) => {
+                if ledger.is_ok() && *amount < due {
+                    alerts.push(format!(
+                        "{} : le portefeuille de la pool ne couvre pas ce qui est dû aux mineurs ({} dépensables pour {} dus). Les paiements attendent.",
+                        esc(&label),
+                        live::amount_text(*amount),
+                        live::amount_text(due)
+                    ));
+                }
+                format!(
+                    r#"<td class="num">{} {}</td>"#,
+                    live::amount_text(*amount),
+                    esc(&symbol)
+                )
+            }
+            Err(e) => format!(
+                r#"<td class="warn-t">Illisible<div class="muted">{}</div></td>"#,
+                esc(e)
+            ),
+        };
+        wallet_rows.push_str(&format!(
+            r#"<tr><th scope="row">{}</th>{spendable}<td class="num">{}</td></tr>"#,
+            esc(&label),
+            if ledger.is_ok() {
+                format!("{} {}", live::amount_text(due), esc(&symbol))
+            } else {
+                "—".to_string()
+            }
+        ));
+    }
+
+    let mut block_rows = String::new();
+    for block in &book.blocks {
+        let state = match block.status.as_str() {
+            "confirmed" => r#"<span class="ok-t">Crédité</span>"#.to_string(),
+            "orphaned" => r#"<span class="bad-t">Orphelin</span>"#.to_string(),
+            "pending" => format!(
+                r#"<span class="warn-t">En attente, {:.0} %</span>"#,
+                (block.progress * 100.0).clamp(0.0, 100.0)
+            ),
+            other => esc(other),
+        };
+        block_rows.push_str(&format!(
+            r#"<tr><th scope="row">{}</th><td class="num">{}</td><td class="num">{}</td><td>{state}</td><td class="num">{}</td></tr>"#,
+            esc(&block.pool),
+            live::count_text(block.height.max(0) as u64),
+            esc(&block.found),
+            // Miningcore writes the reward of a block when it credits it.
+            if block.reward > 0.0 {
+                live::amount_text(block.reward)
+            } else {
+                "—".to_string()
+            },
+        ));
+    }
+
+    let version = define::miningcore_version(&app.settings)
+        .map(|v| format!("xtrapool-{v} · "))
+        .unwrap_or_default();
+    let core_tile = match &served {
+        _ if no_coin => r#"<div class="value muted">À l'arrêt</div><div class="muted">aucune monnaie déclarée</div>"#.to_string(),
         Ok(pools) => format!(
-            r#"<div class="note ok">Miningcore répond : {} pool(s) servie(s).</div>"#,
+            r#"<div class="value ok-t">Actif</div><div class="muted">{version}{} pool(s) servie(s)</div>"#,
             pools.len()
         ),
+        Err(_) => r#"<div class="value bad-t">Ne répond pas</div>"#.to_string(),
+    };
+    let pay_tile = match &control {
+        Ok(c) if c.paused => r#"<div class="value warn-t">Suspendus</div>"#.to_string(),
+        Ok(_) => r#"<div class="value ok-t">En marche</div>"#.to_string(),
         Err(e) => format!(
-            r#"<div class="note bad">Miningcore ne répond pas : {}</div>"#,
+            r#"<div class="value muted">État inconnu</div><div class="muted">{}</div>"#,
             esc(e)
         ),
     };
-    let sync = if in_sync || no_coin {
+    let alerts_html: String = alerts
+        .iter()
+        .map(|a| format!(r#"<div class="note warn" role="status"><strong class="warn-t">À voir</strong> · {a}</div>"#))
+        .collect();
+
+    let fixed = query.get("fixe").is_some_and(|v| v == "1");
+    let reading = if fixed {
+        r#"relecture automatique arrêtée · <a href="/admin/">la reprendre</a>"#.to_string()
+    } else {
+        format!(
+            r#"la page se relit toutes les {DASHBOARD_REFRESH_SECS} s · <a href="/admin/?fixe=1">arrêter</a> (à faire avant de cocher ou décocher une monnaie)"#
+        )
+    };
+    let blocks_table = if block_rows.is_empty() {
+        r#"<p class="muted">Aucun bloc trouvé pour l'instant.</p>"#.to_string()
+    } else {
+        format!(
+            r#"<div class="scroll"><table><thead><tr><th scope="col">Pool</th><th scope="col">Hauteur</th><th scope="col">Trouvé (UTC)</th><th scope="col">État</th><th scope="col">Récompense</th></tr></thead><tbody>{block_rows}</tbody></table></div>"#
+        )
+    };
+    let wallets_table = if wallet_rows.is_empty() {
+        r#"<p class="muted">Aucune pool ne détient de récompenses pour l'instant.</p>"#.to_string()
+    } else {
+        format!(
+            r#"<div class="scroll"><table><thead><tr><th scope="col">Monnaie</th><th scope="col">Dépensable</th><th scope="col">Dû aux mineurs</th></tr></thead><tbody>{wallet_rows}</tbody></table></div>
+<p class="muted">Lu auprès du portefeuille de chaque monnaie, sans rien signer ni envoyer.</p>"#
+        )
+    };
+    let coins_table = if view.model.coins.is_empty() {
         String::new()
     } else {
-        r#"<div class="note bad">Le fichier de configuration de Miningcore ne correspond pas à l'état enregistré ici (premier lancement ou modification manuelle). Appliquer un changement le régénérera.</div>"#.to_string()
+        format!(
+            r#"<section><div class="row" style="justify-content:space-between"><h2 style="margin:0">Monnaies</h2>
+<span class="muted">Décocher une monnaie la retire du site et arrête son minage ; ce qui est dû continue d'être payé.</span></div>
+<form method="post" action="/admin/preview"><input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="pool_name" value="{name}"><input type="hidden" name="stratum_host" value="{host}">
+<div class="scroll" style="margin-top:.75rem"><table style="min-width:54rem"><thead><tr><th scope="col">Active</th><th scope="col">Monnaie</th><th scope="col">Nœud, vu par Miningcore</th><th scope="col">Mineurs</th><th scope="col">Puissance</th><th scope="col">Dû aux mineurs</th><th scope="col">Chiffré</th><th scope="col"><br></th></tr></thead><tbody>{rows}</tbody></table></div>
+<p><button type="submit" class="ghost">Vérifier les changements</button></p></form></section>"#,
+            csrf = esc(&csrf),
+            name = esc(&view.state.pool_name),
+            host = esc(&view
+                .state
+                .shown_stratum_host(&app.settings)
+                .unwrap_or_default()),
+        )
     };
 
     let body = format!(
-        r#"<header><h1>Administration — {name}</h1>
-<form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="{csrf}"><button type="submit">Se déconnecter</button></form></header>
-{status}{sync}
-<p><a href="/admin/coins/new">Ajouter une monnaie</a> · <a href="/admin/coins/remove">Retirer une monnaie</a> · <a href="/admin/coins/define">Définir une monnaie</a> · <a href="/admin/nodes">Accès aux nœuds des monnaies</a> · <a href="/admin/coins/difficulty">Difficultés et ports chiffrés</a></p>
-<form method="post" action="/admin/preview">
-<input type="hidden" name="csrf" value="{csrf}">
+        r#"<header><div><h1>Tableau de bord</h1><p class="muted">Lu à <span class="num">{clock}</span> UTC · {reading}</p></div>
+<div class="row"><a class="btn ghost" href="/admin/{again}">Actualiser</a><a class="btn" href="/admin/coins/new">Ajouter une monnaie</a>
+<form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="{csrf}"><button type="submit" class="ghost">Se déconnecter</button></form></div></header>
+<section class="tiles" aria-label="État général">
+<div class="tile"><span class="label">Miningcore</span>{core_tile}<a href="/admin/miningcore">État et journal</a></div>
+<div class="tile"><span class="label">Paiements</span>{pay_tile}<a href="/admin/miningcore#paiements">Suspendre ou reprendre</a></div>
+<div class="tile"><span class="label">Mineurs connectés</span><div class="value num">{total_miners}</div><span class="muted">sur {coin_count} monnaie(s), {pool_count} pool(s)</span></div>
+<div class="tile"><span class="label">Blocs en attente</span><div class="value num">{total_pending}</div><span class="muted">à créditer après leurs confirmations</span></div>
+</section>
+{alerts_html}
+{coins_table}
+<section class="cols"><div><h2 style="margin-top:0">Derniers blocs</h2>{blocks_table}</div>
+<div><h2 style="margin-top:0">Portefeuilles de la pool</h2>{wallets_table}</div></section>"#,
+        clock = utc_clock(),
+        again = if fixed { "?fixe=1" } else { "" },
+        csrf = esc(&csrf),
+        coin_count = view.model.coins.len(),
+        pool_count = view.model.pools.len(),
+    );
+    shell(
+        "Tableau de bord",
+        &body,
+        true,
+        (!fixed).then_some(DASHBOARD_REFRESH_SECS),
+    )
+    .into_response()
+}
+
+/// The pool name and the host name shown to miners.
+async fn settings_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Response {
+    let Some(csrf) = session_csrf(&app, &headers) else {
+        return Redirect::to("/admin/login").into_response();
+    };
+    let view = match load_view(&app) {
+        Ok(v) => v,
+        Err(e) => {
+            return message_page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Configuration illisible",
+                "bad",
+                &e,
+            )
+        }
+    };
+    // The states of the coins travel with the form, unchanged: only the two names are asked.
+    let kept: String = view
+        .model
+        .coins
+        .iter()
+        .filter(|coin| view.state.coins[*coin] == CoinState::On)
+        .map(|coin| {
+            format!(
+                r#"<input type="hidden" name="coin_{}" value="on">"#,
+                esc(coin)
+            )
+        })
+        .collect();
+    let body = format!(
+        r#"<header><h1>Réglages de la pool</h1>
+<form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="{csrf}"><button type="submit" class="ghost">Se déconnecter</button></form></header>
+<form method="post" action="/admin/preview" class="card">
+<input type="hidden" name="csrf" value="{csrf}">{kept}
 <h2>Nom de la pool</h2>
 <p><input type="text" name="pool_name" value="{name}" maxlength="40" required>
 <span class="muted">Affiché sur le site. Le changer ne redémarre rien.</span></p>
 <h2>Adresse de connexion des mineurs</h2>
-<p><input type="text" name="stratum_host" value="{stratum_host}" maxlength="253">
-<span class="muted">Nom ou adresse IP que le site donne aux mineurs, devant le port de minage. Le changer ne redémarre rien et ne coupe aucun mineur : c'est un affichage. Ce nom doit pointer vers ce serveur (DNS) ; ce service ne le vérifie pas. Champ vidé : retour au nom donné à l'installation{installed}.</span></p>
-<h2>Monnaies</h2>
-<table><thead><tr><th>Monnaie active</th><th>État</th><th>Détail</th></tr></thead><tbody>{rows}</tbody></table>
-<p class="muted">Décocher une monnaie la retire du site et arrête son minage. Ses récompenses déjà gagnées continuent d'être payées, puis elle s'éteint.</p>
+<p><input type="text" name="stratum_host" value="{stratum_host}" maxlength="253"></p>
+<p class="muted">Nom ou adresse IP que le site donne aux mineurs, devant le port de minage. Le changer ne redémarre rien et ne coupe aucun mineur : c'est un affichage. Ce nom doit pointer vers ce serveur (DNS) ; ce service ne le vérifie pas. Champ vidé : retour au nom donné à l'installation{installed}.</p>
 <p><button type="submit">Vérifier les changements</button></p>
 </form>"#,
+        csrf = esc(&csrf),
         name = esc(&view.state.pool_name),
         stratum_host = esc(&view
             .state
@@ -431,9 +965,8 @@ async fn dashboard(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Res
             Some(host) => format!(" (<code>{}</code>)", esc(host)),
             None => String::new(),
         },
-        csrf = esc(&csrf),
     );
-    page("Administration", &body).into_response()
+    page("Réglages de la pool", &body).into_response()
 }
 
 /// Reads the form and computes the state it asks for. Used by both the preview and
@@ -2018,7 +2551,88 @@ fn difficulty_text(value: f64) -> String {
     format!("{value}")
 }
 
-async fn coin_difficulty_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Response {
+/// The coins of the pool, with the way to each one's settings.
+async fn coins_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Response {
+    if session_csrf(&app, &headers).is_none() {
+        return Redirect::to("/admin/login").into_response();
+    }
+    let loaded = load_view(&app).and_then(|view| {
+        Ok((
+            coins::load_added(&app.settings)?,
+            coins::load_coin_defs(&app.settings)?,
+            view,
+        ))
+    });
+    let (added, defs, view) = match loaded {
+        Ok(v) => v,
+        Err(e) => {
+            return message_page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Configuration illisible",
+                "bad",
+                &e,
+            )
+        }
+    };
+    let from_page = added_coins(&view.model, &added);
+    let mut rows = String::new();
+    for coin in &view.model.coins {
+        let symbol = symbol_of(&defs, coin);
+        let pools: Vec<String> = view
+            .model
+            .pools_of(coin)
+            .map(|p| {
+                let ports: Vec<String> = p.ports.iter().map(|(_, port)| port.to_string()).collect();
+                format!(
+                    "{} <span class=\"muted num\">{}</span>",
+                    esc(&p.id),
+                    esc(&ports.join(", "))
+                )
+            })
+            .collect();
+        let fee = match coins::fee_of(&added, coin) {
+            Ok((percent, _)) if from_page.contains(coin) => format!("{percent} %"),
+            _ => "—".to_string(),
+        };
+        let action = if from_page.contains(coin) {
+            format!(
+                r#"<a href="/admin/coins/edit?coin={}">Régler</a>"#,
+                esc(coin)
+            )
+        } else {
+            r#"<span class="muted">Écrite dans la configuration de référence</span>"#.to_string()
+        };
+        rows.push_str(&format!(
+            r#"<tr><th scope="row"><div class="coin">{badge}<div>{label}</div></div></th><td>{state}</td><td>{pools}</td><td class="num">{fee}</td><td>{action}</td></tr>"#,
+            badge = badge(coin, &symbol),
+            label = esc(&app.settings.label(&view.model, coin)),
+            state = view.state.coins[coin].label_fr(),
+            pools = pools.join("<br>"),
+        ));
+    }
+    let table = if rows.is_empty() {
+        r#"<div class="note">Aucune monnaie n'est encore déclarée. Commencer par « Ajouter une monnaie ».</div>"#.to_string()
+    } else {
+        format!(
+            r#"<div class="scroll"><table><thead><tr><th scope="col">Monnaie</th><th scope="col">État</th><th scope="col">Pools et ports</th><th scope="col">Frais</th><th scope="col"><br></th></tr></thead><tbody>{rows}</tbody></table></div>
+<p class="muted">Une monnaie se coche ou se décoche sur le tableau de bord. « Régler » ouvre ses frais, ses paiements minimums, ses ports, ses difficultés et ses ports chiffrés.</p>"#
+        )
+    };
+    let body = format!(
+        r#"<header><h1>Monnaies</h1><div class="row"><a class="btn" href="/admin/coins/new">Ajouter une monnaie</a></div></header>
+{table}
+<p class="row"><a href="/admin/coins/define">Définir une monnaie absente de la liste de Miningcore</a> · <a href="/admin/coins/remove">Retirer une monnaie</a></p>"#
+    );
+    page("Monnaies", &body).into_response()
+}
+
+/// Every setting of one coin added from the page that changes without removing it: fee,
+/// minimum payments, ports, difficulties, confirmations, encrypted ports.
+async fn coin_edit_page(
+    AxumState(app): AxumState<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
     let Some(csrf) = session_csrf(&app, &headers) else {
         return Redirect::to("/admin/login").into_response();
     };
@@ -2040,81 +2654,205 @@ async fn coin_difficulty_page(AxumState(app): AxumState<Shared>, headers: Header
             )
         }
     };
-    let mut forms = String::new();
-    for coin in added_coins(&view.model, &added) {
-        let mut fields = String::new();
-        let clear_ports: Vec<u32> = coins::port_difficulties(&added, &coin)
-            .iter()
-            .filter_map(|p| p.port.parse().ok())
-            .collect();
-        for port in coins::port_difficulties(&added, &coin) {
-            let floor = match port.min_difficulty {
-                Some(min) => format!(
-                    r#"<p><label>Difficulté minimale (ajustement automatique)<br><input type="text" name="{name}" value="{value}" required inputmode="decimal" maxlength="20"></label></p>"#,
-                    name = esc(&coins::difficulty_field("mindiff", &port.pool, &port.port)),
-                    value = esc(&difficulty_text(min)),
-                ),
-                None => {
-                    r#"<p class="muted">Ce port n'a pas d'ajustement automatique.</p>"#.to_string()
-                }
-            };
-            fields.push_str(&format!(
-                r#"<fieldset><legend>Pool {pool} — port {number}</legend>
-<p><label>Difficulté de départ<br><input type="text" name="{name}" value="{value}" required inputmode="decimal" maxlength="20"></label></p>
-{floor}</fieldset>"#,
-                pool = esc(&port.pool),
-                number = esc(&port.port),
-                name = esc(&coins::difficulty_field("diff", &port.pool, &port.port)),
-                value = esc(&difficulty_text(port.difficulty)),
-            ));
-        }
-        if fields.is_empty() {
-            continue;
-        }
-        if coins::family_of(&defs, &coin) == Family::Zecnero {
-            fields.push_str(&format!(
-                r#"<fieldset><legend>Confirmations avant de créditer un bloc</legend>
-<p><label>Nombre de confirmations (de {min} à {max})<br><input type="text" name="{name}" value="{value}" inputmode="numeric" maxlength="5"></label></p>
-<p class="muted">Un bloc trouvé est crédité aux mineurs à ce nombre de confirmations. Jamais moins de {min} : le réseau peut encore défaire un bloc qui en a 20. Repère pour des blocs de moins de 2 minutes : 30.<br>
-Les pièces d'un bloc ne peuvent être protégées, donc dépensées, que 100 blocs après lui : d'ici là les paiements partent de ce que le portefeuille de la pool peut déjà dépenser, et attendent s'il n'y en a pas assez. <strong>Si un bloc déjà crédité devenait orphelin, la perte serait pour la pool.</strong></p></fieldset>"#,
-                min = zecnero::MIN_CONFIRMATIONS,
-                max = coins::MAX_CREDIT_CONFIRMATIONS,
-                name = coins::CREDIT_CONFIRMATIONS_FIELD,
-                value = coins::zecnero_confirmations(&added, &coin),
-            ));
-        } else {
-            fields.push_str(&credit_confirmations_fieldset(&app, &defs, &added, &coin));
-        }
-        fields.push_str(&tls_fieldset(&app, &added, &coin, &clear_ports));
-        let hint = match coins::family_of(&defs, &coin) {
-            Family::Zecnero => "Nombres entiers, de 1 à 42 524 428, comme pour la famille Monero. Une difficulté de 1 vaut un seul hachage : à sa connexion, un mineur envoie autant de parts par seconde que son nombre de hachages par seconde divisé par la difficulté de départ. Trop basse, il en envoie plus que Miningcore n'en traite et sa connexion est coupée.",
-            Family::Cryptonote => "Famille Monero : nombres entiers, de 1 à 42 524 428. Une difficulté de 1 vaut un seul hachage : à sa connexion, un mineur envoie autant de parts par seconde que son nombre de hachages par seconde divisé par la difficulté de départ. Trop basse, il en envoie plus que Miningcore n'en traite et sa connexion est coupée. Valeurs de l'exemple Monero de Miningcore : 7 500 (minimale 1 000) pour de petites machines, 25 000 (10 000) pour des machines moyennes, 200 000 (100 000) pour de grosses machines.",
-            Family::Bitcoin => "À sa connexion, un mineur envoie d'autant plus de parts par seconde que la difficulté de départ est basse : la choisir d'après les machines attendues.",
-            Family::Kaspa => "À sa connexion, un mineur envoie d'autant plus de parts par seconde que la difficulté de départ est basse : la choisir d'après les machines attendues. Valeurs de l'exemple Kaspa de Miningcore : 4 (minimale 2) sur un port, 256 (minimale 128) sur un port à haute difficulté.",
+    let coin = query.get("coin").cloned().unwrap_or_default();
+    if !added_coins(&view.model, &added).contains(&coin) {
+        return message_page(
+            StatusCode::NOT_FOUND,
+            "Monnaie non réglable ici",
+            "bad",
+            "Cette monnaie n'a pas été ajoutée depuis l'administration, ou n'existe pas : ses réglages ne se modifient pas ici.",
+        );
+    }
+    let family = coins::family_of(&defs, &coin);
+    let symbol = symbol_of(&defs, &coin);
+    let label = app.settings.label(&view.model, &coin);
+    let ports = coins::port_difficulties(&added, &coin);
+    let clear_ports: Vec<u32> = ports.iter().filter_map(|p| p.port.parse().ok()).collect();
+    let encrypted = tls::enabled(&added, &coin);
+
+    // Fee and minimum payments.
+    let mut money = String::new();
+    match coins::fee_of(&added, &coin) {
+        Ok((percent, address)) => money.push_str(&format!(
+            r#"<div class="grid3"><p><label>Frais de la pool, en %<br><input type="text" class="num" name="fee_percent" value="{percent}" required inputmode="decimal" maxlength="8"></label></p>{minimums}</div>
+<p><label>Adresse qui reçoit les frais (obligatoire si les frais ne sont pas nuls)<br><input type="text" class="num wide" name="fee_address" value="{address}" maxlength="512" autocomplete="off"></label></p>
+<p class="muted">L'adresse des frais est vérifiée auprès du nœud de la monnaie avant tout redémarrage. Les frais changés valent pour les blocs crédités ensuite. Un mineur qui mine avec l'adresse des frais n'a pas de ligne de paiement sur le site.</p>"#,
+            address = esc(&address),
+            minimums = coins::min_payments(&added, &coin)
+                .iter()
+                .map(|(pool, amount)| format!(
+                    r#"<p><label>Paiement minimum, pool {} ({})<br><input type="text" class="num" name="{}" value="{amount}" required inputmode="decimal" maxlength="20"></label></p>"#,
+                    esc(pool),
+                    esc(&symbol),
+                    esc(&coins::min_payment_field(pool)),
+                ))
+                .collect::<String>(),
+        )),
+        Err(e) => money.push_str(&format!(r#"<p class="muted">{}</p>"#, esc(&e))),
+    }
+
+    // Ports and difficulties: one row per clear port.
+    let mut port_rows = String::new();
+    for port in &ports {
+        let floor = match port.min_difficulty {
+            Some(min) => format!(
+                r#"<input type="text" class="num" name="{}" value="{}" required inputmode="decimal" maxlength="20" aria-label="Difficulté minimale, pool {}">"#,
+                esc(&coins::difficulty_field("mindiff", &port.pool, &port.port)),
+                esc(&difficulty_text(min)),
+                esc(&port.pool),
+            ),
+            None => r#"<span class="muted">pas d'ajustement</span>"#.to_string(),
         };
-        forms.push_str(&format!(
-            r#"<form method="post" action="/admin/coins/difficulty" class="node">
-<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="coin" value="{coin}">
-<h2>{label}</h2><p class="muted">{hint}</p>
-{fields}
-<p class="row"><button type="submit">Vérifier et appliquer</button></p></form>"#,
-            csrf = esc(&csrf),
-            coin = esc(&coin),
-            label = esc(&app.settings.label(&view.model, &coin)),
+        let twin = match port.port.parse::<u32>() {
+            Ok(n) if encrypted => (n + tls::PORT_OFFSET).to_string(),
+            _ => "—".to_string(),
+        };
+        port_rows.push_str(&format!(
+            r#"<tr><th scope="row">{pool}</th>
+<td><input type="text" class="num" name="{port_name}" value="{number}" required inputmode="numeric" maxlength="5" aria-label="Port de minage, pool {pool}"></td>
+<td><input type="text" class="num" name="{diff_name}" value="{diff}" required inputmode="decimal" maxlength="20" aria-label="Difficulté de départ, pool {pool}"></td>
+<td>{floor}</td><td class="num muted">{twin}</td></tr>"#,
+            pool = esc(&port.pool),
+            port_name = esc(&coins::port_field(&port.pool, &port.port)),
+            number = esc(&port.port),
+            diff_name = esc(&coins::difficulty_field("diff", &port.pool, &port.port)),
+            diff = esc(&difficulty_text(port.difficulty)),
         ));
     }
-    if forms.is_empty() {
-        forms = "<p>Aucune monnaie n'a été ajoutée depuis cette page.</p>".to_string();
-    }
+    let hint = match family {
+        Family::Zecnero => "Difficultés : nombres entiers, de 1 à 42 524 428, comme pour la famille Monero. Une difficulté de 1 vaut un seul hachage : à sa connexion, un mineur envoie autant de parts par seconde que son nombre de hachages par seconde divisé par la difficulté de départ. Trop basse, il en envoie plus que Miningcore n'en traite et sa connexion est coupée.",
+        Family::Cryptonote => "Difficultés, famille Monero : nombres entiers, de 1 à 42 524 428. Une difficulté de 1 vaut un seul hachage : à sa connexion, un mineur envoie autant de parts par seconde que son nombre de hachages par seconde divisé par la difficulté de départ. Trop basse, il en envoie plus que Miningcore n'en traite et sa connexion est coupée. Valeurs de l'exemple Monero de Miningcore : 7 500 (minimale 1 000) pour de petites machines, 25 000 (10 000) pour des machines moyennes, 200 000 (100 000) pour de grosses machines.",
+        Family::Bitcoin => "À sa connexion, un mineur envoie d'autant plus de parts par seconde que la difficulté de départ est basse : la choisir d'après les machines attendues.",
+        Family::Kaspa => "À sa connexion, un mineur envoie d'autant plus de parts par seconde que la difficulté de départ est basse : la choisir d'après les machines attendues. Valeurs de l'exemple Kaspa de Miningcore : 4 (minimale 2) sur un port, 256 (minimale 128) sur un port à haute difficulté.",
+    };
+    let confirmations = if family == Family::Zecnero {
+        format!(
+            r#"<fieldset><legend>Confirmations avant de créditer un bloc</legend>
+<p><label>Nombre de confirmations (de {min} à {max})<br><input type="text" class="num" name="{name}" value="{value}" inputmode="numeric" maxlength="5"></label></p>
+<p class="muted">Un bloc trouvé est crédité aux mineurs à ce nombre de confirmations. Jamais moins de {min} : le réseau peut encore défaire un bloc qui en a 20. Repère pour des blocs de moins de 2 minutes : 30.<br>
+Les pièces d'un bloc ne peuvent être protégées, donc dépensées, que 100 blocs après lui : d'ici là les paiements partent de ce que le portefeuille de la pool peut déjà dépenser, et attendent s'il n'y en a pas assez. <strong>Si un bloc déjà crédité devenait orphelin, la perte serait pour la pool.</strong></p></fieldset>"#,
+            min = zecnero::MIN_CONFIRMATIONS,
+            max = coins::MAX_CREDIT_CONFIRMATIONS,
+            name = coins::CREDIT_CONFIRMATIONS_FIELD,
+            value = coins::zecnero_confirmations(&added, &coin),
+        )
+    } else {
+        credit_confirmations_fieldset(&app, &defs, &added, &coin)
+    };
+    let access = match nodes::read_node(&view.base, &view.model, &coin) {
+        Some(node) => {
+            let wallet = match &node.wallet {
+                Some(w) => format!(
+                    r#"<div><span class="muted">Service de portefeuille</span><br><span class="num">{}:{}</span></div>"#,
+                    esc(&w.host),
+                    w.port
+                ),
+                None => r#"<div><span class="muted">Portefeuille</span><br>celui du nœud</div>"#
+                    .to_string(),
+            };
+            format!(
+                r#"<div class="grid3"><div><span class="muted">Nœud</span><br><span class="num">{}:{}</span></div>{wallet}</div>"#,
+                esc(&node.host),
+                node.port
+            )
+        }
+        None => String::new(),
+    };
+    let pools: Vec<String> = view.model.pools_of(&coin).map(|p| esc(&p.id)).collect();
     let body = format!(
-        r#"<header><h1>Difficultés et ports chiffrés</h1><p><a href="/admin/">Retour</a></p></header>
-<div class="note">Seules les monnaies ajoutées depuis cette page figurent ici.<br>
-La difficulté de départ est celle qu'un mineur reçoit à sa connexion. L'ajustement automatique la fait ensuite varier pour chaque mineur, sans descendre sous la difficulté minimale : avec les réglages écrits à l'ajout, il vise une part toutes les 15 secondes et n'agit pas avant 90 secondes.<br>
-« Vérifier et appliquer » redémarre Miningcore, ce qui <strong>déconnecte tous les mineurs, de quelques secondes à une minute environ</strong>, puis le contrôle ; en cas d'échec, les difficultés précédentes sont rétablies. Si rien n'a changé, rien n'est redémarré.</div>
-<style>form.node{{border-top:1px solid #8885;margin-top:1.5rem;padding-top:.2rem}}fieldset{{border:1px solid #8885;margin:1rem 0;padding:.2rem 1rem}}</style>
-{forms}"#
+        r#"<header><div><p class="muted"><a href="/admin/coins">Monnaies</a> / réglages</p><h1>{badge}{label}</h1></div>
+<p class="muted">État : {state} · pools : {pools}</p></header>
+<div class="note warn"><strong class="warn-t">Appliquer redémarre Miningcore.</strong> Tous les mineurs, toutes monnaies confondues, sont déconnectés, de quelques secondes à une minute environ. Si Miningcore ne repart pas correctement, les réglages précédents sont rétablis. Si rien n'a changé, rien n'est redémarré.</div>
+<form method="post" action="/admin/coins/edit">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="coin" value="{coin}">
+<section class="card"><h2>Frais et paiements</h2>{money}</section>
+<section class="card" style="margin-top:1.1rem"><h2>Ports de minage et difficultés</h2>
+<div class="scroll"><table style="min-width:44rem"><thead><tr><th scope="col">Pool</th><th scope="col">Port</th><th scope="col">Difficulté de départ</th><th scope="col">Difficulté minimale</th><th scope="col">Port chiffré</th></tr></thead><tbody>{port_rows}</tbody></table></div>
+<p class="muted">Changer un port coupe les mineurs réglés sur l'ancien : il n'y a pas de redirection, et le nouveau port est à ouvrir dans le pare-feu du serveur. Ports de 1024 à 65535.<br>
+La difficulté de départ est celle qu'un mineur reçoit à sa connexion ; l'ajustement automatique la fait ensuite varier pour chaque mineur, sans descendre sous la difficulté minimale.<br>{hint}</p></section>
+{confirmations}
+{tls}
+<section class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Nœud et portefeuille</h2><a href="/admin/nodes">Modifier l'accès</a></div>{access}</section>
+<p class="row" style="justify-content:space-between;margin-top:1.2rem"><a href="/admin/coins/remove" style="color:var(--bad)">Retirer cette monnaie…</a>
+<span class="row"><a class="btn ghost" href="/admin/coins">Annuler</a><button type="submit">Vérifier et appliquer</button></span></p>
+</form>"#,
+        badge = badge(&coin, &symbol),
+        label = esc(&label),
+        state = view.state.coins[&coin].label_fr(),
+        pools = pools.join(", "),
+        csrf = esc(&csrf),
+        coin = esc(&coin),
+        tls = tls_fieldset(&app, &added, &coin, &clear_ports),
     );
-    page("Difficultés", &body).into_response()
+    page(&format!("Monnaie — {label}"), &body).into_response()
+}
+
+/// Asks the node (and, where the family has one, the wallet service) of a coin whether
+/// an address can receive its fee. Nothing is restarted when it cannot.
+async fn fee_address_check(
+    view: &View,
+    defs: &BTreeMap<String, coins::CoinDef>,
+    coin: &str,
+    address: &str,
+) -> Result<(), String> {
+    let node = nodes::read_node(&view.base, &view.model, coin)
+        .ok_or("accès au nœud de cette monnaie introuvable")?;
+    match coins::family_of(defs, coin) {
+        Family::Bitcoin => nodes::address_info(&node, address).await.map(|_| ()),
+        Family::Cryptonote => {
+            let wallet = node
+                .wallet
+                .as_ref()
+                .ok_or("service de portefeuille non renseigné")?;
+            let network = nodes::monero_probe(&node).await?.nettype;
+            match nodes::monero_validate(wallet, address).await? {
+                Some(info)
+                    if !network.is_empty()
+                        && !info.nettype.is_empty()
+                        && info.nettype != network =>
+                {
+                    Err(format!(
+                        "l'adresse des frais est une adresse du réseau « {} », alors que le nœud est sur « {network} »",
+                        info.nettype
+                    ))
+                }
+                _ => Ok(()),
+            }
+        }
+        Family::Kaspa => {
+            let (node_service, _) = nodes::kaspa_services(&view.base, &view.model, coin);
+            let prefixes = defs
+                .get(coin)
+                .and_then(|d| d.prefixes.clone())
+                .unwrap_or_default();
+            let state = kaspa::node_state(&node.host, node.port, &node_service).await?;
+            kaspa::check_address(address, &prefixes, &state.network)
+        }
+        Family::Zecnero => {
+            let wallet = node
+                .wallet
+                .as_ref()
+                .ok_or("service de portefeuille non renseigné")?;
+            if !zecnero::unified_address(&node, address).await? {
+                return Err(
+                    "l'adresse des frais n'est pas une adresse unifiée du réseau de ce nœud".into(),
+                );
+            }
+            let check = zecnero::wallet_address(wallet, address).await?;
+            if check.payable {
+                Ok(())
+            } else {
+                Err(format!(
+                    "le portefeuille ne pourrait pas payer l'adresse des frais ({})",
+                    if check.reason.is_empty() {
+                        "raison non précisée"
+                    } else {
+                        &check.reason
+                    }
+                ))
+            }
+        }
+    }
 }
 
 /// Whether the confirmations before credit can be set for `coin`: a Bitcoin-like coin with
@@ -2216,6 +2954,49 @@ async fn coin_difficulty_save(
         Ok(lines) => lines,
         Err(e) => return refused(&format!("{e} Rien n'a été changé.")),
     };
+    // Ports moved: after the difficulties, which the form names by the port in place.
+    let used = used_ports(&view.model);
+    let taken: Vec<u16> = used.iter().map(|(_, port)| *port).collect();
+    match coins::set_ports(&mut wanted_added, &coin, &form, &taken) {
+        Ok((lines, opened)) => {
+            if let Some(port) = opened.iter().find(|port| !port_is_free("*", **port)) {
+                return refused(&format!(
+                    "Le port de minage {port} est déjà utilisé sur ce serveur par un autre programme. Rien n'a été changé."
+                ));
+            }
+            changed.extend(lines);
+        }
+        Err(e) => return refused(&format!("{e} Rien n'a été changé.")),
+    }
+    match coins::set_min_payments(&mut wanted_added, &coin, &form) {
+        Ok(lines) => changed.extend(lines),
+        Err(e) => return refused(&format!("{e} Rien n'a été changé.")),
+    }
+    // The fee, when the form carries it (a page opened before this version does not).
+    if form.contains_key("fee_percent") {
+        let family = coins::family_of(&defs, &coin);
+        let (percent, address) = match coins::fee_from_form(family, &form) {
+            Ok(fee) => fee,
+            Err(e) => return refused(&format!("{e} Rien n'a été changé.")),
+        };
+        let lines = match coins::set_fee(&mut wanted_added, &coin, percent, address.as_deref()) {
+            Ok(lines) => lines,
+            Err(e) => return refused(&format!("{e} Rien n'a été changé.")),
+        };
+        if !lines.is_empty() {
+            let was = coins::fee_of(&added, &coin)
+                .map(|(_, a)| a)
+                .unwrap_or_default();
+            if let Some(address) = address.as_deref().filter(|a| *a != was) {
+                if let Err(e) = fee_address_check(&view, &defs, &coin, address).await {
+                    return refused(&format!(
+                        "Adresse des frais refusée : {e}. Rien n'a été changé et Miningcore n'a pas été redémarré."
+                    ));
+                }
+            }
+            changed.extend(lines);
+        }
+    }
     if coins::family_of(&defs, &coin) == Family::Zecnero {
         match coins::set_zecnero_confirmations(&mut wanted_added, &coin, &form) {
             Ok(line) => changed.extend(line),
@@ -2235,7 +3016,6 @@ async fn coin_difficulty_save(
     }
     // Encrypted ports: opened or closed when the form carries the choice (a page opened
     // before this version does not); in every case they follow their clear ports.
-    let used = used_ports(&view.model);
     if form.contains_key("tls_form") {
         let wanted = form.get("tls").is_some_and(|v| v == "on");
         if wanted && !tls::available(&app.settings) {
@@ -2316,10 +3096,386 @@ async fn coin_difficulty_save(
         }
     }
     eprintln!(
-        "difficulty: coin={coin} ok={} restarted={} rolled_back={} {:.1}s",
+        "coin settings: coin={coin} ok={} restarted={} rolled_back={} {:.1}s",
         outcome.ok, outcome.restarted, outcome.rolled_back, outcome.seconds
     );
     outcome_page(&outcome)
+}
+
+// ------------------------------------------------------------------ Miningcore and payments
+
+/// The state of the Miningcore service, the payout switch and the end of the log.
+async fn miningcore_page(
+    AxumState(app): AxumState<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(csrf) = session_csrf(&app, &headers) else {
+        return Redirect::to("/admin/login").into_response();
+    };
+    let view = match load_view(&app) {
+        Ok(v) => v,
+        Err(e) => {
+            return message_page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Configuration illisible",
+                "bad",
+                &e,
+            )
+        }
+    };
+    let generated = rules::generate(&view.base, &view.model, &view.state.coins);
+    let expected = generated
+        .as_ref()
+        .map(|(_, expected)| expected.clone())
+        .unwrap_or_default();
+    let (served, control, service) = tokio::join!(
+        ops::api_pools(&app.settings),
+        live::payout_control(&app.settings, &view.base),
+        live::service_status(&app.settings),
+    );
+    let mut open = 0;
+    for (listen, port) in &expected.stratum_ports {
+        if ops::port_open(listen, *port).await {
+            open += 1;
+        }
+    }
+    let no_coin = view.model.pools.is_empty();
+
+    // Service.
+    let (state_class, state_text) = match &served {
+        _ if no_coin => ("muted", "À l'arrêt : aucune monnaie déclarée".to_string()),
+        Ok(_) => ("ok-t", "Actif".to_string()),
+        Err(e) => ("bad-t", format!("Ne répond pas ({})", esc(e))),
+    };
+    let mut service_rows = format!(
+        r#"<tr><th scope="row" class="muted">Version installée</th><td class="num">{}</td></tr>
+<tr><th scope="row" class="muted">Pools servies</th><td class="num">{} sur {}</td></tr>
+<tr><th scope="row" class="muted">Ports de minage ouverts</th><td class="num">{open} sur {}</td></tr>"#,
+        define::miningcore_version(&app.settings)
+            .map(|v| format!("xtrapool-{v}"))
+            .unwrap_or_else(|| "inconnue".to_string()),
+        served.as_ref().map(|p| p.len()).unwrap_or(0),
+        expected.enabled_pools.len(),
+        expected.stratum_ports.len(),
+    );
+    if let Some(status) = &service {
+        service_rows.push_str(&format!(
+            r#"<tr><th scope="row" class="muted">État selon systemd</th><td class="num">{}</td></tr>
+<tr><th scope="row" class="muted">Démarré</th><td class="num">{}</td></tr>"#,
+            esc(&status.active),
+            esc(&status.since),
+        ));
+        if let Some(bytes) = status.memory {
+            service_rows.push_str(&format!(
+                r#"<tr><th scope="row" class="muted">Mémoire</th><td class="num">{}</td></tr>"#,
+                live::memory_text(bytes)
+            ));
+        }
+    }
+    let restart_form = if no_coin {
+        String::new()
+    } else {
+        format!(
+            r#"<form method="post" action="/admin/miningcore/restart"><input type="hidden" name="csrf" value="{csrf}">
+<p><label><input type="checkbox" name="confirm" value="on"> Je confirme : tous les mineurs seront déconnectés, de quelques secondes à une minute environ.</label></p>
+<p><button type="submit" class="warn">Redémarrer Miningcore</button></p>
+<p class="muted">Sa configuration n'est pas modifiée. À utiliser quand Miningcore ne sert plus ce qui est attendu.</p></form>"#,
+            csrf = esc(&csrf)
+        )
+    };
+
+    // Payments.
+    let payments = match &control {
+        Err(e) => format!(
+            r#"<div class="row" style="justify-content:space-between"><h2 style="margin:0">Paiements aux mineurs</h2><span class="muted">État inconnu</span></div>
+<p class="muted">{}</p>"#,
+            esc(e)
+        ),
+        Ok(c) => {
+            let (class, text, button, action, button_class) = if c.paused {
+                (
+                    "warn-t",
+                    "Suspendus",
+                    "Reprendre les paiements",
+                    "resume",
+                    "",
+                )
+            } else {
+                (
+                    "ok-t",
+                    "En marche",
+                    "Suspendre les paiements",
+                    "pause",
+                    "warn",
+                )
+            };
+            let form = if app.settings.payout_database.is_none() {
+                r#"<p class="muted">Ce service n'a pas encore le compte de base qui permet de suspendre ou de reprendre les paiements. Il est créé par la mise à jour : <code>sudo installation/install.sh</code>.</p>"#.to_string()
+            } else {
+                format!(
+                    r#"<form method="post" action="/admin/payments"><input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="revision" value="{revision}"><input type="hidden" name="action" value="{action}">
+<p><label>Motif, gardé dans la base (1 à 200 caractères)<br><input type="text" class="wide" name="reason" maxlength="200" required></label></p>
+<p><label>Mot de passe administrateur<br><input type="password" name="password" required autocomplete="current-password"></label></p>
+<p><button type="submit" class="{button_class}">{button}</button></p></form>"#,
+                    csrf = esc(&csrf),
+                    revision = c.revision,
+                )
+            };
+            let outstanding = if c.outstanding > 0 {
+                format!(
+                    r#"<tr><th scope="row" class="muted">Lots de paiements non clos</th><td class="num bad-t">{}</td></tr>"#,
+                    c.outstanding
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                r#"<div class="row" style="justify-content:space-between"><h2 style="margin:0">Paiements aux mineurs</h2><span class="{class}">{text}</span></div>
+<p class="muted">Réglage commun à toutes les monnaies, gardé dans la base : il reste en place après un redémarrage ou une mise à jour. Suspendus, les blocs sont toujours crédités aux mineurs, mais rien n'est payé.</p>
+<table><tbody>
+<tr><th scope="row" class="muted">Dernier changement</th><td>{incident}</td></tr>
+<tr><th scope="row" class="muted">Le (UTC)</th><td class="num">{changed}</td></tr>
+<tr><th scope="row" class="muted">Révision</th><td class="num">{revision}</td></tr>{outstanding}
+</tbody></table>{form}"#,
+                incident = esc(&c.incident),
+                changed = esc(&c.changed),
+                revision = c.revision,
+            )
+        }
+    };
+
+    // Log.
+    let wanted_coin = query.get("monnaie").cloned().unwrap_or_default();
+    let wanted_level = match query.get("niveau").map(String::as_str) {
+        Some("W") => Some('W'),
+        Some("E") => Some('E'),
+        _ => None,
+    };
+    let pool_filter: Vec<String> = if view.model.coins.contains(&wanted_coin) {
+        view.model
+            .pools_of(&wanted_coin)
+            .map(|p| p.id.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let hidden = generated
+        .as_ref()
+        .map(|(config, _)| live::secrets(config))
+        .unwrap_or_default();
+    let log = match live::log_path(&app.settings, &view.base) {
+        None => r#"<p class="muted">La configuration de Miningcore ne nomme pas de fichier journal.</p>"#.to_string(),
+        Some(path) => match live::read_log_tail(&path) {
+            Err(e) => format!(
+                r#"<div class="note bad">Journal illisible : {}.<br>Ce service doit pouvoir lire ce fichier ; la mise à jour lui en donne le droit : <code>sudo installation/install.sh</code>.</div>"#,
+                esc(&e)
+            ),
+            Ok(text) => {
+                let lines =
+                    live::filter_log(&text, &pool_filter, wanted_level, &hidden, live::LOG_LINES);
+                let shown: String = if lines.is_empty() {
+                    r#"<div class="muted">Aucune ligne ne correspond.</div>"#.to_string()
+                } else {
+                    lines
+                        .iter()
+                        .map(|l| format!(r#"<div class="{}">{}</div>"#, l.level, esc(&l.text)))
+                        .collect()
+                };
+                format!(
+                    r#"<div class="log">{shown}</div>
+<p class="muted">Les {} dernières lignes au plus de <code>{}</code>, la plus récente en haut. Les demandes reçues par l'API de Miningcore n'y figurent pas (ce service et le site en font en permanence). Les mots de passe et les jetons de la configuration sont masqués s'ils apparaissent.</p>"#,
+                    live::LOG_LINES,
+                    esc(&path)
+                )
+            }
+        },
+    };
+    let coin_options: String = view
+        .model
+        .coins
+        .iter()
+        .map(|coin| {
+            format!(
+                r#"<option value="{}"{}>{}</option>"#,
+                esc(coin),
+                if *coin == wanted_coin {
+                    " selected"
+                } else {
+                    ""
+                },
+                esc(&app.settings.label(&view.model, coin))
+            )
+        })
+        .collect();
+    let level_option = |value: &str, label: &str, level: Option<char>| {
+        format!(
+            r#"<option value="{value}"{}>{label}</option>"#,
+            if level == wanted_level {
+                " selected"
+            } else {
+                ""
+            }
+        )
+    };
+
+    let body = format!(
+        r#"<header><div><p class="muted"><a href="/admin/">Tableau de bord</a> / Miningcore</p><h1>Miningcore et paiements</h1></div></header>
+<section class="cols">
+<div class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Service Miningcore</h2><span class="{state_class}">{state_text}</span></div>
+<table><tbody>{service_rows}</tbody></table>{restart_form}</div>
+<div class="card" id="paiements">{payments}</div>
+</section>
+<section><div class="row" style="justify-content:space-between"><h2 style="margin:0">Journal de Miningcore</h2>
+<form method="get" action="/admin/miningcore" class="row">
+<label>Monnaie <select name="monnaie"><option value="">Toutes</option>{coin_options}</select></label>
+<label>Niveau <select name="niveau">{all}{warnings}{errors}</select></label>
+<button type="submit" class="ghost">Afficher</button></form></div>
+{log}</section>"#,
+        all = level_option("", "Tout", None),
+        warnings = level_option("W", "Avertissements et erreurs", Some('W')),
+        errors = level_option("E", "Erreurs", Some('E')),
+    );
+    page("Miningcore et paiements", &body).into_response()
+}
+
+/// Restarts Miningcore on the configuration in place, on the administrator's request.
+async fn miningcore_restart(
+    AxumState(app): AxumState<Shared>,
+    headers: HeaderMap,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let Some(csrf) = session_csrf(&app, &headers) else {
+        return Redirect::to("/admin/login").into_response();
+    };
+    if !csrf_ok(&csrf, &form) {
+        return message_page(
+            StatusCode::FORBIDDEN,
+            "Requête refusée",
+            "bad",
+            "Jeton de formulaire invalide.",
+        );
+    }
+    if form.get("confirm").map(String::as_str) != Some("on") {
+        return message_page(
+            StatusCode::BAD_REQUEST,
+            "Redémarrage non demandé",
+            "bad",
+            "Cocher la case de confirmation pour redémarrer Miningcore. Rien n'a été fait.",
+        );
+    }
+    let Ok(_guard) = app.apply_lock.try_lock() else {
+        return message_page(
+            StatusCode::CONFLICT,
+            "Changement déjà en cours",
+            "bad",
+            "Un autre changement est en cours d'application. Réessayez dans une minute.",
+        );
+    };
+    let expected = load_view(&app).and_then(|view| {
+        if view.model.pools.is_empty() {
+            return Err(
+                "aucune monnaie n'est déclarée : Miningcore n'a rien à faire tourner".into(),
+            );
+        }
+        rules::generate(&view.base, &view.model, &view.state.coins).map(|(_, expected)| expected)
+    });
+    let expected = match expected {
+        Ok(e) => e,
+        Err(e) => {
+            return message_page(
+                StatusCode::BAD_REQUEST,
+                "Redémarrage refusé",
+                "bad",
+                &format!("Rien n'a été fait : {e}."),
+            )
+        }
+    };
+    let outcome = ops::restart_only(&app.settings, &expected).await;
+    eprintln!(
+        "restart: ok={} restarted={} {:.1}s",
+        outcome.ok, outcome.restarted, outcome.seconds
+    );
+    outcome_page(&outcome)
+}
+
+/// Suspends or resumes the payments of every pool. The administrator's password is asked
+/// again: this is the one change of the page that lets money leave the pool wallets.
+async fn payments_save(
+    AxumState(app): AxumState<Shared>,
+    headers: HeaderMap,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let Some(csrf) = session_csrf(&app, &headers) else {
+        return Redirect::to("/admin/login").into_response();
+    };
+    if !csrf_ok(&csrf, &form) {
+        return message_page(
+            StatusCode::FORBIDDEN,
+            "Requête refusée",
+            "bad",
+            "Jeton de formulaire invalide.",
+        );
+    }
+    let refused =
+        |text: &str| message_page(StatusCode::BAD_REQUEST, "Paiements inchangés", "bad", text);
+    let stop = match form.get("action").map(String::as_str) {
+        Some("pause") => true,
+        Some("resume") => false,
+        _ => return refused("Demande incomprise. Rien n'a été changé."),
+    };
+    let Some(revision) = form.get("revision").and_then(|r| r.parse::<i64>().ok()) else {
+        return refused("Révision absente. Relire la page. Rien n'a été changé.");
+    };
+    let reason = form.get("reason").cloned().unwrap_or_default();
+    if !live::valid_reason(&reason) {
+        return refused("Motif requis : 1 à 200 caractères, sur une ligne. Rien n'a été changé.");
+    }
+    match password_check(
+        &app,
+        form.get("password").map(String::as_str).unwrap_or_default(),
+    ) {
+        PasswordCheck::Blocked => return message_page(
+            StatusCode::CONFLICT,
+            "Paiements inchangés",
+            "bad",
+            "Trop d'échecs de mot de passe. Réessayez dans quelques minutes. Rien n'a été changé.",
+        ),
+        PasswordCheck::Wrong => return refused("Mot de passe incorrect. Rien n'a été changé."),
+        PasswordCheck::Right => {}
+    }
+    let base = match load_view(&app) {
+        Ok(view) => view.base,
+        Err(e) => {
+            return message_page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Configuration illisible",
+                "bad",
+                &e,
+            )
+        }
+    };
+    match live::set_paused(&app.settings, &base, stop, revision, &reason).await {
+        Ok(new_revision) => {
+            eprintln!("payments: paused={stop} revision={new_revision}");
+            message_page(
+                StatusCode::OK,
+                if stop {
+                    "Paiements suspendus"
+                } else {
+                    "Paiements repris"
+                },
+                "ok",
+                &if stop {
+                    format!("Les paiements sont suspendus pour toutes les monnaies (révision {new_revision}). Les blocs continuent d'être crédités aux mineurs.")
+                } else {
+                    format!("Les paiements sont repris pour toutes les monnaies (révision {new_revision}). Ce qui est dû partira au prochain cycle de paiement de Miningcore, sans redémarrage.")
+                },
+            )
+        }
+        Err(e) => refused(&format!("Rien n'a été changé : {e}.")),
+    }
 }
 
 async fn healthz() -> &'static str {
@@ -2794,8 +3950,17 @@ async fn serve(path: &str) -> Result<(), String> {
         )
         .route(
             "/admin/coins/difficulty",
-            get(coin_difficulty_page).post(coin_difficulty_save),
+            get(|| async { Redirect::to("/admin/coins") }).post(coin_difficulty_save),
         )
+        .route("/admin/coins", get(coins_page))
+        .route(
+            "/admin/coins/edit",
+            get(coin_edit_page).post(coin_difficulty_save),
+        )
+        .route("/admin/settings", get(settings_page))
+        .route("/admin/miningcore", get(miningcore_page))
+        .route("/admin/miningcore/restart", post(miningcore_restart))
+        .route("/admin/payments", post(payments_save))
         .route("/admin/healthz", get(healthz))
         .layer(axum::middleware::from_fn(security_headers))
         .with_state(app);

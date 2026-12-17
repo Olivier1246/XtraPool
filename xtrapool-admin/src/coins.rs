@@ -785,6 +785,228 @@ pub fn set_difficulties(
     Ok(changed)
 }
 
+// ------------------------------------------------------------ fee, minimum payment, ports
+
+/// The fee of the pools of `coin`: its percentage and the address that receives it, as
+/// written on its first pool. An error when a pool carries several recipients, or when the
+/// pools of the coin disagree: that was written by hand and is not edited from the page.
+pub fn fee_of(added: &Added, coin: &str) -> Result<(f64, String), String> {
+    let mut found: Option<(f64, String)> = None;
+    for pool in added.pools.iter().filter(|p| is_pool_of(p, coin)) {
+        let recipients = pool
+            .get("rewardRecipients")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let here = match recipients.as_slice() {
+            [] => (0.0, String::new()),
+            [one] => (
+                one.get("percentage").and_then(Value::as_f64).unwrap_or(0.0),
+                one.get("address")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
+            _ => return Err(
+                "Cette monnaie a plusieurs destinataires de frais : ils ne se modifient pas ici."
+                    .into(),
+            ),
+        };
+        match &found {
+            Some(first) if *first != here => {
+                return Err(
+                    "Les pools de cette monnaie n'ont pas les mêmes frais : ils ne se modifient pas ici."
+                        .into(),
+                )
+            }
+            _ => found = Some(here),
+        }
+    }
+    found.ok_or("Cette monnaie n'a pas de pool ajoutée depuis cette page.".into())
+}
+
+/// The fee the form asks for, after the checks made when a coin is added: its percentage
+/// and, unless it is zero, a well-formed address. Whether the address is one of the coin's
+/// network is asked to the node by the caller.
+pub fn fee_from_form(
+    family: Family,
+    form: &HashMap<String, String>,
+) -> Result<(f64, Option<String>), String> {
+    let percent = number(form, "fee_percent", "Frais de la pool")?;
+    if !(0.0..100.0).contains(&percent) {
+        return Err("Frais de la pool : de 0 à moins de 100 %.".into());
+    }
+    let address = match form
+        .get("fee_address")
+        .map(|a| a.trim())
+        .unwrap_or_default()
+    {
+        "" if percent > 0.0 => {
+            return Err("Adresse des frais requise quand les frais ne sont pas nuls.".into())
+        }
+        _ if percent == 0.0 => None,
+        a if valid_address(family, a) => Some(a.to_string()),
+        _ => return Err("Adresse des frais invalide.".into()),
+    };
+    Ok((percent, address))
+}
+
+/// Writes the fee on every pool of `coin`. Returns one line when it changed.
+pub fn set_fee(
+    added: &mut Added,
+    coin: &str,
+    percent: f64,
+    address: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let (was_percent, was_address) = fee_of(added, coin)?;
+    let wanted_address = address.unwrap_or_default();
+    if was_percent == percent && (percent == 0.0 || was_address == wanted_address) {
+        return Ok(Vec::new());
+    }
+    let recipients = match address {
+        Some(address) if percent > 0.0 => json!([{"address": address, "percentage": percent}]),
+        _ => json!([]),
+    };
+    for pool in added.pools.iter_mut().filter(|p| is_pool_of(p, coin)) {
+        pool["rewardRecipients"] = recipients.clone();
+    }
+    let mut line = format!("Frais de la pool : {was_percent} % → {percent} %");
+    if percent > 0.0 && was_address != wanted_address {
+        line.push_str(", nouvelle adresse des frais");
+    }
+    Ok(vec![line + "."])
+}
+
+/// Name of the form field that carries the minimum payment of a pool.
+pub fn min_payment_field(pool: &str) -> String {
+    format!("minpay_{pool}")
+}
+
+/// The minimum payment of each pool of `coin` that pays its miners itself (every pool but
+/// a direct solo one), in file order.
+pub fn min_payments(added: &Added, coin: &str) -> Vec<(String, f64)> {
+    added
+        .pools
+        .iter()
+        .filter(|p| is_pool_of(p, coin) && holds_rewards(p))
+        .filter_map(|pool| {
+            Some((
+                pool.get("id")?.as_str()?.to_string(),
+                pool.get("paymentProcessing")?
+                    .get("minimumPayment")?
+                    .as_f64()?,
+            ))
+        })
+        .collect()
+}
+
+/// Replaces the minimum payments by those of the form. A form without the field of a pool
+/// (a page opened before this version) leaves that pool as it is.
+pub fn set_min_payments(
+    added: &mut Added,
+    coin: &str,
+    form: &HashMap<String, String>,
+) -> Result<Vec<String>, String> {
+    let mut changed = Vec::new();
+    for (id, was) in min_payments(added, coin) {
+        let field = min_payment_field(&id);
+        if !form.contains_key(&field) {
+            continue;
+        }
+        let wanted = number(form, &field, &format!("Pool {id}, paiement minimum"))?;
+        if wanted <= 0.0 {
+            return Err(format!(
+                "Pool {id} : le paiement minimum doit être positif."
+            ));
+        }
+        if wanted == was {
+            continue;
+        }
+        let payment = added
+            .pools
+            .iter_mut()
+            .find(|p| p.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            .and_then(|p| p.get_mut("paymentProcessing"))
+            .ok_or(format!("Pool {id} : réglages de paiement introuvables."))?;
+        payment["minimumPayment"] = json!(wanted);
+        // Monero family: the same floor for an address that carries a payment identifier.
+        if payment.get("minimumPaymentToPaymentId").is_some() {
+            payment["minimumPaymentToPaymentId"] = json!(wanted);
+        }
+        changed.push(format!("Pool {id} : paiement minimum {was} → {wanted}."));
+    }
+    Ok(changed)
+}
+
+/// Name of the form field that carries the new number of a mining port.
+pub fn port_field(pool: &str, port: &str) -> String {
+    format!("port_{pool}_{port}")
+}
+
+/// Moves the mining ports of `coin` to the numbers of the form. `taken` lists the ports of
+/// the pools of the other coins. A form without the field of a port leaves it where it is.
+/// Encrypted ports are not moved here: the caller rebuilds them from the clear ports.
+/// Returns the lines to show and the ports that were not open before.
+pub fn set_ports(
+    added: &mut Added,
+    coin: &str,
+    form: &HashMap<String, String>,
+    taken: &[u16],
+) -> Result<(Vec<String>, Vec<u16>), String> {
+    let current = port_difficulties(added, coin);
+    let mut moves: Vec<(String, String, u16)> = Vec::new();
+    let mut numbers: Vec<u16> = Vec::new();
+    for was in &current {
+        let label = format!("Pool {}, port {}", was.pool, was.port);
+        let wanted = match form.get(&port_field(&was.pool, &was.port)) {
+            None => was.port.parse::<u16>().ok(),
+            Some(typed) => typed.trim().parse::<u16>().ok().filter(|p| *p >= 1024),
+        }
+        .ok_or(format!("{label} : port de minage invalide (1024 à 65535)."))?;
+        if numbers.contains(&wanted) {
+            return Err(format!(
+                "{label} : le port {wanted} est demandé pour deux pools."
+            ));
+        }
+        numbers.push(wanted);
+        if wanted.to_string() != was.port {
+            if taken.contains(&wanted) {
+                return Err(format!(
+                    "{label} : le port {wanted} est déjà pris par une autre pool."
+                ));
+            }
+            moves.push((was.pool.clone(), was.port.clone(), wanted));
+        }
+    }
+    let before: Vec<String> = current.iter().map(|p| p.port.clone()).collect();
+    let mut lines = Vec::new();
+    let mut opened = Vec::new();
+    for (id, old, new) in moves {
+        let ports = added
+            .pools
+            .iter_mut()
+            .find(|p| p.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            .and_then(|p| p.get_mut("ports"))
+            .and_then(Value::as_object_mut)
+            .ok_or(format!("Pool {id} : ports introuvables."))?;
+        // Rebuilt in the same order, so that the file changes on this one key only.
+        let entries: Vec<(String, Value)> = std::mem::take(ports).into_iter().collect();
+        for (number, settings) in entries {
+            let key = if number == old {
+                new.to_string()
+            } else {
+                number
+            };
+            ports.insert(key, settings);
+        }
+        if !before.contains(&new.to_string()) {
+            opened.push(new);
+        }
+        lines.push(format!("Pool {id} : port de minage {old} → {new}."));
+    }
+    Ok((lines, opened))
+}
+
 // ------------------------------------------------------------ confirmations before credit
 
 /// First version of the pool's Miningcore copy that knows `creditImmatureRewards`.
@@ -1328,6 +1550,210 @@ mod tests {
         .unwrap();
         assert_eq!(pool_prefix(&defs, "bitcoin"), "btc");
         assert_eq!(pool_prefix(&defs, "digibyte-scrypt"), "digibyte-scrypt");
+    }
+
+    #[test]
+    fn the_fee_of_a_coin_is_read_and_replaced_on_all_its_pools() {
+        let mut added = added_with_monero();
+        let (percent, address) = fee_of(&added, "monero").unwrap();
+        assert_eq!(percent, 1.0);
+        assert!(address.starts_with("44AFF"));
+        let before = added.clone();
+
+        // Same fee: nothing changes.
+        assert!(set_fee(&mut added, "monero", 1.0, Some(&address))
+            .unwrap()
+            .is_empty());
+        assert_eq!(added, before);
+
+        let lines = set_fee(&mut added, "monero", 0.5, Some(&address)).unwrap();
+        assert_eq!(lines, vec!["Frais de la pool : 1 % → 0.5 %.".to_string()]);
+        for pool in added.pools.iter().filter(|p| p["coin"] == "monero") {
+            assert_eq!(pool["rewardRecipients"][0]["percentage"], 0.5);
+            assert_eq!(pool["rewardRecipients"][0]["address"], address.as_str());
+        }
+        // The Litecoin pools next to it are untouched.
+        let litecoin = |a: &Added| -> Vec<Value> {
+            a.pools
+                .iter()
+                .filter(|p| p["coin"] == "litecoin")
+                .cloned()
+                .collect()
+        };
+        assert_eq!(litecoin(&added), litecoin(&before));
+
+        // No fee: no recipient at all.
+        set_fee(&mut added, "monero", 0.0, None).unwrap();
+        assert_eq!(fee_of(&added, "monero").unwrap(), (0.0, String::new()));
+        for pool in added.pools.iter().filter(|p| p["coin"] == "monero") {
+            assert_eq!(pool["rewardRecipients"], json!([]));
+        }
+    }
+
+    #[test]
+    fn a_fee_written_by_hand_is_not_edited() {
+        let mut added = added_with_monero();
+        added.pools[0]["rewardRecipients"] = json!([
+            {"address": "a", "percentage": 1.0}, {"address": "b", "percentage": 0.5}
+        ]);
+        assert!(fee_of(&added, "monero").is_err());
+        let mut added = added_with_monero();
+        added.pools[0]["rewardRecipients"][0]["percentage"] = json!(2.0);
+        assert!(fee_of(&added, "monero").is_err(), "the pools disagree");
+        assert!(fee_of(&added, "absent").is_err());
+    }
+
+    #[test]
+    fn the_fee_of_a_form_passes_the_checks_of_an_added_coin() {
+        let fee = |percent: &str, address: &str| {
+            fee_from_form(
+                Family::Bitcoin,
+                &form(&[("fee_percent", percent), ("fee_address", address)]),
+            )
+        };
+        let address = "LfeeK4xKb9TUxzQ1m2A3b4C5d6E7f8G9h";
+        assert_eq!(
+            fee("1,5", address).unwrap(),
+            (1.5, Some(address.to_string()))
+        );
+        assert_eq!(fee("0", "").unwrap(), (0.0, None));
+        assert_eq!(
+            fee("0", address).unwrap(),
+            (0.0, None),
+            "no fee: the address is dropped"
+        );
+        assert!(fee("1", "").is_err());
+        assert!(fee("100", address).is_err());
+        assert!(fee("-1", address).is_err());
+        assert!(fee("abc", address).is_err());
+        assert!(fee("1", "<script>").is_err());
+        assert!(fee_from_form(Family::Bitcoin, &form(&[("fee_address", address)])).is_err());
+    }
+
+    #[test]
+    fn minimum_payments_are_replaced_pool_by_pool() {
+        let mut added = added_with_monero();
+        let before = min_payments(&added, "monero");
+        assert_eq!(before.len(), 2);
+        let (solo, pplns) = (before[0].clone(), before[1].clone());
+
+        // A form without the fields changes nothing.
+        assert!(set_min_payments(&mut added, "monero", &form(&[]))
+            .unwrap()
+            .is_empty());
+
+        let wanted = form(&[
+            (&min_payment_field(&solo.0), "2,5"),
+            (&min_payment_field(&pplns.0), &pplns.1.to_string()),
+        ]);
+        let lines = set_min_payments(&mut added, "monero", &wanted).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains(&solo.0) && lines[0].contains("2.5"));
+        let pool = added
+            .pools
+            .iter()
+            .find(|p| p["id"] == solo.0.as_str())
+            .unwrap();
+        assert_eq!(pool["paymentProcessing"]["minimumPayment"], 2.5);
+        // Monero family: the floor for addresses with a payment identifier follows.
+        assert_eq!(pool["paymentProcessing"]["minimumPaymentToPaymentId"], 2.5);
+        assert_eq!(min_payments(&added, "monero")[1], pplns);
+
+        for bad in ["0", "-1", "abc", ""] {
+            let mut again = added_with_monero();
+            assert!(
+                set_min_payments(
+                    &mut again,
+                    "monero",
+                    &form(&[(&min_payment_field(&solo.0), bad)])
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_direct_solo_pool_has_no_minimum_payment_to_set() {
+        let mut added = added_with_monero();
+        added.pools[0]["soloCoinbasePayout"] = json!(true);
+        assert_eq!(min_payments(&added, "monero").len(), 1);
+    }
+
+    #[test]
+    fn a_mining_port_moves_and_keeps_its_settings_and_its_place() {
+        let mut added = added_with_monero();
+        let before = added.clone();
+        // Nothing asked, or the numbers in place: nothing moves.
+        assert_eq!(
+            set_ports(&mut added, "monero", &form(&[]), &[]).unwrap(),
+            (Vec::new(), Vec::new())
+        );
+        let same = form(&[
+            (&port_field("xmr-solo", "3082"), "3082"),
+            (&port_field("xmr-pplns", "3092"), "3092"),
+        ]);
+        assert!(set_ports(&mut added, "monero", &same, &[3082, 3092])
+            .unwrap()
+            .0
+            .is_empty());
+        assert_eq!(added, before);
+
+        let moved = form(&[
+            (&port_field("xmr-solo", "3082"), "3100"),
+            (&port_field("xmr-pplns", "3092"), "3092"),
+        ]);
+        let (lines, opened) = set_ports(&mut added, "monero", &moved, &[3082, 3092, 3333]).unwrap();
+        assert_eq!(
+            lines,
+            vec!["Pool xmr-solo : port de minage 3082 → 3100.".to_string()]
+        );
+        assert_eq!(opened, vec![3100]);
+        let solo = |a: &Added| {
+            a.pools
+                .iter()
+                .find(|p| p["id"] == "xmr-solo")
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(
+            solo(&added)["ports"]["3100"],
+            solo(&before)["ports"]["3082"]
+        );
+        assert!(solo(&added)["ports"].get("3082").is_none());
+        let ports: Vec<String> = port_difficulties(&added, "monero")
+            .into_iter()
+            .map(|p| p.port)
+            .collect();
+        assert_eq!(ports, vec!["3100", "3092"]);
+    }
+
+    #[test]
+    fn a_port_that_is_taken_or_out_of_range_is_refused() {
+        let ask = |solo: &str, pplns: &str, taken: &[u16]| {
+            let mut added = added_with_monero();
+            let wanted = form(&[
+                (&port_field("xmr-solo", "3082"), solo),
+                (&port_field("xmr-pplns", "3092"), pplns),
+            ]);
+            let result = set_ports(&mut added, "monero", &wanted, taken);
+            if result.is_err() {
+                assert_eq!(added, added_with_monero(), "a refused form changes nothing");
+            }
+            result
+        };
+        assert!(ask("3333", "3092", &[3333])
+            .unwrap_err()
+            .contains("déjà pris"));
+        assert!(ask("3100", "3100", &[]).unwrap_err().contains("deux pools"));
+        assert!(ask("3092", "3092", &[]).unwrap_err().contains("deux pools"));
+        for bad in ["80", "1023", "65536", "abc", ""] {
+            assert!(
+                ask(bad, "3092", &[]).unwrap_err().contains("invalide"),
+                "{bad}"
+            );
+        }
+        assert!(ask("1024", "65535", &[]).is_ok());
     }
 
     /// Monero added from the page, next to a Litecoin pool that must never be touched.

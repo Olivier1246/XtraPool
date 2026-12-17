@@ -718,7 +718,7 @@ pub fn address_kind(address: &str, script_hex: &str) -> Option<AddressKind> {
     None
 }
 
-fn rpc_error(reply: &Value) -> (Option<i64>, String) {
+pub fn rpc_error(reply: &Value) -> (Option<i64>, String) {
     let error = reply.get("error").cloned().unwrap_or(Value::Null);
     (
         error.get("code").and_then(Value::as_i64),
@@ -885,6 +885,30 @@ pub async fn monero_wallet_address(wallet: &WalletAccess) -> Result<String, Stri
         Err((_, message)) => Err(format!(
             "{what} : {message} (un portefeuille doit être ouvert par ce service)"
         )),
+    }
+}
+
+/// What the wallet opened by the wallet service can spend now, in its smallest unit.
+/// A read: nothing is signed nor sent.
+pub async fn monero_unlocked_balance(wallet: &WalletAccess) -> Result<f64, String> {
+    let what = "service de portefeuille";
+    match monero_call(
+        &wallet.host,
+        wallet.port,
+        false,
+        what,
+        "get_balance",
+        r#"{"account_index":0}"#,
+    )
+    .await?
+    {
+        Ok(result) => result
+            .get("unlocked_balance")
+            .and_then(Value::as_f64)
+            .ok_or(format!(
+                "{what} : il ne donne pas le solde de son portefeuille"
+            )),
+        Err((_, message)) => Err(format!("{what} : {message}")),
     }
 }
 
