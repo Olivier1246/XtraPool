@@ -19,13 +19,15 @@ sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168
 
 | Étape | Ce que fait le script |
 | --- | --- |
-| Paquets | nginx, PostgreSQL, .NET 10, git, polkit (`polkitd`), outils de compilation et bibliothèques nécessaires à Miningcore (`apt`) |
+| Paquets | nginx, PostgreSQL, .NET 10, git, polkit (`polkitd`), `acl`, outils de compilation et bibliothèques nécessaires à Miningcore (`apt`) |
 | Rust | Installe rustup et cargo dans `/opt/rust` si cargo est absent, puis compile `xtrapool-admin` |
 | Miningcore | Récupère la copie de Miningcore propre à XtraPool (`Olivier1246/miningcore`, version `xtrapool-5` : le fork NINJAK1DD v0.4.0-rc.3, sa mise à jour de sécurité .NET de décembre 2026 et les ajouts de la pool, dont depuis `xtrapool-3` le crédit d'un bloc avant sa maturité depuis `xtrapool-4` la famille Zecnero, et depuis `xtrapool-5` la correction de l'envoi des travaux Zecnero), la compile dans `/opt/miningcore`, installe son unité systemd et crée son jeton d'administration |
 | Base de données | Crée le compte et la base `miningcore`, applique le schéma et le contrôle des paiements du fork (paiements suspendus au départ) |
 | Configuration de référence | Écrit `/etc/xtrapool-admin/config.base.json` : réglages généraux de Miningcore (valeurs de l'exemple du fork, journaux et état dans les dossiers de l'unité systemd, accès à la base créée) et **aucune monnaie** |
 | Comptes et dossiers | Ceux du point 2 |
 | Administration | Programme, réglages (`admin.json`), compte PostgreSQL en lecture seule, unité systemd, règle polkit, puis contrôle auprès de polkit que le compte du service a bien le droit de redémarrer Miningcore (rien n'est redémarré par ce contrôle) |
+| Compte des paiements | Crée une fois le compte PostgreSQL `xtrapool_admin_pay`, qui ne peut que suspendre et reprendre les paiements, et l'ajoute à `admin.json` (`payout_database`). Aussi lors d'une mise à jour, sur une installation qui ne l'a pas |
+| Journal de Miningcore | Donne au compte du service la lecture de `/var/log/miningcore` et de ses fichiers `.log` (entrée de contrôle d'accès, paquet `acl`), pour la page « Miningcore ». À chaque passage |
 | Certificat des ports chiffrés | Crée une fois, s'il manque, le certificat privé des ports de minage chiffrés (`/var/lib/xtrapool-admin/miningcore/stratum-tls.pfx`, valable 10 ans) et son empreinte. Aussi lors d'une mise à jour. Les ports chiffrés s'ouvrent ensuite par monnaie depuis la page |
 | Site et nginx | Fichiers du site, configuration nginx adaptée au nom donné, certificat privé avec `--self-signed` |
 
@@ -41,7 +43,7 @@ Options : `--host` (obligatoire), `--self-signed`, `--behind-proxy` (voir « Der
 - **Les nœuds des monnaies** : à installer à part, sur cette machine ou une autre.
 - Pare-feu (dont l'ouverture des ports de minage, chiffrés ou non), sauvegardes, supervision, certificat public.
 
-**Les paiements sont suspendus à l'installation** (réglage d'origine du fork) : les blocs sont crédités aux mineurs, mais rien n'est payé tant qu'un administrateur ne les a pas repris. La reprise se fait une fois, vaut pour toutes les monnaies et reste en place après un redémarrage ou une mise à jour :
+**Les paiements sont suspendus à l'installation** (réglage d'origine du fork) : les blocs sont crédités aux mineurs, mais rien n'est payé tant qu'un administrateur ne les a pas repris. La reprise se fait une fois, vaut pour toutes les monnaies et reste en place après un redémarrage ou une mise à jour. **Depuis le 17/12/2026 elle se fait depuis l'administration** : page « Miningcore », « Reprendre les paiements », avec un motif et le mot de passe administrateur (essayé sur le laboratoire, pas encore sur un serveur). Au terminal, comme avant :
 
 ```bash
 sudo -u postgres psql -X -d miningcore -c "select * from miningcore_payout_control.state"
@@ -146,7 +148,7 @@ sudo installation/install.sh
 
 Sans `--host` sur une machine déjà installée, le script fait une mise à jour : il reprend le nom du site dans la configuration nginx en place et le nom de la base dans `admin.json`, recompile `xtrapool-admin`, remplace le programme et les fichiers du site, puis redémarre le service d'administration et vérifie qu'il répond. S'il ne répond pas, les dernières lignes de son journal sont affichées.
 
-- Aucun réglage n'est touché : `admin.json`, la configuration de référence, la configuration nginx, le certificat, les monnaies ajoutées depuis la page et la base restent tels quels.
+- Aucun réglage n'est touché, à une exception près : le compte des paiements est ajouté à `admin.json` s'il n'y est pas (voir le tableau du script). `admin.json`, la configuration de référence, la configuration nginx, le certificat, les monnaies ajoutées depuis la page et la base restent tels quels.
 - **Miningcore n'est ni recompilé ni redémarré** : les mineurs ne sont pas déconnectés. Seule la session de l'administrateur est fermée (il faut se reconnecter à `/admin/`).
 - Si la configuration de référence manque (installation faite avec une version du script antérieure au 08/12/2026 au soir), elle est créée à ce moment-là, sans monnaie.
 - Le Miningcore déjà installé est gardé tel quel. S'il ne vient pas de la version que le script propose, le script le signale et indique l'option pour le remplacer (voir ci-dessous).
@@ -230,7 +232,7 @@ Non essayé sur le laboratoire : tout ce qui passe par systemd (démarrage des s
 | --- | --- | --- | --- |
 | `/etc/miningcore/` | `root:miningcore` | 0750 | Disposition du fork, inchangée |
 | `/etc/miningcore/config.json` | lien | — | Lien vers le fichier écrit par l'administration |
-| `/var/lib/miningcore/`, `/var/log/miningcore/` | `miningcore:miningcore` | 0750 | État et journaux de Miningcore |
+| `/var/lib/miningcore/`, `/var/log/miningcore/` | `miningcore:miningcore` | 0750 | État et journaux de Miningcore. Le compte `xtrapool-admin` a en plus la lecture du dossier des journaux et de ses fichiers `.log` (entrée de contrôle d'accès) |
 | `/etc/xtrapool-admin/` | `root:xtrapool-admin` | 0750 | Réglages du service |
 | `/etc/xtrapool-admin/admin.json` | `root:xtrapool-admin` | 0640 | Réglages, hachage du mot de passe, compte de base en lecture seule |
 | `/etc/xtrapool-admin/config.base.json` | `root:xtrapool-admin` | 0640 | Configuration Miningcore de référence (contient des mots de passe) |
@@ -304,7 +306,9 @@ sudo -u postgres psql -d miningcore -v ON_ERROR_STOP=1 \
 
 Le même mot de passe se reporte dans `admin.json`, bloc `database`. Le script peut être relancé sans dommage.
 
-Vérifié : le compte lit `blocks` et `balances` ; lecture refusée sur `shares`, `payments`, `minerstats`, `poolstats`, `miner_settings` ; écriture, création de table et accès au contrôle des paiements refusés, y compris après avoir levé le mode lecture seule de la session. Le tableau de bord affiche bien l'état d'extinction d'une monnaie avec ce compte.
+Un second compte, `xtrapool_admin_pay` (`postgres/admin_payout_role.sql`), sert à suspendre et reprendre les paiements depuis la page. Vérifié sur le laboratoire le 17/12/2026 : il lit le contrôle des paiements et appelle `set_paused` ; lecture de `balances`, clôture d'un lot (`reconcile_batch`) et écriture directe de l'état refusées.
+
+Vérifié pour le compte en lecture seule : le compte lit `blocks` et `balances` ; lecture refusée sur `shares`, `payments`, `minerstats`, `poolstats`, `miner_settings` ; écriture, création de table et accès au contrôle des paiements refusés, y compris après avoir levé le mode lecture seule de la session. Le tableau de bord affiche bien l'état d'extinction d'une monnaie avec ce compte.
 
 ## 5. xtrapool-admin
 
@@ -398,6 +402,7 @@ Reste à constater sur ce serveur : un bloc trouvé et les paiements, pour chaqu
 ## 9. Non testé
 
 - Lignes IPv6 de nginx (`listen [::]`).
+- Le compte des paiements et le droit de lecture du journal, posés par le script sur un serveur réel : essayés le 17/12/2026 sur le laboratoire, ces deux étapes jouées seules (pas le script entier). Non constaté : que le droit de lecture reste en place quand systemd redémarre Miningcore.
 - Obtention et renouvellement d'un vrai certificat ; l'emplacement prévu pour le défi HTTP n'a pas été essayé.
 - Ubuntu 26.04 : nginx et polkit y fonctionnent avec ces fichiers d'après l'installation du point 8 bis, mais leurs versions n'ont pas été relevées. polkit 124 est présent sur Ubuntu 24.04.
 - Pare-feu, sauvegardes, supervision : non traités, ils dépendent de l'hébergement.
@@ -420,3 +425,4 @@ La configuration nginx traite ce point : une seule copie de `/api/pools` pour to
 | `systemd/xtrapool-admin.service` | Unité du service d'administration |
 | `polkit/50-xtrapool-admin.rules` | Droit de redémarrer Miningcore |
 | `postgres/admin_readonly_role.sql` | Compte PostgreSQL en lecture seule |
+| `postgres/admin_payout_role.sql` | Compte PostgreSQL qui suspend et reprend les paiements |

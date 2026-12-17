@@ -451,6 +451,8 @@ sudo -u postgres psql -X -d miningcore -c "SELECT miningcore_payout_control.set_
 sudo -u postgres psql -X -d miningcore -c "select * from miningcore_payout_control.state"
 ```
 
+Depuis le 17/12/2026, la même reprise se fait depuis l'administration, sans terminal : page « Miningcore », « Reprendre les paiements », avec un motif et le mot de passe administrateur. Essayé sur le laboratoire, pas encore sur un serveur.
+
 Attendu : `paused = f`, et `revision` augmentée de 1.
 
 - **La reprise vaut pour toutes les monnaies de la pool**, pas seulement Zecnero : c'est un réglage de la base, commun à toutes les pools.

@@ -403,6 +403,22 @@ pub async fn wallet_addresses(host: &str, port: u16, service: &str) -> Result<Ve
         .collect())
 }
 
+/// What the wallet held by the wallet service can spend now, in sompi (`GetBalance`,
+/// field 1 of its answer; field 2 is what still waits for confirmations). A read.
+pub async fn wallet_available(host: &str, port: u16, service: &str) -> Result<u64, String> {
+    let raw = ask_wallet(host, port, service, "GetBalance", &[])
+        .await
+        .map_err(|e| explain(WALLET, host, port, service, e))?;
+    let reply = fields(&raw).map_err(|e| format!("{WALLET} : réponse illisible ({e})"))?;
+    Ok(reply
+        .iter()
+        .find_map(|(n, f)| match f {
+            Field::Varint(v) if *n == 1 => Some(*v),
+            _ => None,
+        })
+        .unwrap_or(0))
+}
+
 /// Version of the wallet service; empty when it does not know the question.
 pub async fn wallet_version(host: &str, port: u16, service: &str) -> String {
     match ask_wallet(host, port, service, "GetVersion", &[]).await {
