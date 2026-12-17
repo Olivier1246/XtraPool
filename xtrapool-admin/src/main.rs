@@ -139,6 +139,8 @@ button.warn{background:transparent;color:var(--warn);border-color:var(--warn)} b
 h1 .badge{width:2.75rem;height:2.75rem;font-size:.75rem;vertical-align:middle;margin-right:.5rem}
 fieldset{border:1px solid var(--line);border-radius:10px;margin:1rem 0;padding:.4rem 1.1rem .8rem;background:var(--panel)} legend{padding:0 .4rem;font-weight:600}
 form.node{border-top:1px solid var(--line);margin-top:1.5rem;padding-top:.2rem}
+table.edit{table-layout:fixed} table.edit td,table.edit th{vertical-align:top;padding:.75rem .6rem} table.edit button{width:100%;padding:.4rem .5rem} .cell{display:flex;flex-direction:column;gap:.5rem} label.cap{display:flex;flex-direction:column;gap:.2rem;font-size:.75rem} label.cap input[type=text],label.cap input[type=password]{width:100%;min-width:0;margin-top:0;font-size:.9rem;min-height:2.5rem;padding:.35rem .55rem} label.cap.check{flex-direction:row;align-items:center;gap:.45rem;min-height:2.5rem;font-size:.85rem;color:var(--ink)} .seen{margin-top:.6rem;font-weight:400;font-size:.85rem}
+details.card summary{cursor:pointer;font-weight:600}
 .log{background:#0b0f14;border:1px solid var(--line);border-radius:10px;padding:.9rem 1rem;font:.8rem/1.7 var(--mono);overflow-x:auto} .log div{white-space:pre-wrap;overflow-wrap:anywhere} .log .W{color:var(--warn)} .log .E,.log .F{color:var(--bad)}
 @media (max-width:40rem){.side{max-width:none;border-right:0;border-bottom:1px solid var(--line)} main{padding:1.25rem 1rem 2rem}}"#;
 
@@ -1234,6 +1236,9 @@ async fn apply(
     outcome_page(&outcome)
 }
 
+/// The access to the node and to the wallet of every coin, as one list. Each line is its
+/// own form: its fields name it through their `form` attribute, so that a line is
+/// checked and applied alone.
 async fn nodes_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Response {
     let Some(csrf) = session_csrf(&app, &headers) else {
         return Redirect::to("/admin/login").into_response();
@@ -1251,11 +1256,17 @@ async fn nodes_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Re
     };
     // Without Miningcore's list, the family is read from the shape of the pools alone.
     let defs = coins::load_coin_defs(&app.settings).unwrap_or_default();
-    let mut forms = String::new();
+    let served = live::pools(&app.settings).await;
+    let empty = BTreeMap::new();
+    let live_pools = served.as_ref().unwrap_or(&empty);
+    let no_ledger = live::Ledger::default();
+    let mut rows = String::new();
     for coin in &view.model.coins {
         let node = nodes::read_node(&view.base, &view.model, coin).unwrap_or_default();
         let family = family_for(&defs, coin, &node);
         let pools: Vec<&str> = view.model.pools_of(coin).map(|p| p.id.as_str()).collect();
+        let label = app.settings.label(&view.model, coin);
+        let form_id = format!("n-{}", esc(coin));
         let port = |port: u16| {
             if port == 0 {
                 String::new()
@@ -1263,81 +1274,128 @@ async fn nodes_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Re
                 port.to_string()
             }
         };
-        let fields = match &node.wallet {
-            Some(wallet) if family == Family::Zecnero => format!(
-                r#"<p><label>Adresse du nœud (nom ou adresse IP)<br><input type="text" name="host" value="{host}" required maxlength="253"></label></p>
-<p><label>Port RPC du nœud<br><input type="text" name="port" value="{port}" required inputmode="numeric" maxlength="5"></label></p>
-<p><label>Adresse du service de portefeuille<br><input type="text" name="wallet_host" value="{wallet_host}" required maxlength="253"></label></p>
-<p><label>Port du service de portefeuille<br><input type="text" name="wallet_port" value="{wallet_port}" required inputmode="numeric" maxlength="5"></label></p>
-<p><label>Jeton du service de portefeuille<br><input type="password" name="wallet_token" placeholder="inchangé si laissé vide" maxlength="256" autocomplete="new-password"></label></p>
-<p class="muted">Zecnero : le nœud est joint sans identifiant (<code>enable_cookie_auth = false</code>), le service de portefeuille avec son jeton. Les deux ports ne doivent être joignables que par ce serveur.</p>"#,
-                host = esc(&node.host),
-                port = port(node.port),
-                wallet_host = esc(&wallet.host),
-                wallet_port = port(wallet.port),
-            ),
-            Some(wallet) if family == Family::Kaspa => format!(
-                r#"<p><label>Adresse du nœud (nom ou adresse IP)<br><input type="text" name="host" value="{host}" required maxlength="253"></label></p>
-<p><label>Port gRPC du nœud<br><input type="text" name="port" value="{port}" required inputmode="numeric" maxlength="5"></label></p>
-<p><label>Adresse du service de portefeuille<br><input type="text" name="wallet_host" value="{wallet_host}" required maxlength="253"></label></p>
-<p><label>Port du service de portefeuille<br><input type="text" name="wallet_port" value="{wallet_port}" required inputmode="numeric" maxlength="5"></label></p>
-<p><label>Mot de passe du portefeuille<br><input type="password" name="wallet_password" placeholder="inchangé si laissé vide" maxlength="256" autocomplete="new-password"></label></p>
-<p class="muted">Famille Kaspa : ni identifiant ni mot de passe pour joindre les deux programmes (voir la note en haut de page).</p>"#,
-                host = esc(&node.host),
-                port = port(node.port),
-                wallet_host = esc(&wallet.host),
-                wallet_port = port(wallet.port),
-            ),
-            Some(wallet) => format!(
-                r#"<p><label>Adresse du nœud (nom ou adresse IP)<br><input type="text" name="host" value="{host}" required maxlength="253"></label></p>
-<p><label>Port RPC du nœud<br><input type="text" name="port" value="{port}" required inputmode="numeric" maxlength="5"></label></p>
-<p><label class="row"><input type="checkbox" name="ssl" value="on"{ssl}> Connexion chiffrée (TLS) vers le nœud, certificat vérifié</label></p>
-<p><label>Adresse du service de portefeuille<br><input type="text" name="wallet_host" value="{wallet_host}" required maxlength="253"></label></p>
-<p><label>Port du service de portefeuille<br><input type="text" name="wallet_port" value="{wallet_port}" required inputmode="numeric" maxlength="5"></label></p>
-<p class="muted">Famille Monero : ni identifiant ni mot de passe (voir la note en haut de page).</p>"#,
-                host = esc(&node.host),
-                port = port(node.port),
-                ssl = if node.ssl { " checked" } else { "" },
-                wallet_host = esc(&wallet.host),
-                wallet_port = port(wallet.port),
-            ),
-            None => format!(
-                r#"<p><label>Adresse du nœud (nom ou adresse IP)<br><input type="text" name="host" value="{host}" required maxlength="253"></label></p>
-<p><label>Port RPC<br><input type="text" name="port" value="{port}" required inputmode="numeric" maxlength="5"></label></p>
-<p><label>Identifiant RPC<br><input type="text" name="user" value="{user}" required maxlength="128" autocomplete="off"></label></p>
-<p><label>Mot de passe RPC<br><input type="password" name="password" placeholder="inchangé si laissé vide" maxlength="256" autocomplete="new-password"></label></p>
-<p><label class="row"><input type="checkbox" name="ssl" value="on"{ssl}> Connexion chiffrée (TLS), certificat vérifié</label></p>
-<p><label>Annonce des blocs par ZMQ (facultatif)<br><input type="text" name="zmq" value="{zmq}" placeholder="tcp://adresse:port" maxlength="270"></label></p>"#,
-                host = esc(&node.host),
-                port = port(node.port),
-                user = esc(&node.user),
-                ssl = if node.ssl { " checked" } else { "" },
-                zmq = esc(node.zmq.as_deref().unwrap_or_default()),
+        // One field of the line: a caption, and an input tied to the form of the line.
+        let text = |caption: &str, name: &str, value: &str, extra: &str| {
+            format!(
+                r#"<label class="cap">{caption}<input type="text" form="{form_id}" name="{name}" value="{value}" {extra}></label>"#
+            )
+        };
+        let secret = |caption: &str, name: &str| {
+            format!(
+                r#"<label class="cap">{caption}<input type="password" form="{form_id}" name="{name}" placeholder="inchangé si vide" maxlength="256" autocomplete="new-password"></label>"#
+            )
+        };
+        let tls = |caption: &str| {
+            format!(
+                r#"<label class="cap check"><input type="checkbox" form="{form_id}" name="ssl" value="on"{}> {caption}</label>"#,
+                if node.ssl { " checked" } else { "" }
+            )
+        };
+        let host_extra = r#"required maxlength="253""#;
+        let port_extra = r#"required inputmode="numeric" maxlength="5" class="num""#;
+        let node_port_caption = if family == Family::Kaspa {
+            "Port gRPC"
+        } else {
+            "Port RPC"
+        };
+        let node_cell = format!(
+            "{}{}",
+            text("Adresse (nom ou IP)", "host", &esc(&node.host), host_extra),
+            text(node_port_caption, "port", &port(node.port), port_extra),
+        );
+        let (login_cell, wallet_cell, options_cell) = match &node.wallet {
+            Some(wallet) => {
+                let wallet_secret = match family {
+                    Family::Zecnero => secret("Jeton du service", "wallet_token"),
+                    Family::Kaspa => secret("Mot de passe du portefeuille", "wallet_password"),
+                    _ => String::new(),
+                };
+                (
+                    r#"<span class="muted">Sans identifiant : joignable par ce serveur seulement</span>"#.to_string(),
+                    format!(
+                        "{}{}{wallet_secret}",
+                        text("Adresse (nom ou IP)", "wallet_host", &esc(&wallet.host), host_extra),
+                        text("Port", "wallet_port", &port(wallet.port), port_extra),
+                    ),
+                    if family == Family::Cryptonote {
+                        tls("Nœud en TLS")
+                    } else {
+                        r#"<span class="muted">—</span>"#.to_string()
+                    },
+                )
+            }
+            None => (
+                format!(
+                    "{}{}",
+                    text(
+                        "Identifiant RPC",
+                        "user",
+                        &esc(&node.user),
+                        r#"required maxlength="128" autocomplete="off""#
+                    ),
+                    secret("Mot de passe RPC", "password"),
+                ),
+                r#"<span class="muted">Celui du nœud</span>"#.to_string(),
+                format!(
+                    "{}{}",
+                    tls("Connexion chiffrée (TLS)"),
+                    text(
+                        "Annonce des blocs par ZMQ",
+                        "zmq",
+                        &esc(node.zmq.as_deref().unwrap_or_default()),
+                        r#"placeholder="tcp://adresse:port" maxlength="270""#
+                    ),
+                ),
             ),
         };
-        forms.push_str(&format!(
-            r#"<form method="post" action="/admin/nodes" class="node">
-<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="coin" value="{coin}">
-<h2>{label}</h2><p class="muted">Pools concernées : {pools}</p>
-{fields}
-<p class="row"><button type="submit">Vérifier et appliquer</button></p></form>"#,
+        let figures = coin_live(&view.model, coin, live_pools, &no_ledger);
+        let seen = if view.state.coins[coin] != CoinState::On {
+            format!(
+                r#"<span class="muted">{}</span>"#,
+                view.state.coins[coin].label_fr()
+            )
+        } else if served.is_err() {
+            r#"<span class="muted">Miningcore ne répond pas</span>"#.to_string()
+        } else if figures.served < figures.pools {
+            format!(
+                r#"<span class="bad-t">{} pool(s) sur {} servie(s)</span>"#,
+                figures.served, figures.pools
+            )
+        } else {
+            format!(
+                r#"<span class="{}">{} pair(s)</span><div class="muted num">hauteur {}</div>"#,
+                if figures.peers == 0 { "warn-t" } else { "ok-t" },
+                figures.peers,
+                live::count_text(figures.height)
+            )
+        };
+        rows.push_str(&format!(
+            r#"<tr><th scope="row"><div class="coin">{badge}<div>{label}<small>{pools}</small></div></div><div class="seen">{seen}</div></th>
+<td><div class="cell">{node_cell}</div></td><td><div class="cell">{login_cell}</div></td><td><div class="cell">{wallet_cell}</div></td><td><div class="cell">{options_cell}</div></td>
+<td><form id="{form_id}" method="post" action="/admin/nodes"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="coin" value="{coin}"><button type="submit">Appliquer</button></form></td></tr>"#,
+            badge = badge(coin, &symbol_of(&defs, coin)),
+            label = esc(&label),
+            pools = esc(&pools.join(" · ")),
+            csrf = esc(&csrf),
             coin = esc(coin),
-            label = esc(&app.settings.label(&view.model, coin)),
-            pools = esc(&pools.join(", ")),
         ));
     }
+    let list = if rows.is_empty() {
+        r#"<div class="note">Aucune monnaie n'est encore déclarée.</div>"#.to_string()
+    } else {
+        format!(
+            r#"<div class="scroll"><table class="edit" style="min-width:58rem"><thead><tr><th scope="col" style="width:16%">Monnaie</th><th scope="col" style="width:18%">Nœud</th><th scope="col" style="width:18%">Identification</th><th scope="col" style="width:18%">Portefeuille</th><th scope="col" style="width:18%">Options</th><th scope="col" style="width:12%"><br></th></tr></thead><tbody>{rows}</tbody></table></div>"#
+        )
+    };
     let body = format!(
-        r#"<header><h1>Accès aux nœuds</h1><p><a href="/admin/">Retour</a></p></header>
-<div class="note">Pour Bitcoin, Litecoin et Dogecoin, le portefeuille de la pool est celui du nœud : ce réglage vaut pour les deux.
-Le mot de passe enregistré n'est jamais affiché.<br>
-Pour Monero et sa famille, le portefeuille est un service à part, et ni lui ni le nœud ne peuvent être protégés par leur option <code>--rpc-login</code> : Miningcore ne sait pas s'y identifier. Ils ne doivent être joignables que par ce serveur.<br>
-Pour Kaspa et sa famille, le portefeuille est aussi un service à part ; Miningcore joint les deux programmes sans identifiant, et envoie le mot de passe du portefeuille au service de portefeuille à chaque paiement. Ils ne doivent être joignables que par ce serveur.<br>
-Pour Zecnero, le portefeuille est aussi un service à part (<code>zecnero-wallet serve</code>) ; Miningcore joint le nœud sans identifiant et le service de portefeuille avec son jeton, qui n'est jamais affiché. Le port du nœud permet de l'arrêter, le service de portefeuille peut dépenser les fonds de la pool : ils ne doivent être joignables que par ce serveur.<br>
-« Vérifier et appliquer » interroge d'abord le nœud ; s'il ne répond pas, rien n'est changé.
-Sinon Miningcore est redémarré, ce qui <strong>déconnecte tous les mineurs, de quelques secondes à une minute environ</strong>, puis contrôlé ; en cas d'échec, l'accès précédent est rétabli.
-Avec une connexion chiffrée, le certificat du nœud doit être reconnu par ce serveur.</div>
-<style>form.node{{border-top:1px solid #8885;margin-top:1.5rem;padding-top:.2rem}}</style>
-{forms}"#
+        r#"<header><div><h1>Accès aux nœuds</h1><p class="muted">Où Miningcore joint le nœud et le portefeuille de chaque monnaie. Chaque ligne se modifie et s'applique seule. Les mots de passe et les jetons ne sont jamais affichés : un champ laissé vide garde celui en place.</p></div></header>
+<div class="note warn"><strong class="warn-t">« Appliquer » interroge d'abord le nœud et le portefeuille de la ligne.</strong> S'ils ne répondent pas, rien n'est changé et aucun mineur n'est coupé. Sinon Miningcore est redémarré, ce qui déconnecte tous les mineurs, de quelques secondes à une minute environ ; en cas d'échec, l'accès précédent est rétabli. Saisie identique : rien n'est redémarré.</div>
+{list}
+<details class="card"><summary>Ce qu'il faut savoir par famille de monnaie</summary>
+<p class="muted"><strong>Bitcoin, Litecoin, Dogecoin et leurs familles.</strong> Le portefeuille de la pool est celui du nœud : le réglage vaut pour les deux. Avec une connexion chiffrée, le certificat du nœud doit être reconnu par ce serveur.</p>
+<p class="muted"><strong>Monero et sa famille.</strong> Le portefeuille est un service à part, et ni lui ni le nœud ne peuvent être protégés par leur option <code>--rpc-login</code> : Miningcore ne sait pas s'y identifier. Ils ne doivent être joignables que par ce serveur.</p>
+<p class="muted"><strong>Kaspa et sa famille.</strong> Le portefeuille est aussi un service à part ; Miningcore joint les deux programmes sans identifiant, et envoie le mot de passe du portefeuille au service de portefeuille à chaque paiement. Ils ne doivent être joignables que par ce serveur. Les noms des services gRPC ne se changent pas ici.</p>
+<p class="muted"><strong>Zecnero.</strong> Le portefeuille est un service à part (<code>zecnero-wallet serve</code>) ; Miningcore joint le nœud sans identifiant (<code>enable_cookie_auth = false</code>) et le service de portefeuille avec son jeton. Le port du nœud permet de l'arrêter, le service de portefeuille peut dépenser les fonds de la pool : ils ne doivent être joignables que par ce serveur.</p></details>"#
     );
     page("Accès aux nœuds", &body).into_response()
 }
