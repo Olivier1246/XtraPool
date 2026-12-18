@@ -2748,6 +2748,21 @@ async fn coin_edit_page(
         )),
         Err(e) => money.push_str(&format!(r#"<p class="muted">{}</p>"#, esc(&e))),
     }
+    if coins::tx_fees_choice_offered(&defs, &added, &coin) {
+        money.push_str(&format!(
+            r#"<input type="hidden" name="{form}" value="1">
+<p><label><input type="checkbox" name="{name}"{checked}> Faire payer aux mineurs les frais des transactions de paiement</label></p>
+<p class="muted">Décochée, la pool paie ces frais : son portefeuille doit garder une réserve en plus des sommes dues, et avec des frais de pool à 0 % les paiements sont refusés faute de fonds.<br>
+Cochée, Miningcore demande au portefeuille de retirer les frais de chaque transaction de paiement des montants envoyés, à parts égales entre ses destinataires : un mineur reçoit son solde moins sa part des frais, et le site affiche comme payé le solde entier. Le solo direct n'est pas concerné : le bloc y paie le mineur sans transaction de paiement.</p>"#,
+            form = coins::TX_FEES_FORM_FIELD,
+            name = coins::MINERS_PAY_TX_FEES_FIELD,
+            checked = if coins::miners_pay_tx_fees(&added, &coin) {
+                " checked"
+            } else {
+                ""
+            },
+        ));
+    }
 
     // Ports and difficulties: one row per clear port.
     let mut port_rows = String::new();
@@ -3054,6 +3069,21 @@ async fn coin_difficulty_save(
             }
             changed.extend(lines);
         }
+    }
+    // Who pays the fees of payout transactions, when the form carries the choice (a page
+    // opened before this version does not).
+    if form.contains_key(coins::TX_FEES_FORM_FIELD) {
+        if !coins::tx_fees_choice_offered(&defs, &added, &coin) {
+            return refused("Le choix de qui paie les frais des transactions de paiement ne se règle pas pour cette monnaie. Rien n'a été changé.");
+        }
+        let wanted = form
+            .get(coins::MINERS_PAY_TX_FEES_FIELD)
+            .is_some_and(|v| v == "on");
+        changed.extend(coins::set_miners_pay_tx_fees(
+            &mut wanted_added,
+            &coin,
+            wanted,
+        ));
     }
     if coins::family_of(&defs, &coin) == Family::Zecnero {
         match coins::set_zecnero_confirmations(&mut wanted_added, &coin, &form) {
