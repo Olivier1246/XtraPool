@@ -173,7 +173,9 @@ Script `outils-labo/ui_lataris_check.py`, Chrome sans affichage : 34 contrôles 
 | `external.json` vide | Aucune ligne Lataris, compteurs comme avant, `#lataris` répond « Coin unavailable », aucune erreur de console |
 | `ltr-pool` redémarrée | Compteurs de `/stats` à zéro, dix derniers blocs toujours listés |
 
-Non essayé : le réseau principal (valeurs réelles, grands nombres) ; le serveur d'Olivier ; un autre navigateur que Chrome ; `ui_site_check.py` et les autres scripts de contrôle du site, non relancés sur cette version (ils demandent le laboratoire Bitcoin).
+Constaté sur le serveur d'Olivier le 18/12/2026 : `https://xtrapool.net/lataris/stats` renvoie le document de `ltr-pool` (réseau principal, un bloc trouvé à la hauteur 5 868, 5 LTR) et `external.json` déclare Lataris, port 3341. Les pages elles-mêmes n'ont pas été rapportées.
+
+Non essayé : les pages avec les valeurs du réseau principal (grands nombres) ; un autre navigateur que Chrome ; `ui_site_check.py` et les autres scripts de contrôle du site, non relancés sur cette version (ils demandent le laboratoire Bitcoin).
 
 ## Installation
 
