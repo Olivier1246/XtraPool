@@ -224,7 +224,9 @@ Essayé sur le laboratoire, par le lanceur de cette partie du script, sans syste
 | `ltr-payout.sh` réel (deux lots payés), registre lu et journal envoyé par ce script | Copie reçue, 0 transaction signée dedans, lisible par le service, paiements affichés sur le site |
 | `/lataris/miner/…` et `/lataris/pool` par nginx | 200 ; `POST` : 403 ; adresse mal formée : 400 ; autres chemins : 404 ; 120 demandes d'un coup : 43 servies, 77 en 429 ; copie de 5 secondes |
 
-**Non essayé : l'unité systemd et son chargement de l'identifiant (`LoadCredential`), la clé à travers un vrai serveur SSH (le laboratoire n'en a pas : le script a été lancé directement sous le compte), le script entier, le serveur d'Olivier.**
+Sur le laboratoire, n'avaient pas été essayés : l'unité systemd et son chargement de l'identifiant (`LoadCredential`), la clé à travers un vrai serveur SSH (le script a été lancé directement sous le compte), le script entier.
+
+**Constaté sur le serveur d'Olivier le 18/12/2026**, d'après ses sorties : après `git pull` et `sudo installation/install.sh`, `/lataris/stats` et `external.json` sont servis par `https://xtrapool.net/` ; le service `xtrapool-ltr` répond, lit le registre et joint le nœud (`"nodeAnswers":true`) ; depuis le conteneur du nœud, la clé SSH lit toujours le registre et dépose la copie du journal des paiements. Détail : `xtrapool-ltr/README.md`.
 
 ### Mettre à jour Miningcore
 

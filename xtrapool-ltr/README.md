@@ -61,4 +61,17 @@ Programmes Lataris officiels 0.1.1, réseau privé regtest (maturité de 100 blo
 | `POST`, adresse mal formée, chemin inconnu | 405, 400, 404 |
 | Lancé sous son propre compte, avec le seul groupe `lataris-pool` en plus | Lit le registre (mode 640) et la copie des paiements |
 
-Non essayé : l'unité systemd (syntaxe relue, jamais exécutée) ; le réseau principal et ses valeurs réelles ; plusieurs jours de marche ; un grand nombre d'adresses ; un registre de grande taille.
+## Constats réels (18/12/2026)
+
+D'après les sorties envoyées par Olivier, sur le serveur de la pool (Ubuntu 26.04) et le conteneur du nœud, réseau principal ; Claude n'a accès ni à l'un ni à l'autre.
+
+| Constat | Détail |
+| --- | --- |
+| Installation par `install.sh`, service lancé par systemd avec l'unité du dépôt | `/pool` répond sur `127.0.0.1:4102` |
+| Identifiant du nœud chargé par systemd (`LoadCredential`), nœud joint par le tunnel | `"nodeAnswers":true`, hauteur 5 931 |
+| Registre lu sous le compte `xtrapool-ltr` | `"ledgerRead":true`, 2 blocs de la pool |
+| Puissance du réseau | 1 171 208 H/s : travail de 60 blocs trouvés en 3 561 secondes. L'estimation par la difficulté (71 988 116 hachages par bloc ÷ 60 s, relevée plus tôt le même jour) donnait 1,2 MH/s |
+| Clé SSH du registre, passée par `xtrapool-ltr-gate`, à travers le vrai serveur SSH | Le registre se lit toujours depuis le conteneur (572 lignes) |
+| `ltr-payout.sh` dans le conteneur, avec `JOURNAL_PUSH_CMD` | `copie du journal des paiements envoyee au serveur de la pool` |
+
+Non constaté à cette date : la page « My miner » dans le navigateur d'Olivier ; un paiement réel affiché (le premier bloc de la pool, 5 868, n'est dépensable qu'à la hauteur 6 867) ; plusieurs jours de marche ; un grand nombre d'adresses ; un registre de grande taille.
