@@ -81,7 +81,7 @@ Calcul : `hashrate × 86 400 ÷ (difficulté × 2³²)` donne le nombre moyen de
 | `site.json` | Nom de la pool, monnaies affichées, mode de minage de chaque pool, nom d'hôte de connexion | le service d'administration |
 | `/api/...` | Statistiques, historique, blocs, paiements, mineurs | Miningcore (API publique, lecture seule) |
 
-Le site ne lit que ces deux sources, sur sa propre adresse. Il se met à jour toutes les 30 secondes ; la mise à jour est sautée pendant qu'un champ de la page est en cours de saisie.
+Le site lit ces deux sources, sur sa propre adresse, plus deux autres là où une pool tourne à côté de Miningcore (voir « Lataris »). Il se met à jour toutes les 30 secondes ; la mise à jour est sautée pendant qu'un champ de la page est en cours de saisie.
 
 Routes de l'API utilisées par les nouvelles parties :
 
@@ -102,9 +102,60 @@ Ce que `site.json` pilote, vérifié en test :
 - **Minage fusionné** : la page Litecoin donne le mot de passe `doge=YOUR_DOGE_ADDRESS` ; la page Dogecoin explique qu'elle se mine par la connexion Litecoin. Si Dogecoin est décochée, le mot de passe Litecoin redevient `x`.
 - **Bitcoin solo direct** : la page indique que le bloc paie directement le mineur et n'affiche ni paiement minimum ni liste de paiements.
 
+## Lataris : une pool à côté de Miningcore (18/12/2026)
+
+Lataris (LTR) a son propre protocole de pool et un seul mineur, `ltr-miner` : Miningcore ne la sert pas. Sur le serveur, elle est servie par `ltr-pool`, la pool de référence du projet Lataris (`Installer_pool_Lataris.md`). Le site l'affiche avec les autres monnaies, à partir de deux sources de plus :
+
+| Source | Contenu | Écrite par |
+| --- | --- | --- |
+| `external.json` | Les pools qui tournent à côté de Miningcore : nom, symbole, algorithme, port des mineurs, adresse de leurs statistiques sur le site, règle de paiement | `install.sh`, seulement s'il trouve le service `lataris-pool` ; vide (`{"pools":[]}`) partout ailleurs |
+| `/lataris/stats` | Le document `/stats` de `ltr-pool` : puissance estimée, mineurs connectés, parts, travail en cours, derniers blocs | `ltr-pool`, relayé par nginx en lecture seule |
+
+Ce que le site affiche pour Lataris :
+
+- **Accueil** : une ligne (algorithme RandomX-LTR, mode PPLNS, frais, puissance de la pool, puissance du réseau, mineurs). Elle compte dans les quatre compteurs : une monnaie, une pool ouverte, ses mineurs connectés, ses blocs trouvés. Ses derniers blocs entrent dans « Latest blocks found », avec l'état « accepted » (accepté par le nœud).
+- **Page `#lataris`** : huit indicateurs, la commande de connexion à copier, le lien vers la page de téléchargement de `ltr-miner` sur GitHub, les limites de cette pool, et les derniers blocs trouvés (hauteur, hash, récompense, ancienneté).
+
+D'où vient chaque valeur :
+
+| Valeur | Origine |
+| --- | --- |
+| Frais, puissance de la pool, mineurs, parts, hauteur du travail, récompense du bloc en cours, blocs | `/stats` de `ltr-pool` |
+| Puissance du réseau | **Estimation** : hachages attendus par bloc (`job.block_work`) ÷ 60 secondes, la durée visée d'un bloc. `ltr-pool` ne publie pas la puissance du réseau |
+| Port des mineurs | `LTR_POOL_PORT` de `/etc/lataris/pool.env`, lu par `install.sh` |
+| Nom d'hôte de la commande | `site.json`, comme pour les autres monnaies |
+| Version du mineur et lien GitHub | `ltr-pool --version` sur le serveur |
+| Connexions par adresse IP | 4, la valeur par défaut de `ltr-pool`, ou `--max-per-ip` de son unité systemd |
+| Paiement « once a day », 10 LTR, 1 000 blocs | Écrit en dur dans `install.sh` : c'est la règle de `Paiements_pool_Lataris.md`, le payeur tourne sur une autre machine et ne peut pas être lu depuis le serveur |
+
+Limites, dites sur la page elle-même :
+
+- pas de page « My miner » ni de calculateur pour Lataris : `ltr-pool` ne publie rien par adresse ;
+- pas de courbes : `ltr-pool` ne publie que des valeurs du moment ;
+- PPLNS seul, pas de port chiffré, quatre connexions par adresse IP ;
+- le compteur « Blocks found » repart de zéro quand `ltr-pool` redémarre (constaté) ; la liste des derniers blocs, elle, est relue dans son registre ;
+- pas de lien vers un explorateur de blocs ;
+- rien dans la page d'administration : ni case à décocher, ni réglage. Pour retirer Lataris du site : `sudo installation/install.sh --no-lataris`.
+
+Si `ltr-pool` ne répond pas, la ligne de l'accueil indique « statistics unavailable », la page garde la commande de connexion, et le reste du site n'est pas touché.
+
+### Essais (18/12/2026, laboratoire)
+
+Programmes officiels 0.1.1 (deux signatures et somme vérifiées), réseau privé regtest : nœud, `ltr-pool`, un `ltr-miner`. Site servi par nginx sur un port local, avec un fichier de configuration produit comme celui du serveur d'Olivier (`--behind-proxy 8080`, même nom de site) et **de la même taille que le sien, 8 351 octets**, avant mise à jour, Miningcore du laboratoire Zecnero derrière `/api/`.
+
+Script `outils-labo/ui_lataris_check.py`, Chrome sans affichage : 34 contrôles réussis, aucune erreur de console — ligne de l'accueil, les quatre compteurs comparés à l'API et à `/stats`, derniers blocs, les huit indicateurs, la commande, le lien, chaque limite, « My miner » et « Calculator » sans Lataris, page Zecnero inchangée, largeur d'un téléphone. Regardé sur captures : accueil et page Lataris.
+
+| Cas | Résultat |
+| --- | --- |
+| `ltr-pool` arrêtée | Relais : 502. Accueil : « statistics unavailable », compteurs sans ses mineurs ni ses blocs ; page Lataris : bandeau, commande toujours affichée ; aucune erreur de script. La console du navigateur note la réponse 502 |
+| `external.json` vide | Aucune ligne Lataris, compteurs comme avant, `#lataris` répond « Coin unavailable », aucune erreur de console |
+| `ltr-pool` redémarrée | Compteurs de `/stats` à zéro, dix derniers blocs toujours listés |
+
+Non essayé : le réseau principal (valeurs réelles, grands nombres) ; le serveur d'Olivier ; un autre navigateur que Chrome ; `ui_site_check.py` et les autres scripts de contrôle du site, non relancés sur cette version (ils demandent le laboratoire Bitcoin).
+
 ## Installation
 
-Le script `installation/install.sh` copie les trois fichiers et configure nginx : fichiers du site, `site.json` écrit par le service d'administration, `/api/` transmis à l'API publique de Miningcore. Pour mettre à jour le site sur un serveur installé : `git pull`, puis `sudo installation/install.sh` (voir `installation/README.md`).
+Le script `installation/install.sh` copie les fichiers et configure nginx : fichiers du site, `site.json` écrit par le service d'administration, `/api/` transmis à l'API publique de Miningcore. Pour mettre à jour le site sur un serveur installé : `git pull`, puis `sudo installation/install.sh` (voir `installation/README.md`).
 
 Les courbes sont dessinées par le site lui-même (SVG), sans bibliothèque : la politique de sécurité posée par nginx (`script-src 'self'; style-src 'self'`) n'a pas eu à être assouplie.
 
@@ -198,4 +249,5 @@ Deux blocs Litecoin n'ont pas été acceptés pendant la préparation des donné
 | --- | --- |
 | `index.html` | Structure de la page. |
 | `style.css` | Apparence (un seul thème, sombre), courbes. |
-| `app.js` | Lecture de `site.json` et de l'API, pages, courbes, calculateur, mise à jour. |
+| `app.js` | Lecture de `site.json`, de l'API et de `external.json`, pages, courbes, calculateur, mise à jour. |
+| `external.json` | Liste vide des pools à côté de Miningcore ; `install.sh` la remplace là où `ltr-pool` existe. |

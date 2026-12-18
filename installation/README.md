@@ -31,7 +31,7 @@ sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168
 | Certificat des ports chiffrés | Crée une fois, s'il manque, le certificat privé des ports de minage chiffrés (`/var/lib/xtrapool-admin/miningcore/stratum-tls.pfx`, valable 10 ans) et son empreinte. Aussi lors d'une mise à jour. Les ports chiffrés s'ouvrent ensuite par monnaie depuis la page |
 | Site et nginx | Fichiers du site, configuration nginx adaptée au nom donné, certificat privé avec `--self-signed` |
 
-Options : `--host` (obligatoire), `--self-signed`, `--behind-proxy` (voir « Derrière un autre serveur web »), `--admin-allow` (répétable), `--adopt-config`, `--binary`, `--db`, `--skip-packages`, `--skip-miningcore`, `--miningcore-tag`, `--upgrade-miningcore`. Détail : `install.sh --help`.
+Options : `--host` (obligatoire), `--self-signed`, `--behind-proxy` (voir « Derrière un autre serveur web »), `--admin-allow` (répétable), `--adopt-config`, `--binary`, `--db`, `--skip-packages`, `--skip-miningcore`, `--miningcore-tag`, `--upgrade-miningcore`, `--no-lataris` (voir « Lataris »). Détail : `install.sh --help`.
 
 - Le mot de passe administrateur est demandé au clavier, avant toute modification de la machine.
 - Le script peut être relancé : ce qui existe est gardé, aucun fichier de réglages n'est écrasé. Relancé sans option, il sert de mise à jour (voir plus bas).
@@ -148,12 +148,51 @@ sudo installation/install.sh
 
 Sans `--host` sur une machine déjà installée, le script fait une mise à jour : il reprend le nom du site dans la configuration nginx en place et le nom de la base dans `admin.json`, recompile `xtrapool-admin`, remplace le programme et les fichiers du site, puis redémarre le service d'administration et vérifie qu'il répond. S'il ne répond pas, les dernières lignes de son journal sont affichées.
 
-- Aucun réglage n'est touché, à une exception près : le compte des paiements est ajouté à `admin.json` s'il n'y est pas (voir le tableau du script). `admin.json`, la configuration de référence, la configuration nginx, le certificat, les monnaies ajoutées depuis la page et la base restent tels quels.
+- Aucun réglage n'est touché, à deux exceptions près : le compte des paiements est ajouté à `admin.json` s'il n'y est pas (voir le tableau du script) ; sur une machine où tourne `ltr-pool`, une ligne `include` est ajoutée une fois à la configuration nginx (voir « Lataris »). `admin.json`, la configuration de référence, le reste de la configuration nginx, le certificat, les monnaies ajoutées depuis la page et la base restent tels quels.
 - **Miningcore n'est ni recompilé ni redémarré** : les mineurs ne sont pas déconnectés. Seule la session de l'administrateur est fermée (il faut se reconnecter à `/admin/`).
 - Si la configuration de référence manque (installation faite avec une version du script antérieure au 08/12/2026 au soir), elle est créée à ce moment-là, sans monnaie.
 - Le Miningcore déjà installé est gardé tel quel. S'il ne vient pas de la version que le script propose, le script le signale et indique l'option pour le remplacer (voir ci-dessous).
 
 Essayé sur le laboratoire : le nom et la base en place sont bien repris (aucune base créée par erreur), le programme est réinstallé quand les sources ont changé et laissé tel quel sinon. **Non essayé : le redémarrage du service par systemd et le contrôle qui le suit** (pas de systemd sur le laboratoire).
+
+### Lataris : relais nginx et affichage sur le site (18/12/2026)
+
+Lataris est servie par `ltr-pool`, à côté de Miningcore (`Installer_pool_Lataris.md`). À chaque lancement, première installation ou mise à jour, le script regarde si le service existe sur la machine (`/etc/systemd/system/lataris-pool.service` et `/etc/lataris/pool.env`) :
+
+| Machine | Ce que fait le script |
+| --- | --- |
+| Sans `ltr-pool` | Rien : la configuration nginx en place n'est pas touchée, `external.json` reste vide |
+| Avec `ltr-pool` | 1. Ajoute une fois, dans `xtrapool.conf`, la ligne `include /etc/nginx/xtrapool-locations/*.conf;` (l'ancien fichier est gardé à côté, `xtrapool.conf.before-lataris`). 2. Écrit `/etc/nginx/xtrapool-locations/lataris.conf`, le relais de `/lataris/stats`. 3. Écrit `/var/www/xtrapool/external.json`. 4. Recharge nginx |
+| Avec `ltr-pool`, option `--no-lataris` | Retire le relais et vide `external.json` |
+
+C'est la seule modification que le script fait à un `xtrapool.conf` déjà en place. Garde-fous :
+
+- `nginx -t` après chaque changement. Refus : le fichier précédent est remis, Lataris n'est pas affichée, le script continue.
+- Si le repère d'insertion n'est pas trouvé une fois exactement (fichier modifié à la main), le fichier n'est pas touché.
+- nginx n'est rechargé que si `nginx -t` réussit ; il est rechargé, pas redémarré : les connexions en cours ne sont pas coupées.
+- Le script ne touche ni au proxy frontal (Caddy), ni à un autre fichier de nginx que `xtrapool.conf` et le dossier `xtrapool-locations`.
+
+Le relais : `GET` et `HEAD` seulement, sur `/lataris/stats` et rien d'autre (ni la page de `ltr-pool`, ni ses métriques) ; même limite par adresse que l'API (10 par seconde, rafale de 40) ; une copie gardée 5 secondes, la même pour tous ; paramètres de l'adresse ignorés ; en-tête `Host` réécrit en `localhost` (sans cela `ltr-pool` répond 421) ; en-têtes de sécurité du site.
+
+Essayé sur le laboratoire, avec un `xtrapool.conf` produit comme celui du serveur d'Olivier (variante `--behind-proxy 8080`, même nom de site) et de la même taille que le sien (8 351 octets ; son contenu n'a pas été comparé), un second site dans nginx et une vraie `ltr-pool` 0.1.1 :
+
+| Cas | Résultat |
+| --- | --- |
+| Machine sans `ltr-pool` | `xtrapool.conf` inchangé (même empreinte), pas de dossier créé, `/lataris/stats` : 404 |
+| Machine avec `ltr-pool` | Quatre lignes ajoutées, rien d'autre de changé (`diff`) ; `/lataris/stats` : 200, le document de `ltr-pool`, une seule série d'en-têtes de sécurité |
+| Pendant la mise à jour, 60 demandes à chacun des deux sites | 60 réponses 200 pour chacun : aucune coupure |
+| Relance du script | Rien d'ajouté une seconde fois |
+| `POST` ; `/lataris/`, `/lataris/metrics`, `/lataris/dashboard.js`, `/lataris/stats/x` | 403 ; 404 |
+| Deux demandes à 2 secondes, paramètres différents ; une troisième 6 secondes après | Même copie ; puis une nouvelle |
+| 120 demandes d'un coup | 43 servies, 77 refusées (429) |
+| `ltr-pool` arrêtée | `/lataris/stats` : 502 ; le site : 200 |
+| `--no-lataris` | Relais retiré, `external.json` vide, `/lataris/stats` : 404 |
+| Repère absent de `xtrapool.conf` | Fichier inchangé, message, Lataris non affichée |
+| nginx refuse le relais (fichier faussé exprès) | Relais retiré, `external.json` vide, nginx valide, les deux sites répondent |
+| nginx refuse la ligne ajoutée (dossier contenant un fichier faux) | `xtrapool.conf` remis identique à l'octet près |
+| Première installation avec le nouveau gabarit | La ligne `include` y est ; nginx l'accepte avec le dossier absent ou vide |
+
+Ces essais ont joué cette partie du script seule, par le petit lanceur du laboratoire, et le rechargement par `nginx -s reload`. **Non essayé : le script entier, `systemctl reload nginx`, le serveur d'Olivier, Caddy devant nginx pour cette route.**
 
 ### Mettre à jour Miningcore
 
@@ -420,6 +459,9 @@ La configuration nginx traite ce point : une seule copie de `/api/pools` pour to
 | Fichier | Rôle |
 | --- | --- |
 | `nginx/xtrapool.conf` | Configuration nginx (gabarit ; `--behind-proxy` en dérive la variante locale) |
+| `nginx/locations/lataris.conf` | Relais de `/lataris/stats` vers `ltr-pool`, posé seulement là où ce service existe |
+| `../outils-labo/ltr_lab_up.sh` | Laboratoire Lataris : nœud regtest, `ltr-pool`, un mineur |
+| `../outils-labo/ui_lataris_check.py` | Les pages Lataris du site dans Chrome |
 | `../outils-labo/behind_proxy_check.sh` | Contrôles du montage derrière Caddy |
 | `../outils-labo/behind_proxy_admin_check.py` | L'administration dans Chrome, derrière Caddy et par un port local |
 | `systemd/xtrapool-admin.service` | Unité du service d'administration |

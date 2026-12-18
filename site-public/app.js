@@ -3,7 +3,9 @@
  * Reads two things, both served from the same origin:
  *   site.json   written by the administration service: pool name, which coins are
  *               listed, and how each pool is mined right now;
- *   /api/...    Miningcore's public, read-only API.
+ *   /api/...    Miningcore's public, read-only API;
+ *   external.json   written by the installer: pools that run beside Miningcore (Lataris'
+ *               own pool program), each with the address of its statistics on this site.
  *
  * No dependency, no external request. Every value coming from the API is put in
  * the page with textContent, never as HTML.
@@ -25,6 +27,7 @@
     range: { pool: 'day', miner: 'day' },                 // period shown by the charts
     calc: { pool: '', rate: '', unit: null, reward: '' }, // what was typed in the calculator
     loadedAt: 0, error: '', coreError: '',
+    ext: [], extStats: new Map(),                         // pools beside Miningcore, and their statistics
   };
 
   // ------------------------------------------------------------ small helpers
@@ -187,6 +190,67 @@
     S.loadedAt = Date.now();
     document.title = site.poolName;
     document.getElementById('brand').textContent = site.poolName;
+    await loadExternal();
+  }
+
+  // ------------------------------------------------------------ pools beside Miningcore
+  //
+  // Lataris has its own pool protocol and its own pool program (ltr-pool), which Miningcore
+  // does not serve. Such a pool is declared in external.json and publishes one document of
+  // current figures; nothing per miner, no history. A missing or unreadable file, or a pool
+  // that does not answer, never stops the rest of the site.
+
+  const LTR_UNIT = 100000000;   // base units in one LTR
+  const EXT_KINDS = ['ltr-pool'];
+
+  function validExternal(p) {
+    return p && typeof p === 'object' && EXT_KINDS.includes(p.kind)
+      && typeof p.id === 'string' && /^[a-z0-9-]{1,32}$/.test(p.id) && !['miner', 'calculator', 'mineur', 'calculateur'].includes(p.id)
+      && typeof p.label === 'string' && p.label.length > 0 && p.label.length <= 40
+      && typeof p.symbol === 'string' && /^[A-Z0-9]{1,8}$/.test(p.symbol)
+      && typeof p.stats === 'string' && /^\/[a-z0-9\/-]{1,60}$/.test(p.stats)      // a path of this site only
+      && Number.isInteger(p.port) && p.port > 0 && p.port < 65536;
+  }
+
+  async function loadExternal() {
+    const declared = await getJSON('external.json').catch(() => null);
+    const list = declared && Array.isArray(declared.pools) ? declared.pools.filter(validExternal) : [];
+    S.ext = list.filter((p) => !coinByKey(p.id)).slice(0, 8);
+    const answers = await Promise.all(S.ext.map((p) => getJSON(p.stats).catch(() => null)));
+    S.extStats = new Map(S.ext.map((p, i) => [p.id, answers[i] && typeof answers[i] === 'object' ? answers[i] : null]));
+  }
+
+  const extByKey = (key) => S.ext.find((p) => p.id === key);
+
+  /** The figures of an ltr-pool /stats document, as numbers; null when it did not answer. */
+  function ltrFigures(ext) {
+    const s = S.extStats.get(ext.id);
+    if (!s) return null;
+    const num = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : 0; };
+    const job = s.job && typeof s.job === 'object' ? s.job : null;
+    const blocks = s.blocks && typeof s.blocks === 'object' ? s.blocks : {};
+    const recent = (Array.isArray(blocks.recent) ? blocks.recent : []).filter((b) => b && typeof b === 'object').map((b) => ({
+      blockHeight: num(b.height), hash: typeof b.hash === 'string' ? b.hash : '', reward: num(b.reward) / LTR_UNIT,
+      created: new Date(num(b.time) * 1000).toISOString(), status: 'accepted', poolId: ext.id, miner: '', effort: 0,
+    }));
+    const blockWork = job ? num(job.block_work) : 0;
+    const seconds = Number(ext.blockSeconds) > 0 ? Number(ext.blockSeconds) : 0;
+    return {
+      network: typeof s.network === 'string' ? s.network : '',
+      fee: num(s.fee_bps) / 100,
+      hashrate: s.hashrate ? num(s.hashrate.hashes_per_second) : 0,
+      minutes: s.hashrate ? num(s.hashrate.minutes) : 0,
+      miners: s.workers ? num(s.workers.connected) : 0,
+      sharesAccepted: s.shares ? num(s.shares.accepted) : 0,
+      sharesRejected: s.shares ? num(s.shares.rejected) : 0,
+      uptime: num(s.uptime_secs),
+      height: job ? num(job.height) : null,
+      blockWork,
+      networkRate: blockWork > 0 && seconds > 0 ? blockWork / seconds : 0,
+      reward: job ? num(job.coinbase_value) / LTR_UNIT : 0,
+      found: num(blocks.accepted), refused: num(blocks.rejected),
+      recent,
+    };
   }
 
   // ------------------------------------------------------------ shared pieces
@@ -194,6 +258,7 @@
   function statusPill(block) {
     if (block.status === 'confirmed') return el('span', { class: 'pill ok' }, 'confirmed');
     if (block.status === 'orphaned') return el('span', { class: 'pill bad' }, 'orphaned');
+    if (block.status === 'accepted') return el('span', { class: 'pill ok' }, 'accepted');   // by the node, for a pool beside Miningcore
     const progress = Math.round(Number(block.confirmationProgress || 0) * 100);
     return el('span', { class: 'pill warn' }, 'pending ' + progress + '%');
   }
@@ -413,15 +478,40 @@
         el('td', { class: 'r' }, el('a', { class: 'btn ghost small', href: '#' + coin.coin, 'aria-label': 'Mine ' + coin.label }, 'Mine')));
     });
 
+    // Pools beside Miningcore: one row each, from their own statistics.
+    const extFigures = S.ext.map((ext) => ({ ext, f: ltrFigures(ext) }));
+    for (const { ext, f } of extFigures) {
+      const coin = { coin: ext.id, label: ext.label };
+      rows.push(el('tr', {},
+        el('td', {}, el('div', { class: 'coin' }, badge(coin, ext.symbol),
+          el('div', {}, el('a', { class: 'name', href: '#' + ext.id }, ext.label),
+            el('div', { class: 'sub' }, f ? ext.symbol : 'statistics unavailable')))),
+        el('td', {}, ext.algorithm ? el('span', { class: 'chip' }, String(ext.algorithm)) : '—'),
+        el('td', { class: 'muted' }, 'PPLNS', el('div', { class: 'sub' }, 'own miner program')),
+        el('td', { class: 'r num' }, f ? fmtNumber(f.fee, 2) + '%' : '—'),
+        el('td', { class: 'r num strong' }, f ? fmtHashrate(f.hashrate) : '—'),
+        el('td', { class: 'r num muted' }, f && f.networkRate > 0 ? fmtHashrate(f.networkRate) : '—'),
+        el('td', { class: 'r num' }, f ? fmtNumber(f.miners, 0) : '—'),
+        el('td', { class: 'r' }, el('a', { class: 'btn ghost small', href: '#' + ext.id, 'aria-label': 'Mine ' + ext.label }, 'Mine'))));
+    }
+    const extLive = extFigures.map((x) => x.f).filter(Boolean);
+
     // Only the pools Miningcore serves: asking for another one would be an error in the console.
     const lists = await Promise.all(coins.flatMap((coin) => coin.pools.filter((p) => S.pools.has(p.id)).map((p) =>
       getJSON('/api/pools/' + encodeURIComponent(p.id) + '/blocks?page=0&pageSize=' + PAGE_SIZE).catch(() => []))));
-    const recent = lists.flat().sort((a, b) => new Date(b.created) - new Date(a.created)).slice(0, 10);
-    const symbolFor = (block) => { const coin = coinOfPool(block.poolId); return coin ? symbolOf(coin) : ''; };
+    const recent = lists.flat().concat(extLive.flatMap((f) => f.recent))
+      .sort((a, b) => new Date(b.created) - new Date(a.created)).slice(0, 10);
+    const symbolFor = (block) => {
+      const ext = extByKey(block.poolId);
+      if (ext) return ext.symbol;
+      const coin = coinOfPool(block.poolId);
+      return coin ? symbolOf(coin) : '';
+    };
 
     // Totals over the pools of the listed coins, as the API gives them.
     const all = coins.flatMap(apisOf);
-    const open = coins.flatMap((coin) => coin.pools).filter((p) => p.stratum || p.minedVia).length;
+    const open = coins.flatMap((coin) => coin.pools).filter((p) => p.stratum || p.minedVia).length + S.ext.length;
+    const listed = coins.length + S.ext.length;
     const stat = (value, label) => el('div', { class: 'stat' }, el('span', { class: 'value' }, value), el('span', { class: 'label' }, label));
 
     return [
@@ -429,13 +519,13 @@
         el('h1', {}, 'Multi-coin mining pool'),
         el('p', { class: 'lead' }, 'Solo or PPLNS, no account: your wallet address is your login.'),
         el('div', { class: 'stats' },
-          stat(fmtNumber(coins.length, 0), coins.length === 1 ? 'active coin' : 'active coins'),
+          stat(fmtNumber(listed, 0), listed === 1 ? 'active coin' : 'active coins'),
           stat(fmtNumber(open, 0), open === 1 ? 'open pool' : 'open pools'),
-          stat(fmtNumber(sum(all.map((a) => a.poolStats && a.poolStats.connectedMiners)), 0), 'miners online'),
-          stat(fmtNumber(sum(all.map((a) => a.totalBlocks)), 0), 'blocks found'))),
+          stat(fmtNumber(sum(all.map((a) => a.poolStats && a.poolStats.connectedMiners)) + sum(extLive.map((f) => f.miners)), 0), 'miners online'),
+          stat(fmtNumber(sum(all.map((a) => a.totalBlocks)) + sum(extLive.map((f) => f.found)), 0), 'blocks found'))),
       el('section', {},
         el('h2', {}, 'Coins'),
-        coins.length
+        listed
           ? table([{ label: 'Coin' }, { label: 'Algorithm' }, { label: 'Modes' }, { label: 'Fee', right: true }, { label: 'Pool hashrate', right: true },
             { label: 'Network', right: true }, { label: 'Miners', right: true }, { label: '' }], rows, '')
           : el('p', { class: 'banner' }, 'No coin is open for mining right now.')),
@@ -599,6 +689,81 @@
         el('p', { class: 'muted small' }, 'Effort compares the work done with the work expected on average for one block: under 100% is a lucky round.')),
       pool.directSolo ? null
         : el('section', {}, el('h2', {}, 'Recent payments'), paymentsTable(payments, symbol, true)),
+    ];
+  }
+
+  // ------------------------------------------------------------ page of a pool beside Miningcore
+
+  function renderExternal(ext) {
+    const f = ltrFigures(ext);
+    const coin = { coin: ext.id, label: ext.label };
+    const symbol = ext.symbol;
+    const host = stratumHost();
+    const command = 'ltr-miner --pool ' + host + ':' + ext.port + ' --user lt1YOUR_ADDRESS --worker NAME --large-pages';
+    const minPayout = Number(ext.minPayout) > 0 ? Number(ext.minPayout) : 0;
+    const maturity = Number.isInteger(ext.maturityBlocks) && ext.maturityBlocks > 0 ? ext.maturityBlocks : 0;
+    const perIp = Number.isInteger(ext.maxPerIp) && ext.maxPerIp > 0 ? ext.maxPerIp : 0;
+    const version = typeof ext.minerVersion === 'string' && /^[0-9][0-9a-z.-]{0,20}$/.test(ext.minerVersion) ? ext.minerVersion : '';
+    const last = f && f.recent.length ? f.recent[0] : null;
+
+    const tiles = f ? el('div', { class: 'tiles' },
+      tile('Pool hashrate', fmtHashrate(f.hashrate), 'estimate from the shares of the last ' + fmtNumber(f.minutes, 0) + ' min'
+        + (f.networkRate > 0 && f.hashrate <= f.networkRate ? ' · ' + fmtPercent(f.hashrate / f.networkRate) + ' of the network' : '')),
+      tile('Miners online', fmtNumber(f.miners, 0), 'connections to the pool'),
+      tile('Shares accepted', fmtNumber(f.sharesAccepted, 0), fmtNumber(f.sharesRejected, 0) + ' refused, since the pool started ' + fmtDuration(f.uptime / 86400) + ' ago'),
+      tile('Last block found', last ? fmtAgo(last.created) : 'none', last ? fmtDate(last.created) : null),
+      tile('Network hashrate', f.networkRate > 0 ? fmtHashrate(f.networkRate) : '—',
+        f.networkRate > 0 ? 'estimate: ' + fmtCompact(f.blockWork) + ' hashes expected per block, one block every ' + fmtNumber(ext.blockSeconds, 0) + ' s' : null),
+      tile('Job height', f.height === null ? '—' : fmtNumber(f.height, 0), f.height === null ? 'the pool has no work from its node' : 'the block being mined'),
+      tile('Block reward', f.reward > 0 ? fmtAmount(f.reward, symbol) : '—', f.reward > 0 ? 'of the block being mined, fees included' : null),
+      tile('Blocks found', fmtNumber(f.found, 0), 'since the pool started · ' + fmtNumber(f.refused, 0) + ' refused by the node'))
+      : el('p', { class: 'banner bad' }, 'The statistics of this pool are unavailable for now.');
+
+    const limits = [
+      'Only the command-line ltr-miner can mine on a pool. The desktop and Android applications mine solo.',
+      'PPLNS only: no solo mode, and no encrypted (TLS) port.',
+      perIp ? 'At most ' + fmtNumber(perIp, 0) + ' connections per IP address.' : null,
+      'Payments: ' + (typeof ext.payoutEvery === 'string' && /^[a-z0-9 ]{1,40}$/.test(ext.payoutEvery) ? ext.payoutEvery : 'by the operator')
+        + (minPayout ? ', once ' + fmtAmount(minPayout, symbol) + ' are due' : '')
+        + (maturity ? '. A block can be paid ' + fmtNumber(maturity, 0) + ' blocks after it was found' : '') + '.',
+      'No "My miner" page and no calculator for this coin: the pool program publishes no figure per address.',
+    ].filter(Boolean);
+
+    const recentRows = f ? f.recent.map((b) => el('tr', {},
+      el('td', { class: 'r num' }, fmtNumber(b.blockHeight, 0)),
+      el('td', { class: 'num', title: b.hash }, shorten(b.hash, 12, 10)),
+      el('td', { class: 'r num' }, b.reward > 0 ? fmtAmount(b.reward, symbol) : '—'),
+      el('td', { title: fmtDate(b.created) }, fmtAgo(b.created)))) : [];
+
+    return [
+      el('section', {},
+        el('div', { class: 'head' },
+          badge(coin, symbol),
+          el('h1', {}, ext.label),
+          el('span', { class: 'chip' }, symbol),
+          ext.algorithm ? el('span', { class: 'chip' }, String(ext.algorithm)) : null,
+          el('span', { class: 'chip' }, 'PPLNS'),
+          f ? el('span', { class: 'chip' }, 'fee ' + fmtNumber(f.fee, 2) + '%') : null,
+          minPayout ? el('span', { class: 'chip' }, 'minimum payout ' + fmtAmount(minPayout, symbol)) : null),
+        el('p', { class: 'muted' }, ext.label + ' has its own pool protocol and its own miner. This pool runs beside the others: '
+          + 'it shows current figures only, without history charts.'),
+        tiles),
+      el('section', {}, el('div', { class: 'connect' },
+        el('h2', {}, 'Connect your miner'),
+        el('dl', { class: 'kv' },
+          el('dt', {}, 'Pool address'), el('dd', {}, el('code', {}, host + ':' + ext.port), copyButton(host + ':' + ext.port)),
+          el('dt', {}, 'Command'), el('dd', {}, el('code', {}, command), copyButton(command)),
+          el('dt', {}, 'Miner'), el('dd', {},
+            typeof ext.minerUrl === 'string' && /^https:\/\/github\.com\//.test(ext.minerUrl)
+              ? el('a', { href: ext.minerUrl, rel: 'noopener noreferrer', target: '_blank' }, 'Download ltr-miner' + (version ? ' ' + version : '') + ' (GitHub)')
+              : 'ltr-miner' + (version ? ' ' + version : ''),
+            el('span', { class: 'muted' }, 'replace lt1YOUR_ADDRESS by your ' + ext.label + ' address and NAME by a name for the machine'))),
+        el('p', { class: 'muted' }, 'Your address is your login: no account, no password. PPLNS: each block the pool finds is shared between miners according to their latest shares.'),
+        el('ul', { class: 'muted limits' }, limits.map((text) => el('li', {}, text))))),
+      el('section', {}, el('h2', {}, 'Recent blocks'),
+        table([{ label: 'Height', right: true }, { label: 'Hash' }, { label: 'Reward', right: true }, { label: 'Found' }], recentRows,
+          f ? 'No block found yet.' : 'Unavailable for now.'),
+        el('p', { class: 'muted small' }, 'The latest blocks the node accepted from this pool. The "Blocks found" count above starts again from zero when the pool program restarts.')),
     ];
   }
 
@@ -845,6 +1010,7 @@
       if (route === '') nodes = await renderHome();
       else if (route === 'miner') nodes = await renderMiner();
       else if (route === 'calculator') nodes = renderCalculator();
+      else if (extByKey(route)) nodes = renderExternal(extByKey(route));
       else nodes = await renderCoin(coinByKey(route));
       S.error = '';
     } catch (error) {
