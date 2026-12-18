@@ -177,6 +177,51 @@ Constaté sur le serveur d'Olivier le 18/12/2026 : `https://xtrapool.net/lataris
 
 Non essayé : les pages avec les valeurs du réseau principal (grands nombres) ; un autre navigateur que Chrome ; `ui_site_check.py` et les autres scripts de contrôle du site, non relancés sur cette version (ils demandent le laboratoire Bitcoin).
 
+## Commandes préremplies et indicateurs de l'accueil (18/12/2026)
+
+Deux idées reprises de l'analyse de koboldpool.com.
+
+### Commandes de connexion préremplies
+
+Sur la page de chaque monnaie, « Connect your miner » commence par deux champs, « Wallet address » et « Worker name ». Ce qui est à copier les reprend dès la saisie :
+
+| Monnaie | Valeur |
+| --- | --- |
+| Servie par Miningcore | Nom d'utilisateur `ADRESSE.MACHINE`, avec un bouton « Copy » |
+| Minage fusionné | Un troisième champ pour l'adresse de la seconde monnaie, reprise dans le mot de passe |
+| Lataris | `ltr-miner --pool HÔTE:PORT --user ADRESSE --worker MACHINE --large-pages` |
+
+- Champs vides : les textes d'avant restent (`YOUR_XXX_ADDRESS.worker_name`, `lt1YOUR_ADDRESS`, `NAME`).
+- Les valeurs sont gardées dans le navigateur du visiteur, par monnaie (`xp-addr-…`, `xp-worker-…`), et ne partent nulle part. Sans stockage disponible, la page marche, sans rien retenir.
+- Une valeur qui n'a pas la forme attendue n'est ni gardée ni mise dans une commande, et le champ le dit : adresse faite de lettres, chiffres et `: _ . -` ; nom de machine fait de lettres, chiffres et `_ . -`, 32 au plus.
+- « My miner » reprend l'adresse saisie sur la page de la monnaie, et la page de la monnaie reprend celle saisie sur « My miner ».
+- Aucune ligne de commande n'est proposée pour un autre mineur que `ltr-miner`.
+
+### Indicateurs de l'accueil
+
+Le tableau de l'accueil a deux colonnes de plus, « Blocks 24 h » et « Effort », et deux petites lignes :
+
+| Indicateur | Où | Monnaies Miningcore | Lataris |
+| --- | --- | --- | --- |
+| Part du réseau | Sous « Pool hashrate » | Puissance de la pool ÷ puissance du réseau (`/api/pools`) | Puissance de `/lataris/stats` ÷ puissance du réseau |
+| Blocs sur 24 heures | Colonne « Blocks 24 h » | Comptés dans les 100 derniers blocs de chaque pool (le plus que l'API donne en une demande) ; « 100+ » si les 100 ont moins de 24 heures. Aucune route de Miningcore ne donne ce compte | Compte exact de `xtrapool-ltr` (`blocks24h`, blocs orphelins exclus) ; sans ce service, compté dans les 10 blocs de `/lataris/stats` |
+| Dernier bloc | Petite ligne sous « Blocks 24 h » | `lastPoolBlockTime` | `lastBlock` de `xtrapool-ltr`, sinon le premier bloc de la liste |
+| Effort du tour | Colonne « Effort » | `poolEffort` de la pool PPLNS, seulement si elle a déjà trouvé un bloc | Travail des parts depuis le dernier bloc (`round` de `xtrapool-ltr`) ÷ hachages attendus par bloc ; seulement pour un tour que le service a vu commencer |
+
+Ce qui n'est pas connu s'affiche « — ».
+
+Une monnaie qui a un mode solo et un mode PPLNS garde une seule ligne : les puissances et les blocs des deux pools sont additionnés, le dernier bloc est le plus récent des deux, et l'effort est celui de la pool PPLNS (les mineurs d'une pool solo ne partagent pas un tour). Une monnaie qui n'a que du solo affiche « — » pour l'effort.
+
+Conséquence à connaître : l'accueil demande maintenant 100 blocs par pool au lieu de 15, toutes les 30 secondes. nginx garde chaque réponse 5 secondes pour tous les visiteurs.
+
+Pour Lataris, l'effort reste « — » après une mise à jour du service jusqu'au prochain bloc trouvé par la pool, sauf si le tour en cours avait déjà été vu depuis son début (il est gardé dans le fichier d'état).
+
+### Essais (18/12/2026, laboratoire)
+
+`outils-labo/ui_lataris_check.py`, porté à 63 contrôles, tous réussis, aucune erreur de console. Ajoutés : les deux colonnes ; blocs sur 24 heures et dernier bloc de Lataris comparés à `/lataris/pool` ; part du réseau ; effort de Lataris affiché seulement pour un tour complet ; blocs sur 24 heures et effort de Zecnero comparés à l'API ; le tableau tient dans une fenêtre de 1 180 px sans défiler ; champs vides, adresse et machine reprises dans la commande `ltr-miner`, nom de machine inutilisable refusé, valeurs retrouvées après rechargement, adresse reprise par « My miner », nom d'utilisateur `ADRESSE.MACHINE` pour Zecnero, balises saisies comme adresse refusées sans rien injecter, valeurs propres à chaque monnaie. Regardé sur captures : accueil et page Lataris remplie.
+
+Non essayé : le minage fusionné (champ de la seconde adresse) et Bitcoin en solo direct, faute de ces monnaies sur le laboratoire du jour ; une pool de plus de 100 blocs en 24 heures côté Miningcore (« 100+ ») ; un effort Lataris non nul (sur regtest chaque part est un bloc) ; les grandes valeurs du réseau principal dans le tableau élargi ; le bouton « Copy » lui-même (le presse-papiers n'est pas lu par l'essai) ; `ui_site_check.py`, non relancé ; un autre navigateur que Chrome ; le serveur d'Olivier.
+
 ## Installation
 
 Le script `installation/install.sh` copie les fichiers et configure nginx : fichiers du site, `site.json` écrit par le service d'administration, `/api/` transmis à l'API publique de Miningcore. Pour mettre à jour le site sur un serveur installé : `git pull`, puis `sudo installation/install.sh` (voir `installation/README.md`).

@@ -16,7 +16,7 @@
 
 | Adresse | Contenu |
 | --- | --- |
-| `/pool` | Puissance du réseau (travail des 60 derniers blocs ÷ temps écoulé entre eux), hauteur, depuis quand les parts sont datées, date de la copie des paiements |
+| `/pool` | Puissance du réseau (travail des 60 derniers blocs ÷ temps écoulé entre eux), hauteur, depuis quand les parts sont datées, date de la copie des paiements ; depuis le 18/12/2026 au soir : blocs de la pool sur 24 heures (`blocks24h`, orphelins exclus), dernier bloc (`lastBlock`), travail du tour en cours (`round`) |
 | `/miner/ADRESSE` | Puissance estimée (10 minutes, 1 heure, 24 heures), parts acceptées, dernière part, un point par heure sur 24 heures ; gagné dépensable, pas encore dépensable, perdu dans des blocs orphelins ; payé, en cours d'envoi, reste dû ; les 20 derniers blocs et les 20 derniers paiements de l'adresse |
 
 Une adresse qui n'a pas la forme d'une adresse (minuscules et chiffres, 8 à 120 caractères) reçoit 400. nginx relaie ces deux adresses sous `/lataris/pool` et `/lataris/miner/`.
@@ -25,6 +25,7 @@ Une adresse qui n'a pas la forme d'une adresse (minuscules et chiffres, 8 à 120
 
 - **Puissance d'une adresse** : somme du travail de ses parts sur la période ÷ durée de la période. Le travail d'une part est le nombre de hachages qu'elle représente en moyenne : c'est le calcul que `ltr-pool` fait pour la pool entière. Tant que le service tourne depuis moins longtemps que la période, il divise par le temps depuis lequel il date les parts.
 - **Dépensable** : même règle que `ltr-pool --balances`. Un bloc encore dans la chaîne est dépensable quand il a le nombre de confirmations voulu (`--maturity`, 1 000 sur le réseau principal), le dernier bloc comptant pour une. Un bloc que le nœud n'a pas encore confirmé dans la chaîne compte comme non dépensable.
+- **Tour en cours** : somme du travail des parts arrivées depuis le dernier bloc de la pool. Il n'est dit complet (`complete`) que si le service a vu ce bloc arriver ; un tour trouvé déjà commencé n'est pas complet, et le site n'affiche alors pas d'effort. Le tour est gardé dans le fichier d'état : après un redémarrage du service il continue si le dernier bloc est le même (les parts arrivées pendant l'arrêt manquent), sinon il repart incomplet.
 - **Payé** : lots du journal dont le dernier état est `confirmed`. `prepared` et `sent` comptent comme « en cours d'envoi ». Un lot `abandoned` ne compte pas.
 - **Reste dû** : dépensable − payé − en cours d'envoi, jamais sous zéro. Affiché seulement quand le nœud a répondu et qu'une copie du journal a été reçue.
 
@@ -51,7 +52,8 @@ Programmes Lataris officiels 0.1.1, réseau privé regtest (maturité de 100 blo
 
 | Essai | Résultat |
 | --- | --- |
-| `cargo fmt`, `cargo clippy -D warnings`, `cargo test` | Propres ; 15 tests réussis |
+| `cargo fmt`, `cargo clippy -D warnings`, `cargo test` | Propres ; 15 tests réussis, 18 avec le tour en cours et les blocs sur 24 heures |
+| Tour en cours, sur le laboratoire | Incomplet au premier démarrage ; complet dès le bloc suivant trouvé par la pool. Sur regtest chaque part est un bloc : un travail non nul n'a été vérifié que par les tests |
 | Gains de trois adresses comparés à `ltr-pool --balances` | Identiques à l'unité près, dépensable et non dépensable |
 | Bloc retiré de la chaîne (`invalidateblock`) | Quatre blocs passés en orphelins ; totaux de nouveau identiques à `--balances` |
 | Deux mineurs arrêtés après 15 et 5 parts | 15 et 5 parts comptées ; puissance = travail ÷ temps |

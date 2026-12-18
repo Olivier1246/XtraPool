@@ -16,6 +16,7 @@
   const DEMO = window.XTRAPOOL_DEMO || null;   // only defined in the demonstration build
   const REFRESH_MS = 30000;
   const PAGE_SIZE = 15;
+  const HOME_BLOCKS = 100;   // the most blocks Miningcore gives in one answer
 
   const view = document.getElementById('view');
   const banner = document.getElementById('banner');
@@ -155,11 +156,12 @@
     return el('span', { class: 'num' }, label);
   }
 
+  /** `text` is the text to copy, or a function giving it at the moment of the click. */
   function copyButton(text) {
     const button = el('button', { type: 'button', class: 'btn ghost small' }, 'Copy');
     button.addEventListener('click', async () => {
       try {
-        await navigator.clipboard.writeText(text);
+        await navigator.clipboard.writeText(typeof text === 'function' ? text() : text);
         button.textContent = 'Copied';
       } catch (_) {
         button.textContent = 'Copy failed';
@@ -167,6 +169,47 @@
       setTimeout(() => { button.textContent = 'Copy'; }, 1800);
     });
     return button;
+  }
+
+  // ------------------------------------------------------------ what the visitor typed
+  //
+  // A wallet address and a worker name per coin, kept in this browser only (nothing is
+  // sent anywhere), so that the values to copy come out complete. What does not look like
+  // an address or a name is neither kept nor shown in a command.
+
+  const ADDRESS_OK = /^[A-Za-z0-9:_.-]{1,512}$/;
+  const WORKER_OK = /^[A-Za-z0-9_.-]{1,32}$/;
+  const kept = (key, pattern) => { const value = store(key) || ''; return pattern.test(value) ? value : ''; };
+  const keptAddress = (coinKey) => kept('xp-addr-' + coinKey, ADDRESS_OK);
+  const keptWorker = (coinKey) => kept('xp-worker-' + coinKey, WORKER_OK);
+  const keepAddress = (coinKey, value) => { if (value === '' || ADDRESS_OK.test(value)) store('xp-addr-' + coinKey, value); };
+
+  /**
+   * One labelled field. `onChange` runs at each keystroke, after the value was kept (or
+   * forgotten when the field is emptied). An unusable value is not kept: the field says so.
+   */
+  function keptField(id, label, storeKey, pattern, initial, placeholder, maxlength, hint, onChange) {
+    const input = el('input', { id, type: 'text', value: initial, placeholder, autocomplete: 'off', spellcheck: 'false', maxlength: String(maxlength) });
+    const note = el('span', { class: 'hint bad', hidden: true }, hint);
+    input.addEventListener('input', () => {
+      const value = input.value.trim();
+      const usable = value === '' || pattern.test(value);
+      note.hidden = usable;
+      if (usable) store(storeKey, value);
+      onChange();
+    });
+    return { input, node: el('label', { class: 'grow' }, label, input, note), value: () => { const v = input.value.trim(); return pattern.test(v) ? v : ''; } };
+  }
+
+  /** The two fields of a "Connect your miner" box. `fallback` is an address typed on "My miner". */
+  function identityFields(coinKey, symbol, fallback, onChange) {
+    const address = keptField('connect-address', 'Wallet address', 'xp-addr-' + coinKey, ADDRESS_OK,
+      keptAddress(coinKey) || (ADDRESS_OK.test(fallback || '') ? fallback : ''), 'Your ' + (symbol || 'wallet') + ' address', 512,
+      'Letters, digits and : _ . - only.', onChange);
+    const worker = keptField('connect-worker', 'Worker name', 'xp-worker-' + coinKey, WORKER_OK, keptWorker(coinKey), 'for example rig1', 32,
+      'Letters, digits and _ . - only, 32 at most.', onChange);
+    worker.node.className = '';
+    return { address, worker, node: el('div', { class: 'lookup identity' }, address.node, worker.node) };
   }
 
   // ------------------------------------------------------------ model
@@ -249,7 +292,18 @@
     // derived from the difficulty of the block being mined and the block time aimed at.
     const service = S.extPool.get(ext.id);
     const measured = service && service.network && num(service.network.hashesPerSecond) > 0 ? service.network : null;
+    // Blocks of the last 24 hours and the effort of the round: exact when the miner service
+    // gives them; otherwise counted in the few blocks ltr-pool lists, and no effort.
+    const dayAgo = Date.now() - 86400e3;
+    const listed = recent.filter((b) => Date.parse(b.created) > dayAgo).length;
+    const exact = service && Number.isInteger(service.blocks24h) && service.blocks24h >= 0;
+    const lastOfService = service && service.lastBlock && num(service.lastBlock.time) > 0 ? new Date(num(service.lastBlock.time) * 1000).toISOString() : null;
+    const round = service && service.round && service.round.complete === true ? service.round : null;
     return {
+      blocks24h: exact ? service.blocks24h : listed,
+      blocks24hCapped: !exact && recent.length > 0 && listed === recent.length,
+      lastBlock: lastOfService || (recent.length ? recent[0].created : null),
+      effort: round && blockWork > 0 ? num(round.work) / blockWork : null,
       measured: measured ? { blocks: num(measured.blocks), seconds: num(measured.seconds) } : null,
       network: typeof s.network === 'string' ? s.network : '',
       fee: num(s.fee_bps) / 100,
@@ -468,9 +522,30 @@
 
   const sum = (values) => values.reduce((total, v) => total + (Number(v) || 0), 0);
 
+  /** The table of the home page: ten columns, so its cells are set closer than elsewhere. */
+  function coinsTable(headers, rows, emptyText) {
+    const node = table(headers, rows, emptyText);
+    node.classList.add('coins');
+    return node;
+  }
+
   async function renderHome() {
     const coins = visibleCoins();
     const apisOf = (coin) => coin.pools.map((p) => S.pools.get(p.id)).filter(Boolean);
+
+    // The latest blocks of every pool Miningcore serves (asking for another one would be an
+    // error in the console). 100 is the most the API gives at once: the blocks of the last
+    // 24 hours are counted in them, and shown as "100+" when all of them are that recent.
+    const served = coins.flatMap((coin) => coin.pools.filter((p) => S.pools.has(p.id)));
+    const lists = await Promise.all(served.map((p) =>
+      getJSON('/api/pools/' + encodeURIComponent(p.id) + '/blocks?page=0&pageSize=' + HOME_BLOCKS).catch(() => null)));
+    const blocksOf = new Map(served.map((p, i) => [p.id, Array.isArray(lists[i]) ? lists[i] : null]));
+    const dayAgo = Date.now() - 86400e3;
+    const pct = (rate, net) => (net > 0 ? fmtPercent(Math.min(1, rate / net)) + ' of network' : null);
+    const blocksCell = (count, capped, last) => el('td', { class: 'r num' }, count === null ? '—' : fmtNumber(count, 0) + (capped ? '+' : ''),
+      el('div', { class: 'sub' }, last ? 'last ' + fmtAgo(last) : 'none yet'));
+    const effortCell = (effort) => el('td', { class: 'r num' }, effort === null ? '—' : fmtPercent(effort));
+
     const rows = coins.map((coin) => {
       const symbol = symbolOf(coin);
       const apis = apisOf(coin);
@@ -480,6 +555,19 @@
       const fees = [...new Set(apis.map((a) => Number(a.poolFeePercent)).filter(Number.isFinite))].sort((a, b) => a - b);
       const fee = !fees.length ? '—' : fees.length === 1 ? fmtNumber(fees[0], 2) + '%' : fmtNumber(fees[0], 2) + '–' + fmtNumber(fees[fees.length - 1], 2) + '%';
       const net = (first && first.networkStats) || {};
+      const rate = sum(apis.map((a) => a.poolStats && a.poolStats.poolHashrate));
+      // One line for the solo and the PPLNS pool of a coin: their blocks are added, the
+      // latest block is the more recent of the two, and the effort is the one of the
+      // PPLNS round (miners of a solo pool share no round).
+      const known = coin.pools.map((p) => blocksOf.get(p.id)).filter(Boolean);
+      const recentCount = known.length ? sum(known.map((list) => list.filter((b) => Date.parse(b.created) > dayAgo).length)) : null;
+      const capped = known.some((list) => list.length >= HOME_BLOCKS && list.every((b) => Date.parse(b.created) > dayAgo));
+      const lastTimes = apis.map((a) => a.lastPoolBlockTime).filter(Boolean).sort();
+      const last = lastTimes.length ? lastTimes[lastTimes.length - 1] : null;
+      const shared = coin.pools.find((p) => p.scheme === 'PPLNS' && !p.directSolo && S.pools.has(p.id));
+      const sharedApi = shared ? S.pools.get(shared.id) : null;
+      const effort = sharedApi && sharedApi.lastPoolBlockTime && Number.isFinite(Number(sharedApi.poolEffort)) && sharedApi.poolEffort !== null
+        ? Number(sharedApi.poolEffort) : null;
       return el('tr', {},
         el('td', {}, el('div', { class: 'coin' }, badge(coin, symbol),
           el('div', {}, el('a', { class: 'name', href: '#' + coin.coin }, coin.label),
@@ -487,9 +575,12 @@
         el('td', {}, first && first.coin ? el('span', { class: 'chip' }, first.coin.algorithm) : '—'),
         el('td', { class: 'muted' }, modes.join(' · '), viaCoin ? el('div', { class: 'sub' }, 'mined with ' + viaCoin.label) : null),
         el('td', { class: 'r num' }, fee),
-        el('td', { class: 'r num strong' }, first ? fmtHashrate(sum(apis.map((a) => a.poolStats && a.poolStats.poolHashrate)), first) : '—'),
+        el('td', { class: 'r num strong' }, first ? fmtHashrate(rate, first) : '—',
+          first && pct(rate, Number(net.networkHashrate)) ? el('div', { class: 'sub' }, pct(rate, Number(net.networkHashrate))) : null),
         el('td', { class: 'r num muted' }, first ? fmtHashrate(net.networkHashrate, first) : '—'),
         el('td', { class: 'r num' }, first ? fmtNumber(sum(apis.map((a) => a.poolStats && a.poolStats.connectedMiners)), 0) : '—'),
+        first ? blocksCell(recentCount, capped, last) : el('td', { class: 'r num' }, '—'),
+        first ? effortCell(effort) : el('td', { class: 'r num' }, '—'),
         el('td', { class: 'r' }, el('a', { class: 'btn ghost small', href: '#' + coin.coin, 'aria-label': 'Mine ' + coin.label }, 'Mine')));
     });
 
@@ -504,17 +595,17 @@
         el('td', {}, ext.algorithm ? el('span', { class: 'chip' }, String(ext.algorithm)) : '—'),
         el('td', { class: 'muted' }, 'PPLNS', el('div', { class: 'sub' }, 'own miner program')),
         el('td', { class: 'r num' }, f ? fmtNumber(f.fee, 2) + '%' : '—'),
-        el('td', { class: 'r num strong' }, f ? fmtHashrate(f.hashrate) : '—'),
+        el('td', { class: 'r num strong' }, f ? fmtHashrate(f.hashrate) : '—',
+          f && pct(f.hashrate, f.networkRate) ? el('div', { class: 'sub' }, pct(f.hashrate, f.networkRate)) : null),
         el('td', { class: 'r num muted' }, f && f.networkRate > 0 ? fmtHashrate(f.networkRate) : '—'),
         el('td', { class: 'r num' }, f ? fmtNumber(f.miners, 0) : '—'),
+        f ? blocksCell(f.blocks24h, f.blocks24hCapped, f.lastBlock) : el('td', { class: 'r num' }, '—'),
+        f ? effortCell(f.effort) : el('td', { class: 'r num' }, '—'),
         el('td', { class: 'r' }, el('a', { class: 'btn ghost small', href: '#' + ext.id, 'aria-label': 'Mine ' + ext.label }, 'Mine'))));
     }
     const extLive = extFigures.map((x) => x.f).filter(Boolean);
 
-    // Only the pools Miningcore serves: asking for another one would be an error in the console.
-    const lists = await Promise.all(coins.flatMap((coin) => coin.pools.filter((p) => S.pools.has(p.id)).map((p) =>
-      getJSON('/api/pools/' + encodeURIComponent(p.id) + '/blocks?page=0&pageSize=' + PAGE_SIZE).catch(() => []))));
-    const recent = lists.flat().concat(extLive.flatMap((f) => f.recent))
+    const recent = [...blocksOf.values()].filter(Boolean).flat().concat(extLive.flatMap((f) => f.recent))
       .sort((a, b) => new Date(b.created) - new Date(a.created)).slice(0, 10);
     const symbolFor = (block) => {
       const ext = extByKey(block.poolId);
@@ -541,8 +632,8 @@
       el('section', {},
         el('h2', {}, 'Coins'),
         listed
-          ? table([{ label: 'Coin' }, { label: 'Algorithm' }, { label: 'Modes' }, { label: 'Fee', right: true }, { label: 'Pool hashrate', right: true },
-            { label: 'Network', right: true }, { label: 'Miners', right: true }, { label: '' }], rows, '')
+          ? coinsTable([{ label: 'Coin' }, { label: 'Algorithm' }, { label: 'Modes' }, { label: 'Fee', right: true }, { label: 'Pool hashrate', right: true },
+            { label: 'Network', right: true }, { label: 'Miners', right: true }, { label: 'Blocks 24 h', right: true }, { label: 'Effort', right: true }, { label: '' }], rows, '')
           : el('p', { class: 'banner' }, 'No coin is open for mining right now.')),
       el('section', {},
         el('h2', {}, 'Latest blocks found'),
@@ -554,7 +645,6 @@
 
   function connectBox(coin, pool, api) {
     const symbol = symbolOf(coin);
-    const user = el('code', {}, 'YOUR_' + (symbol || 'WALLET') + '_ADDRESS.worker_name');
 
     if (pool.minedVia) {
       const parent = sitePool(pool.minedVia);
@@ -573,6 +663,21 @@
         el('p', {}, 'Mining on this pool is closed for now.'));
     }
 
+    // The username and, for merged mining, the password follow what is typed in the fields.
+    const typedOnMyMiner = coin.pools.map((p) => store('xp-lookup-address-' + p.id)).find(Boolean);
+    const user = el('code', {});
+    const userText = () => (fields.address.value() || 'YOUR_' + (symbol || 'WALLET') + '_ADDRESS') + '.' + (fields.worker.value() || 'worker_name');
+    const aux = pool.mergedWith ? coinOfPool(pool.mergedWith) : null;
+    const auxSymbol = aux ? symbolOf(aux) : '';
+    const password = el('code', {});
+    const passwordText = () => (aux ? pool.mergedParam + '=' + (auxField.value() || 'YOUR_' + auxSymbol + '_ADDRESS') : 'x');
+    const show = () => { user.textContent = userText(); password.textContent = passwordText(); };
+    const fields = identityFields(coin.coin, symbol, typedOnMyMiner, show);
+    const auxField = aux ? keptField('connect-aux-address', aux.label + ' address', 'xp-addr-' + aux.coin, ADDRESS_OK, keptAddress(aux.coin),
+      'Your ' + (auxSymbol || aux.label) + ' address', 512, 'Letters, digits and : _ . - only.', show) : null;
+    if (auxField) fields.node.append(auxField.node);
+    show();
+
     const rows = [];
     const apiPorts = (api && api.ports) || {};
     let encrypted = false;
@@ -589,14 +694,13 @@
       rows.push(el('dt', {}, 'TLS fingerprint'), el('dd', {}, el('code', {}, fingerprint), copyButton(fingerprint),
         el('span', { class: 'muted' }, 'SHA-256, optional: --tls-fingerprint with XMRig')));
     }
-    rows.push(el('dt', {}, 'Username'), el('dd', {}, user));
-    const aux = pool.mergedWith ? coinOfPool(pool.mergedWith) : null;
+    rows.push(el('dt', {}, 'Username'), el('dd', {}, user, copyButton(userText)));
     if (aux) {
       rows.push(el('dt', {}, 'Password'),
-        el('dd', {}, el('code', {}, pool.mergedParam + '=YOUR_' + symbolOf(aux) + '_ADDRESS'),
+        el('dd', {}, password, copyButton(passwordText),
           el('span', { class: 'muted' }, 'your ' + aux.label + ' address, mined at the same time')));
     } else {
-      rows.push(el('dt', {}, 'Password'), el('dd', {}, el('code', {}, 'x')));
+      rows.push(el('dt', {}, 'Password'), el('dd', {}, password));
     }
 
     let note;
@@ -609,6 +713,8 @@
     }
     return el('div', { class: 'connect' },
       el('h2', {}, 'Connect your miner'),
+      fields.node,
+      el('p', { class: 'muted small' }, 'Type your address and a name for the machine: the values below then come out ready to copy. They stay in this browser.'),
       el('dl', { class: 'kv' }, rows),
       note ? el('p', { class: 'muted' }, note) : null);
   }
@@ -714,7 +820,11 @@
     const coin = { coin: ext.id, label: ext.label };
     const symbol = ext.symbol;
     const host = stratumHost();
-    const command = 'ltr-miner --pool ' + host + ':' + ext.port + ' --user lt1YOUR_ADDRESS --worker NAME --large-pages';
+    const commandCode = el('code', {});
+    const command = () => 'ltr-miner --pool ' + host + ':' + ext.port + ' --user ' + (fields.address.value() || 'lt1YOUR_ADDRESS')
+      + ' --worker ' + (fields.worker.value() || 'NAME') + ' --large-pages';
+    const fields = identityFields(ext.id, symbol, store('xp-lookup-address-' + ext.id), () => { commandCode.textContent = command(); });
+    commandCode.textContent = command();
     const minPayout = Number(ext.minPayout) > 0 ? Number(ext.minPayout) : 0;
     const maturity = Number.isInteger(ext.maturityBlocks) && ext.maturityBlocks > 0 ? ext.maturityBlocks : 0;
     const perIp = Number.isInteger(ext.maxPerIp) && ext.maxPerIp > 0 ? ext.maxPerIp : 0;
@@ -768,14 +878,16 @@
         tiles),
       el('section', {}, el('div', { class: 'connect' },
         el('h2', {}, 'Connect your miner'),
+        fields.node,
+        el('p', { class: 'muted small' }, 'Type your address and a name for the machine: the command below then comes out ready to copy. They stay in this browser.'),
         el('dl', { class: 'kv' },
           el('dt', {}, 'Pool address'), el('dd', {}, el('code', {}, host + ':' + ext.port), copyButton(host + ':' + ext.port)),
-          el('dt', {}, 'Command'), el('dd', {}, el('code', {}, command), copyButton(command)),
+          el('dt', {}, 'Command'), el('dd', {}, commandCode, copyButton(command)),
           el('dt', {}, 'Miner'), el('dd', {},
             typeof ext.minerUrl === 'string' && /^https:\/\/github\.com\//.test(ext.minerUrl)
               ? el('a', { href: ext.minerUrl, rel: 'noopener noreferrer', target: '_blank' }, 'Download ltr-miner' + (version ? ' ' + version : '') + ' (GitHub)')
               : 'ltr-miner' + (version ? ' ' + version : ''),
-            el('span', { class: 'muted' }, 'replace lt1YOUR_ADDRESS by your ' + ext.label + ' address and NAME by a name for the machine'))),
+            el('span', { class: 'muted' }, 'the command-line miner of the ' + ext.label + ' project'))),
         el('p', { class: 'muted' }, 'Your address is your login: no account, no password. PPLNS: each block the pool finds is shared between miners according to their latest shares.'),
         el('ul', { class: 'muted limits' }, limits.map((text) => el('li', {}, text))))),
       el('section', {}, el('h2', {}, 'Recent blocks'),
@@ -972,8 +1084,9 @@
       const remembered = store('xp-lookup-pool');
       S.lookup.pool = options.some((o) => o.id === remembered) ? remembered : (options[0] ? options[0].id : '');
     }
+    const coinKeyOf = (poolId) => { const c = coinOfPool(poolId); return c ? c.coin : poolId; };
     if (!S.lookup.address) {
-      S.lookup.address = store('xp-lookup-address-' + S.lookup.pool) || '';
+      S.lookup.address = store('xp-lookup-address-' + S.lookup.pool) || keptAddress(coinKeyOf(S.lookup.pool));
       if (!S.lookup.address && DEMO && DEMO.demoMiner) {
         const coin = coinOfPool(S.lookup.pool);
         S.lookup.address = (coin && DEMO.demoMiner[coin.coin]) || '';
@@ -994,6 +1107,7 @@
       S.lookup.address = input.value.trim();
       store('xp-lookup-pool', S.lookup.pool);
       store('xp-lookup-address-' + S.lookup.pool, S.lookup.address);
+      if (S.lookup.address) keepAddress(coinKeyOf(S.lookup.pool), S.lookup.address);
       render();
     });
 
