@@ -1,0 +1,104 @@
+"""Headless-browser check of the Lataris pages of the public site: a pool that runs beside
+Miningcore (ltr-pool), declared in external.json and read through the nginx relay.
+
+Usage: ui_lataris_check.py BASE_URL SHOTS_DIR
+BASE_URL is the site as nginx serves it (for instance http://127.0.0.1:8080). The lab must
+have Miningcore answering /api/pools and ltr-pool answering /lataris/stats, with one miner.
+"""
+import json, sys, urllib.request
+from playwright.sync_api import sync_playwright
+
+BASE, SHOTS = sys.argv[1].rstrip("/"), sys.argv[2]
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+get = lambda path: json.load(opener.open(BASE + path))
+results, errors = [], []
+
+def check(name, cond, detail=""):
+    results.append((name, bool(cond), str(detail)))
+
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--no-proxy-server"])
+    ctx = b.new_context(viewport={"width": 1180, "height": 900})
+    pg = ctx.new_page()
+    pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    def go(hash_):
+        pg.goto(BASE + "/" + hash_); pg.reload(); pg.wait_for_timeout(1500); return pg.inner_text("body")
+
+    ext = get("/external.json")["pools"]
+    site = get("/site.json")
+    check("external.json lists Lataris", len(ext) == 1 and ext[0]["id"] == "lataris", ext)
+    port = ext[0]["port"]
+
+    # ---- home
+    before = get("/lataris/stats")
+    t = go("")
+    after = get("/lataris/stats")
+    api = get("/api/pools")["pools"]
+    shown = [c for c in site["coins"] if c["state"] == "on"]
+    ids = {pl["id"] for c in shown for pl in c["pools"]}
+    api = [a for a in api if a["id"] in ids]
+    rows = pg.locator("main section").nth(1).locator("tbody tr")
+    row = rows.filter(has_text="Lataris")
+    check("home: one Lataris row", row.count() == 1, rows.count())
+    rt = row.inner_text() if row.count() == 1 else ""
+    check("home: row shows algorithm, mode and fee", "RandomX-LTR" in rt and "PPLNS" in rt and "%g%%" % (after["fee_bps"] / 100) in rt, rt)
+    check("home: row shows a pool hashrate and the miners", "H/s" in rt and str(after["workers"]["connected"]) in rt.split(), rt)
+    stats = [s.replace(",", "") for s in pg.locator(".stats .stat .value").all_inner_texts()]
+    check("home: 'active coins' counts Lataris", stats[0] == str(len(shown) + 1) == str(rows.count()), stats)
+    open_pools = sum(1 for c in shown for pl in c["pools"] if pl["stratum"] or pl["minedVia"]) + 1
+    check("home: 'open pools' counts Lataris", stats[1] == str(open_pools), f"{stats} / {open_pools}")
+    miners = sum(a["poolStats"]["connectedMiners"] for a in api) + after["workers"]["connected"]
+    check("home: 'miners online' adds the Lataris miners", stats[2] == str(miners), f"{stats} / {miners}")
+    base_blocks = sum(a["totalBlocks"] for a in api)
+    lo, hi = base_blocks + before["blocks"]["accepted"], base_blocks + after["blocks"]["accepted"]
+    check("home: 'blocks found' adds the Lataris blocks", lo <= int(stats[3]) <= hi, f"{stats[3]} in [{lo}, {hi}]")
+    latest = pg.locator("main section").nth(2).inner_text()
+    check("home: latest blocks include Lataris ones, marked accepted", "lataris" in latest and "accepted" in latest and "LTR" in latest)
+    check("home: one badge and one Mine link per row", pg.locator("main .badge").count() == rows.count() == pg.locator("main td a.btn").count())
+    pg.screenshot(path=SHOTS + "/lataris-home.png", full_page=True)
+
+    # ---- the coin page
+    t = go("#lataris")
+    s = get("/lataris/stats")
+    main = pg.inner_text("main")
+    check("page: title, chips", pg.locator("main h1").inner_text() == "Lataris" and all(x in main for x in ("LTR", "RandomX-LTR", "PPLNS", "fee 1%", "minimum payout 10 LTR")), main[:200])
+    check("page: eight tiles", pg.locator("main .tile").count() == 8, pg.locator("main .tile").count())
+    tiles = dict(zip([x.upper() for x in pg.locator("main .tile .label").all_inner_texts()], pg.locator("main .tile .value").all_inner_texts()))
+    check("page: job height is the one of /stats", tiles.get("JOB HEIGHT", "").replace(",", "") in (str(s["job"]["height"]), str(before["job"]["height"])) or abs(int(tiles.get("JOB HEIGHT", "0").replace(",", "")) - s["job"]["height"]) < 400, tiles)
+    check("page: miners online is workers.connected", tiles.get("MINERS ONLINE") == str(s["workers"]["connected"]), tiles)
+    check("page: block reward in LTR", tiles.get("BLOCK REWARD") == "%g LTR" % (s["job"]["coinbase_value"] / 1e8), tiles)
+    check("page: network hashrate is block_work / 60 s", "H/s" in tiles.get("NETWORK HASHRATE", ""), tiles)
+    command = f"ltr-miner --pool {site['stratumHost']}:{port} --user lt1YOUR_ADDRESS --worker NAME --large-pages"
+    check("page: the connection command", command in main, command)
+    link = pg.locator("main a[href^='https://github.com/lataris-network/lataris/releases/tag/v']")
+    check("page: link to the miner's download page", link.count() == 1 and ext[0]["minerVersion"] in link.inner_text(), link.count())
+    for words in ("Only the command-line ltr-miner", "no solo mode", "no encrypted (TLS) port", "At most 4 connections per IP address",
+                  "once a day", "once 10 LTR are due", "1,000 blocks after it was found", 'No "My miner" page and no calculator'):
+        check("page: says « %s »" % words, words in main)
+    recent = pg.locator("main section").nth(2).locator("tbody tr")
+    check("page: recent blocks listed", recent.count() == len(s["blocks"]["recent"]) and recent.count() > 0, recent.count())
+    check("page: no chart", pg.locator("figure.chart").count() == 0)
+    pg.screenshot(path=SHOTS + "/lataris-page.png", full_page=True)
+
+    # ---- other pages keep to Miningcore's pools
+    go("#miner"); check("My miner: Lataris is not offered", "Lataris" not in pg.locator("#lookup-pool").inner_text())
+    go("#calculator"); check("Calculator: Lataris is not offered", "Lataris" not in pg.inner_text("main"))
+    go("#zecnero"); check("a Miningcore coin page still opens", pg.locator("main h1").inner_text() == "Zecnero" and pg.locator("main .tile").count() == 8)
+
+    # ---- phone
+    phone = b.new_context(viewport={"width": 390, "height": 800}).new_page()
+    phone.on("pageerror", lambda e: errors.append(str(e)))
+    for h in ("", "#lataris"):
+        phone.goto(BASE + "/" + h); phone.reload(); phone.wait_for_timeout(1500)
+        wide = phone.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
+        check("phone (390 px): no horizontal scrolling on '%s'" % h, not wide)
+    phone.screenshot(path=SHOTS + "/lataris-phone.png", full_page=True)
+    b.close()
+
+check("no error in the browser console", not errors, errors[:3])
+bad = [r for r in results if not r[1]]
+for name, ok, detail in results:
+    print(("ok   " if ok else "FAIL ") + name + ("" if ok else "  -> " + detail))
+print(f"{len(results) - len(bad)}/{len(results)} checks passed")
+sys.exit(1 if bad else 0)

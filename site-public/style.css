@@ -137,3 +137,4 @@ input[type=text]{font-family:var(--mono);font-size:.95rem;width:100%}
   .hero h1{font-size:2rem}
   .kv{grid-template-columns:1fr}
 }
+.limits{margin:0;padding-left:1.1rem;display:flex;flex-direction:column;gap:.25rem;font-size:.9rem}

@@ -36,6 +36,7 @@ DB_GIVEN=0
 SKIP_PACKAGES=0
 SKIP_MININGCORE=0
 UPGRADE_MININGCORE=0
+NO_LATARIS=0
 # XtraPool's own copy of the NINJAK1DD fork: its "xtrapool" branch starts from the fork's
 # v0.4.0-rc.3 and carries the pool's additions (hash algorithms). Each version is a branch
 # named xtrapool-N that is never moved once published.
@@ -75,6 +76,9 @@ Usage: install.sh --host NAME [options]     first installation
                        then Miningcore is stopped, replaced and started again: mining is
                        interrupted during that restart only. The previous version is kept
                        and put back if the new one does not answer
+  --no-lataris         Do not list Lataris on the website, even where its pool program
+                       (service "lataris-pool") runs on this machine. Without this option
+                       the coin is listed wherever that service is found, and nowhere else
   -h, --help           This help
 
 The administrator password is asked on the terminal (12 characters minimum), or read
@@ -99,6 +103,7 @@ while [ $# -gt 0 ]; do
         --skip-miningcore) SKIP_MININGCORE=1; shift ;;
         --miningcore-tag)  MININGCORE_TAG="${2:-}"; shift 2 ;;
         --upgrade-miningcore) UPGRADE_MININGCORE=1; shift ;;
+        --no-lataris)   NO_LATARIS=1; shift ;;
         -h|--help)      usage; exit 0 ;;
         *)              usage >&2; die "option inconnue : $1" ;;
     esac
@@ -149,7 +154,8 @@ REPO="$(cd "$HERE/.." && pwd)"
 for needed in "$HERE/nginx/xtrapool.conf" "$HERE/systemd/xtrapool-admin.service" \
               "$HERE/polkit/50-xtrapool-admin.rules" "$HERE/postgres/admin_readonly_role.sql" \
               "$HERE/postgres/admin_payout_role.sql" \
-              "$REPO/site-public/index.html" "$REPO/xtrapool-admin/admin.example.json"; do
+              "$REPO/site-public/index.html" "$REPO/site-public/external.json" \
+              "$HERE/nginx/locations/lataris.conf" "$REPO/xtrapool-admin/admin.example.json"; do
     [ -f "$needed" ] || die "fichier manquant : $needed (lancer le script depuis une copie complète du dépôt)."
 done
 
@@ -523,6 +529,9 @@ fi
 say "Site public"
 install -d -m 0755 -o root -g root /var/www/xtrapool
 install -m 0644 -o root -g root "$REPO/site-public/index.html" "$REPO/site-public/style.css" "$REPO/site-public/app.js" /var/www/xtrapool/
+# The list of pools that run beside Miningcore is decided further down (Lataris): the file in
+# place is kept until then, so that a listed pool does not leave the site during this run.
+[ -e /var/www/xtrapool/external.json ] || install -m 0644 -o root -g root "$REPO/site-public/external.json" /var/www/xtrapool/
 info "installé : /var/www/xtrapool"
 
 say "Compte PostgreSQL en lecture seule"
@@ -757,6 +766,121 @@ PY
         die "nginx refuse la configuration ; elle a été mise de côté dans $SITE.rejected."
     fi
 fi
+# Pools that run beside Miningcore. Today: Lataris, served by its own program ltr-pool
+# (Installer_pool_Lataris.md). Nothing below is done on a machine without that service,
+# and nothing here touches the front proxy or any other nginx file than XtraPool's own.
+LTR_UNIT_FILE=/etc/systemd/system/lataris-pool.service
+LTR_ENV_FILE=/etc/lataris/pool.env
+LOCATIONS=/etc/nginx/xtrapool-locations
+INCLUDE_LINE="    include $LOCATIONS/*.conf;"
+WANT_LATARIS=0
+if [ "$NO_LATARIS" -eq 1 ]; then
+    info "Lataris : non affichée (--no-lataris)"
+elif [ -f "$LTR_UNIT_FILE" ] && [ -r "$LTR_ENV_FILE" ]; then
+    LTR_PORT="$(sed -n 's/^LTR_POOL_PORT=\([0-9]\{1,5\}\)[[:space:]]*$/\1/p' "$LTR_ENV_FILE" | tail -n 1)"
+    # ltr-pool only listens on a loopback address for its statistics; the port is the one of its unit.
+    LTR_STATS_PORT="$(sed -n 's/^ExecStart=.*--metrics[= ]127\.0\.0\.1:\([0-9]\{1,5\}\)\([[:space:]].*\)\{0,1\}$/\1/p' "$LTR_UNIT_FILE" | tail -n 1)"
+    LTR_MAX_PER_IP="$(sed -n 's/^ExecStart=.*--max-per-ip[= ]\([0-9]\{1,4\}\)\([[:space:]].*\)\{0,1\}$/\1/p' "$LTR_UNIT_FILE" | tail -n 1)"
+    LTR_VERSION="$(/usr/local/bin/ltr-pool --version 2>/dev/null | sed -n 's/^ltr-pool \([0-9][0-9A-Za-z.-]*\)$/\1/p' | head -n 1 || true)"
+    if [ -z "$LTR_PORT" ] || [ "$LTR_PORT" -lt 1 ] || [ "$LTR_PORT" -gt 65535 ]; then
+        info "Lataris : LTR_POOL_PORT introuvable dans $LTR_ENV_FILE ; non affichée"
+    elif [ -z "$LTR_STATS_PORT" ] || [ "$LTR_STATS_PORT" -lt 1 ] || [ "$LTR_STATS_PORT" -gt 65535 ]; then
+        info "Lataris : « --metrics=127.0.0.1:PORT » introuvable dans $LTR_UNIT_FILE ; non affichée"
+    else
+        WANT_LATARIS=1
+    fi
+else
+    info "Lataris : service lataris-pool absent de cette machine ; rien à faire"
+fi
+
+# The one line that makes xtrapool.conf read the files of $LOCATIONS. A configuration
+# written before this version does not have it: it is added once, the previous file is
+# kept beside it, and put back if nginx refuses the result.
+if [ "$WANT_LATARIS" -eq 1 ] && ! grep -qF "$INCLUDE_LINE" "$SITE"; then
+    cp -p "$SITE" "$SITE.before-lataris"
+    if XP_INCLUDE="$INCLUDE_LINE" python3 - "$SITE" <<'PY'
+import os, sys
+path = sys.argv[1]
+text = open(path).read()
+anchor = "    # Website: three static files.\n"
+if text.count(anchor) != 1:
+    sys.exit(1)
+added = ("    # Pools that run beside Miningcore (Lataris): one file per pool, put there by install.sh\n"
+         "    # only where that pool exists. An empty or missing directory is not an error.\n"
+         + os.environ["XP_INCLUDE"] + "\n\n")
+open(path, "w").write(text.replace(anchor, added + anchor))
+PY
+    then
+        if nginx -t 2>/tmp/xtrapool-nginx-test.log; then
+            info "$SITE : ligne « include » ajoutée (ancien fichier : $SITE.before-lataris)"
+        else
+            mv "$SITE.before-lataris" "$SITE"
+            cat /tmp/xtrapool-nginx-test.log >&2
+            info "ATTENTION : nginx refuse la ligne ajoutée ; $SITE remis comme avant. Lataris non affichée."
+            WANT_LATARIS=0
+        fi
+    else
+        rm -f "$SITE.before-lataris"
+        info "ATTENTION : repère introuvable dans $SITE (fichier modifié à la main ?) ; il n'est pas touché. Lataris non affichée."
+        WANT_LATARIS=0
+    fi
+fi
+
+if [ "$WANT_LATARIS" -eq 1 ]; then
+    install -d -m 0755 -o root -g root "$LOCATIONS"
+    [ ! -e "$LOCATIONS/lataris.conf" ] || cp -p "$LOCATIONS/lataris.conf" "$LOCATIONS/lataris.conf.previous~"
+    sed "s|proxy_pass http://127.0.0.1:47351;|proxy_pass http://127.0.0.1:$LTR_STATS_PORT;|" \
+        "$HERE/nginx/locations/lataris.conf" > "$LOCATIONS/lataris.conf"
+    chmod 0644 "$LOCATIONS/lataris.conf"
+    if nginx -t 2>/tmp/xtrapool-nginx-test.log; then
+        rm -f "$LOCATIONS/lataris.conf.previous~"
+        XP_PORT="$LTR_PORT" XP_PER_IP="${LTR_MAX_PER_IP:-4}" XP_VERSION="$LTR_VERSION" \
+        python3 - /var/www/xtrapool/external.json <<'PY'
+import json, os, sys
+version = os.environ["XP_VERSION"]
+pool = {
+    "id": "lataris", "kind": "ltr-pool", "label": "Lataris", "symbol": "LTR",
+    "algorithm": "RandomX-LTR", "stats": "/lataris/stats",
+    "port": int(os.environ["XP_PORT"]),
+    # Lataris aims at one block every 60 seconds.
+    "blockSeconds": 60,
+    # ltr-pool's own limit, 4 unless its unit says otherwise.
+    "maxPerIp": int(os.environ["XP_PER_IP"]),
+    # The operator's payout rule (Paiements_pool_Lataris.md): the payer runs elsewhere and
+    # cannot be read from this machine.
+    "payoutEvery": "once a day", "minPayout": 10, "maturityBlocks": 1000,
+}
+if version:
+    pool["minerVersion"] = version
+    pool["minerUrl"] = "https://github.com/lataris-network/lataris/releases/tag/v" + version
+tmp = sys.argv[1] + ".tmp"
+with open(tmp, "w") as out:
+    json.dump({"pools": [pool]}, out, indent=1)
+    out.write("\n")
+os.chmod(tmp, 0o644)
+os.replace(tmp, sys.argv[1])
+PY
+        info "Lataris : affichée sur le site (port des mineurs $LTR_PORT, statistiques lues sur 127.0.0.1:$LTR_STATS_PORT)"
+    else
+        cat /tmp/xtrapool-nginx-test.log >&2
+        if [ -e "$LOCATIONS/lataris.conf.previous~" ]; then
+            mv "$LOCATIONS/lataris.conf.previous~" "$LOCATIONS/lataris.conf"
+        else
+            rm -f "$LOCATIONS/lataris.conf"
+        fi
+        info "ATTENTION : nginx refuse $LOCATIONS/lataris.conf ; retiré. Lataris non affichée."
+    fi
+elif [ -e "$LOCATIONS/lataris.conf" ]; then
+    # No longer wanted on this machine: the relay goes, and the site lists no such pool.
+    rm -f "$LOCATIONS/lataris.conf"
+    info "Lataris : relais nginx retiré ($LOCATIONS/lataris.conf)"
+fi
+if [ "$WANT_LATARIS" -eq 0 ]; then
+    install -m 0644 -o root -g root "$REPO/site-public/external.json" /var/www/xtrapool/external.json
+fi
+# Never reload a configuration nginx refuses: the one in memory keeps serving.
+nginx -t 2>/tmp/xtrapool-nginx-test.log || { cat /tmp/xtrapool-nginx-test.log >&2; die "nginx refuse sa configuration ; rien n'a été rechargé, le site en place continue de répondre."; }
+
 if [ "$HAVE_SYSTEMD" -eq 1 ]; then
     systemctl reload nginx 2>/dev/null || systemctl restart nginx
     info "nginx rechargé"
