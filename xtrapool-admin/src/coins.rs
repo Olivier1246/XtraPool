@@ -1019,12 +1019,44 @@ pub const TX_FEES_FORM_FIELD: &str = "tx_fees_form";
 /// The checkbox of that choice.
 pub const MINERS_PAY_TX_FEES_FIELD: &str = "miners_pay_tx_fees";
 
-/// Whether `coin` can make its miners pay the fees of payout transactions: a coin Miningcore
-/// lists in its "bitcoin" family (its payouts go through `sendmany`, which can take the fee
-/// out of the amounts sent), with a pool that holds rewards. Direct solo pays in the block
-/// itself: there is no payout transaction.
-pub fn tx_fees_choice_offered(defs: &BTreeMap<String, CoinDef>, added: &Added, coin: &str) -> bool {
-    defs.get(coin).is_some_and(|d| d.listed_as == "bitcoin") && has_held_pools(added, coin)
+/// First version of the pool's own Miningcore whose Zecnero family can make the miners pay
+/// the transaction fees.
+pub const ZECNERO_TX_FEES_SINCE: u32 = 6;
+
+/// Who can be made to pay the fees of payout transactions for `coin`, and how they are split.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TxFeesChoice {
+    /// A coin Miningcore lists in its "bitcoin" family: its payouts go through `sendmany`,
+    /// which takes the fee out of the amounts sent, in equal parts.
+    EqualParts,
+    /// Zecnero: the fees of the payment and of the shielding before it, in proportion to
+    /// what each miner is paid.
+    Proportional,
+    /// Zecnero on a Miningcore copy that does not know the setting yet.
+    NeedsUpgrade,
+    /// Not a choice for this coin.
+    No,
+}
+
+/// The choice offered for `coin`: only with a pool that holds rewards (direct solo pays in
+/// the block itself: there is no payout transaction).
+pub fn tx_fees_choice(
+    defs: &BTreeMap<String, CoinDef>,
+    added: &Added,
+    coin: &str,
+    miningcore_version: Option<u32>,
+) -> TxFeesChoice {
+    if !has_held_pools(added, coin) {
+        return TxFeesChoice::No;
+    }
+    match defs.get(coin).map(|d| d.listed_as.as_str()) {
+        Some("bitcoin") => TxFeesChoice::EqualParts,
+        Some("zecnero") => match miningcore_version {
+            Some(v) if v >= ZECNERO_TX_FEES_SINCE => TxFeesChoice::Proportional,
+            _ => TxFeesChoice::NeedsUpgrade,
+        },
+        _ => TxFeesChoice::No,
+    }
 }
 
 fn pool_makes_miners_pay(pool: &Value) -> bool {
@@ -1660,10 +1692,11 @@ mod tests {
     }
 
     #[test]
-    fn the_choice_of_who_pays_transaction_fees_is_offered_to_the_bitcoin_family_only() {
+    fn the_choice_of_who_pays_transaction_fees_depends_on_the_family_and_the_version() {
         let defs = parse_coin_defs(
             r#"{"bitcoin": {"name": "Bitcoin", "symbol": "BTC", "family": "bitcoin"},
                 "zcash": {"name": "ZCash", "symbol": "ZEC", "family": "equihash"},
+                "zecnero": {"name": "Zecnero", "symbol": "ZMR", "family": "zecnero"},
                 "monero": {"name": "Monero", "symbol": "XMR", "family": "cryptonote"}}"#,
         )
         .unwrap();
@@ -1678,18 +1711,29 @@ mod tests {
             pools: vec![
                 pool("btc-pplns", "bitcoin", false),
                 pool("zec-pplns", "zcash", false),
+                pool("zmr-pplns", "zecnero", false),
                 pool("xmr-pplns", "monero", false),
             ],
             ..Added::default()
         };
-        assert!(tx_fees_choice_offered(&defs, &added, "bitcoin"));
-        assert!(!tx_fees_choice_offered(&defs, &added, "zcash"));
-        assert!(!tx_fees_choice_offered(&defs, &added, "monero"));
+        let choice =
+            |coin: &str, version: Option<u32>| tx_fees_choice(&defs, &added, coin, version);
+        assert_eq!(choice("bitcoin", None), TxFeesChoice::EqualParts);
+        assert_eq!(choice("bitcoin", Some(5)), TxFeesChoice::EqualParts);
+        assert_eq!(choice("zcash", Some(6)), TxFeesChoice::No);
+        assert_eq!(choice("monero", Some(6)), TxFeesChoice::No);
+        assert_eq!(choice("zecnero", None), TxFeesChoice::NeedsUpgrade);
+        assert_eq!(choice("zecnero", Some(5)), TxFeesChoice::NeedsUpgrade);
+        assert_eq!(choice("zecnero", Some(6)), TxFeesChoice::Proportional);
+        assert_eq!(choice("zecnero", Some(7)), TxFeesChoice::Proportional);
         let direct_only = Added {
             pools: vec![pool("btc-solo", "bitcoin", true)],
             ..Added::default()
         };
-        assert!(!tx_fees_choice_offered(&defs, &direct_only, "bitcoin"));
+        assert_eq!(
+            tx_fees_choice(&defs, &direct_only, "bitcoin", Some(6)),
+            TxFeesChoice::No
+        );
     }
 
     #[test]

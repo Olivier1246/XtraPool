@@ -1050,7 +1050,8 @@
     const paymentRows = payments.map((p) => el('tr', {},
       el('td', { title: date(p.time) }, date(p.time)),
       el('td', {}, state(p.state)),
-      el('td', { class: 'r num' }, coins(p.units)),
+      el('td', { class: 'r num' }, coins(p.units),
+        num(p.fee) > 0 ? el('div', { class: 'sub' }, 'of which ' + coins(p.fee) + ' transaction fee') : null),
       el('td', { class: 'num', title: typeof p.txid === 'string' ? p.txid : '' }, shorten(typeof p.txid === 'string' ? p.txid : '', 12, 10))));
 
     return [

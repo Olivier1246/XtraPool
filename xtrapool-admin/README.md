@@ -696,14 +696,14 @@ Constat par famille, lu dans le code de la copie de Miningcore et dans `ltr-pool
 | Famille « bitcoin » de Miningcore (Bitcoin, Bitcoin Cash, Litecoin…) | La pool par défaut ; les mineurs avec `minersPayTxFees` | Oui, case de la page « Réglages d'une monnaie » |
 | Bitcoin en solo direct | Personne : le bloc paie le mineur, sans transaction de paiement | Sans objet |
 | Monero et sa famille | Les mineurs : 0,03 XMR retenus sur chaque bloc avant le partage (valeur fixe du code) | Non |
-| Zecnero | La pool | Non, dans la version `xtrapool-5` |
-| Lataris (`ltr-pool` 0.1.1) | La pool | Non |
+| Zecnero | La pool par défaut ; les mineurs avec `minersPayTxFees` (version `xtrapool-6` de Miningcore) | Oui, même case |
+| Lataris | La pool avec le programme officiel ; les mineurs avec le payeur modifié (`Olivier1246/lataris`, branche `xtrapool`) | Dans `payout.conf` du conteneur, pas dans cette page |
 
 Quand la pool paie et que ses frais sont à 0 %, son portefeuille ne contient que ce qu'il doit aux mineurs : le paiement est refusé faute de fonds.
 
 ### Dans la page « Réglages d'une monnaie »
 
-Case « Faire payer aux mineurs les frais des transactions de paiement », dans le bloc des frais. Elle n'est proposée que pour une monnaie que Miningcore range dans sa famille « bitcoin » et qui a une pool détenant les récompenses.
+Case « Faire payer aux mineurs les frais des transactions de paiement », dans le bloc des frais. Elle est proposée pour une monnaie que Miningcore range dans sa famille « bitcoin », et pour Zecnero quand le Miningcore installé est en version `xtrapool-6` ou plus (sinon la page dit quelle mise à jour lancer) ; dans les deux cas il faut une pool détenant les récompenses.
 
 - Cochée : `minersPayTxFees` est écrit dans `paymentProcessing` de chaque pool de la monnaie qui détient les récompenses. Miningcore demande alors au portefeuille (`sendmany`) de retirer les frais des montants envoyés, à parts égales entre les destinataires de la transaction.
 - Décochée : le réglage est retiré (comportement par défaut de Miningcore : la pool paie).
@@ -711,6 +711,15 @@ Case « Faire payer aux mineurs les frais des transactions de paiement », dans 
 - Le changement redémarre Miningcore, comme les autres réglages de cette page.
 
 Le mineur reçoit son solde moins sa part des frais ; le site et la base affichent comme payé le solde entier.
+
+**Zecnero, case cochée** (détail dans `docs/zecnero.md` de la copie de Miningcore) :
+
+- Sont retenus : les frais réels de la transaction de paiement, et ceux des transactions qui ont protégé (« shield ») les pièces minées depuis le paiement précédent de la pool.
+- Répartition : au prorata du solde payé à chacun dans la transaction.
+- Le portefeuille de Zecnero n'a pas d'envoi « frais déduits » et n'annonce ses frais qu'après avoir construit la transaction. Les montants sont donc calculés sur les frais attendus (5 000 unités par action : une par paiement, une pour la monnaie rendue), puis ajustés quand la transaction est définitive : un trop-perçu reste dans le solde du mineur, un manque est reporté sur le paiement suivant.
+- Si le portefeuille répond qu'il manque de fonds, le lot est redemandé une fois avec les frais maximum du portefeuille (0,01 ZMR) ; le trop-perçu revient aux mêmes mineurs.
+- Les deux pools d'une monnaie partagent un portefeuille : les frais de protection sont retenus sur les mineurs de la pool dont le cycle a fait la protection.
+- Le fichier `zecnero-payouts-<pool>.json` change de format (il garde en plus les frais restant à retenir). L'ancien format est relu tel quel ; un Miningcore plus ancien ne sait pas lire le nouveau et arrête ses paiements dessus : ne pas revenir en arrière avec un lot en cours.
 
 ### Essais du 18/12/2026 (laboratoire)
 
@@ -734,6 +743,22 @@ Constats annexes :
 - En PPLNS, sur le laboratoire, 25 BTC d'un bloc n'ont été attribués à personne et sont restés dans le portefeuille (effet de la fenêtre au démarrage d'une pool).
 
 **Non essayé** : le réseau principal ; une autre monnaie de la famille que Bitcoin et Bitcoin Cash ; un paiement dont la part de frais dépasserait le montant dû à un mineur ; les familles equihash et progpow (la case ne leur est pas proposée).
+
+### Essais du 18/12/2026, Zecnero (laboratoire)
+
+Regtest aux règles du réseau principal, `zecnerod` 1.0.0, `zecnero-wallet` 0.4.2, Miningcore de la branche `zecnero-miners-pay-fees`, deux pools, portefeuille qui détenait plus que ce qu'il devait.
+
+| Essai | Résultat |
+| --- | --- |
+| Page, Miningcore marqué `xtrapool-6` : frais de pool 1 % → 0 %, case cochée | « Frais de la pool : 1 % → 0 %. », « Frais des transactions de paiement : payés par les mineurs. » ; `minersPayTxFees: true` dans les deux pools ; redémarrage en 6,2 s |
+| Lot d'avant la mise à jour, encore en cours | Relu dans l'ancien format et soldé tel quel |
+| Réponses du portefeuille | `fee` présent pour `send` et `shield` : 0,00015 ZMR pour deux paiements, 0,0001 pour un, comme attendu |
+| Trois protections (0,0003, 0,0002 et 0,00165 ZMR) puis un paiement à deux mineurs | 0,0023 ZMR retenus : 131 429 et 98 571 unités pour des soldes de 6,25015 et 4,68764981 ZMR |
+| Lot construit pendant que le précédent était en cours | Ne retient que ses propres frais |
+| Bilan | Reçu par le portefeuille des mineurs : 20,31062613 ZMR ; frais retenus : 0,00232368 ; débité : 20,31294981, soit la somme des deux |
+| Tests de la famille dans Miningcore | 84 réussis ; 13 fonctions de test nouvelles |
+
+**Non essayé avec un vrai portefeuille** (essayé avec un portefeuille simulé seulement) : un portefeuille qui détient exactement ce qu'il doit ; la seconde demande aux frais maximum ; des frais réels inférieurs ou supérieurs aux frais attendus ; une transaction refusée ou expirée. **Non essayé** : le réseau principal.
 
 ## Accès aux nœuds des monnaies
 
