@@ -376,7 +376,7 @@ Attendu : les deux ports ouverts ; `"chain":"main"` ; `401` pour la dernière (l
 
 ### 3.2 Mettre à jour la pool et Miningcore
 
-Zecnero demande la version `xtrapool-4` de Miningcore ou une suivante ; le script installe `xtrapool-5`, qui corrige l'envoi des travaux (voir « Constats sur le réseau principal ») :
+Zecnero demande la version `xtrapool-4` de Miningcore ou une suivante ; le script installe `xtrapool-6` (`xtrapool-5` a corrigé l'envoi des travaux, voir « Constats sur le réseau principal » ; `xtrapool-6` ajoute les frais de transaction payés par les mineurs, sur option) :
 
 ```bash
 cd ~/XtraPool
@@ -391,7 +391,7 @@ cat /opt/miningcore/.xtrapool-source
 systemctl is-active miningcore xtrapool-admin
 ```
 
-Attendu : une ligne qui finit par `xtrapool-5`, et deux fois `active`.
+Attendu : une ligne qui finit par `xtrapool-6`, et deux fois `active`.
 
 Mémoire : Miningcore garde une clé RandomX par monnaie RandomX, 268 Mio mesurés pour celle de Zecnero, deux pendant un changement de clé. Le VPS avait 6 435 Mo disponibles le 13/12/2026.
 
@@ -513,7 +513,7 @@ curl -s -m 8 -H 'content-type: application/json' -H "Authorization: Bearer $TOKE
 
 **En PPLNS, le premier bloc d'une pool ne paie qu'une petite part à ses mineurs.** La récompense se répartit sur une fenêtre de parts valant deux fois la difficulté du réseau (facteur 2) ; un bloc trouvé tôt n'en couvre qu'une partie, et le reste n'est attribué à personne : il reste dans le portefeuille de la pool. Constaté le 15/12/2026 : bloc trouvé à 13 % d'effort, 0,4026 ZMR au mineur pour ses parts sur 6,0625, soit 6,6 %. En solo, le mineur qui trouve le bloc reçoit la récompense moins les frais.
 
-Les frais des transactions de paiement sont payés par le portefeuille de la pool.
+Les frais des transactions de paiement, et ceux des transactions qui protègent les pièces minées, sont payés par le portefeuille de la pool. Depuis `xtrapool-6`, la case « Faire payer aux mineurs les frais des transactions de paiement » de la page « Réglages d'une monnaie » les retient sur les mineurs, au prorata de ce qui est payé à chacun (détail et essais : `xtrapool-admin/README.md`, « Qui paie les frais des transactions de paiement »). Sans elle, des frais de pool à 0 % bloquent les paiements.
 
 ## 6. À sauvegarder, à ne pas toucher
 

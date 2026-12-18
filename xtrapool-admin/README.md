@@ -683,6 +683,83 @@ Sur le laboratoire, à travers nginx, Litecoin sur une chaîne privée, pool PPL
 
 **Incident du laboratoire pendant l'essai** : après le remplacement du programme de Miningcore pendant qu'il tournait, son redémarrage a été refusé (« A durable payout-manager ownership marker remains ») ; remise en route par la procédure du fork (`--recover-payout-ownership`). Sur un serveur, le script d'installation arrête Miningcore avant de remplacer son programme.
 
+## Qui paie les frais des transactions de paiement (18/12/2026)
+
+### Ce que c'est
+
+Payer un mineur est une transaction, et une transaction a des frais de réseau. Ce ne sont pas les frais de la pool : les frais de la pool sont la part que l'exploitant garde sur chaque bloc.
+
+Constat par famille, lu dans le code de la copie de Miningcore et dans `ltr-pool` :
+
+| Monnaie | Qui paie les frais de transaction | Réglable |
+| --- | --- | --- |
+| Famille « bitcoin » de Miningcore (Bitcoin, Bitcoin Cash, Litecoin…) | La pool par défaut ; les mineurs avec `minersPayTxFees` | Oui, case de la page « Réglages d'une monnaie » |
+| Bitcoin en solo direct | Personne : le bloc paie le mineur, sans transaction de paiement | Sans objet |
+| Monero et sa famille | Les mineurs : 0,03 XMR retenus sur chaque bloc avant le partage (valeur fixe du code) | Non |
+| Zecnero | La pool par défaut ; les mineurs avec `minersPayTxFees` (version `xtrapool-6` de Miningcore) | Oui, même case |
+| Lataris | La pool avec le programme officiel ; les mineurs avec le payeur modifié (`Olivier1246/lataris`, branche `xtrapool`) | Dans `payout.conf` du conteneur, pas dans cette page |
+
+Quand la pool paie et que ses frais sont à 0 %, son portefeuille ne contient que ce qu'il doit aux mineurs : le paiement est refusé faute de fonds.
+
+### Dans la page « Réglages d'une monnaie »
+
+Case « Faire payer aux mineurs les frais des transactions de paiement », dans le bloc des frais. Elle est proposée pour une monnaie que Miningcore range dans sa famille « bitcoin », et pour Zecnero quand le Miningcore installé est en version `xtrapool-6` ou plus (sinon la page dit quelle mise à jour lancer) ; dans les deux cas il faut une pool détenant les récompenses.
+
+- Cochée : `minersPayTxFees` est écrit dans `paymentProcessing` de chaque pool de la monnaie qui détient les récompenses. Miningcore demande alors au portefeuille (`sendmany`) de retirer les frais des montants envoyés, à parts égales entre les destinataires de la transaction.
+- Décochée : le réglage est retiré (comportement par défaut de Miningcore : la pool paie).
+- Une pool en solo direct n'est pas touchée.
+- Le changement redémarre Miningcore, comme les autres réglages de cette page.
+
+Le mineur reçoit son solde moins sa part des frais ; le site et la base affichent comme payé le solde entier.
+
+**Zecnero, case cochée** (détail dans `docs/zecnero.md` de la copie de Miningcore) :
+
+- Sont retenus : les frais réels de la transaction de paiement, et ceux des transactions qui ont protégé (« shield ») les pièces minées depuis le paiement précédent de la pool.
+- Répartition : au prorata du solde payé à chacun dans la transaction.
+- Le portefeuille de Zecnero n'a pas d'envoi « frais déduits » et n'annonce ses frais qu'après avoir construit la transaction. Les montants sont donc calculés sur les frais attendus (5 000 unités par action : une par paiement, une pour la monnaie rendue), puis ajustés quand la transaction est définitive : un trop-perçu reste dans le solde du mineur, un manque est reporté sur le paiement suivant.
+- Si le portefeuille répond qu'il manque de fonds, le lot est redemandé une fois avec les frais maximum du portefeuille (0,01 ZMR) ; le trop-perçu revient aux mêmes mineurs.
+- Les deux pools d'une monnaie partagent un portefeuille : les frais de protection sont retenus sur les mineurs de la pool dont le cycle a fait la protection.
+- Le fichier `zecnero-payouts-<pool>.json` change de format (il garde en plus les frais restant à retenir). L'ancien format est relu tel quel ; un Miningcore plus ancien ne sait pas lire le nouveau et arrête ses paiements dessus : ne pas revenir en arrière avec un lot en cours.
+
+### Essais du 18/12/2026 (laboratoire)
+
+Laboratoire à part (`/home/claude/feelab`) : Bitcoin Core 31.1 et Bitcoin Cash Node 29.1.0 (téléchargé sur download.bitcoincashnode.org, somme de contrôle égale à celle des deux listes signées ; signatures non vérifiées), chaînes privées, Miningcore `xtrapool-5`, monnaies ajoutées par la page avec 0 % de frais de pool, solo par la pool et PPLNS.
+
+| Essai | Résultat |
+| --- | --- |
+| Bitcoin, case décochée, bloc solo de 50 BTC mûr | Paiement refusé à chaque cycle : `sendmany` code −6 (fonds insuffisants) |
+| Case cochée depuis la page | « Frais des transactions de paiement : payés par les mineurs. » ; `minersPayTxFees: true` écrit dans les deux pools ; Miningcore redémarré en 5,0 s |
+| Cycle suivant, solo | Paiement parti : frais 0,000022 BTC, le mineur reçoit 49,999978 BTC, portefeuille de la pool à 0 ; l'API affiche 50 BTC payés |
+| PPLNS, deux mineurs dans la même transaction (100 et 25 BTC dus) | Frais 0,0000614 BTC, 0,0000307 retirés à chacun : 99,9999693 et 24,9999693 BTC reçus |
+| Case décochée | « … payés par la pool. » ; réglage retiré des deux pools |
+| Même formulaire renvoyé sans changement | « Aucun changement » |
+| Bitcoin Cash, case décochée, bloc solo mûr | Refusé, code −6 |
+| Bitcoin Cash, case cochée | Solo : frais 0,00000191 BCH retirés au mineur. PPLNS à deux mineurs : frais 0,00000406 BCH, 0,00000203 retirés à chacun |
+| Tests du service | 115 réussis, dont 2 nouveaux (réglage écrit et retiré ; case proposée à la seule famille « bitcoin ») |
+
+Constats annexes :
+
+- La page refuse une adresse de pool Bitcoin Cash au format « cashaddr » avec son préfixe (`bchreg:…`), et Miningcore ne démarre pas avec ce format sans préfixe : la pool Bitcoin Cash demande une adresse à l'ancien format. Sur le laboratoire, le nœud a été lancé avec `usecashaddr=0`.
+- En PPLNS, sur le laboratoire, 25 BTC d'un bloc n'ont été attribués à personne et sont restés dans le portefeuille (effet de la fenêtre au démarrage d'une pool).
+
+**Non essayé** : le réseau principal ; une autre monnaie de la famille que Bitcoin et Bitcoin Cash ; un paiement dont la part de frais dépasserait le montant dû à un mineur ; les familles equihash et progpow (la case ne leur est pas proposée).
+
+### Essais du 18/12/2026, Zecnero (laboratoire)
+
+Regtest aux règles du réseau principal, `zecnerod` 1.0.0, `zecnero-wallet` 0.4.2, Miningcore de la branche `zecnero-miners-pay-fees`, deux pools, portefeuille qui détenait plus que ce qu'il devait.
+
+| Essai | Résultat |
+| --- | --- |
+| Page, Miningcore marqué `xtrapool-6` : frais de pool 1 % → 0 %, case cochée | « Frais de la pool : 1 % → 0 %. », « Frais des transactions de paiement : payés par les mineurs. » ; `minersPayTxFees: true` dans les deux pools ; redémarrage en 6,2 s |
+| Lot d'avant la mise à jour, encore en cours | Relu dans l'ancien format et soldé tel quel |
+| Réponses du portefeuille | `fee` présent pour `send` et `shield` : 0,00015 ZMR pour deux paiements, 0,0001 pour un, comme attendu |
+| Trois protections (0,0003, 0,0002 et 0,00165 ZMR) puis un paiement à deux mineurs | 0,0023 ZMR retenus : 131 429 et 98 571 unités pour des soldes de 6,25015 et 4,68764981 ZMR |
+| Lot construit pendant que le précédent était en cours | Ne retient que ses propres frais |
+| Bilan | Reçu par le portefeuille des mineurs : 20,31062613 ZMR ; frais retenus : 0,00232368 ; débité : 20,31294981, soit la somme des deux |
+| Tests de la famille dans Miningcore | 84 réussis ; 13 fonctions de test nouvelles |
+
+**Non essayé avec un vrai portefeuille** (essayé avec un portefeuille simulé seulement) : un portefeuille qui détient exactement ce qu'il doit ; la seconde demande aux frais maximum ; des frais réels inférieurs ou supérieurs aux frais attendus ; une transaction refusée ou expirée. **Non essayé** : le réseau principal.
+
 ## Accès aux nœuds des monnaies
 
 Page « Accès aux nœuds » (`/admin/nodes`), ajoutée le 08/12/2026 : pour chaque monnaie, adresse du nœud, port RPC, identifiant, mot de passe, connexion chiffrée ou non, et annonce des blocs par ZMQ. Plus besoin de modifier un fichier pour pointer une monnaie vers un nœud du réseau local ou d'Internet.

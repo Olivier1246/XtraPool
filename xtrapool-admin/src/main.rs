@@ -2748,6 +2748,38 @@ async fn coin_edit_page(
         )),
         Err(e) => money.push_str(&format!(r#"<p class="muted">{}</p>"#, esc(&e))),
     }
+    let tx_fees = coins::tx_fees_choice(
+        &defs,
+        &added,
+        &coin,
+        define::miningcore_version(&app.settings),
+    );
+    let tx_fees_help = match tx_fees {
+        coins::TxFeesChoice::EqualParts => Some(
+            "Cochée, Miningcore demande au portefeuille de retirer les frais de chaque transaction de paiement des montants envoyés, à parts égales entre ses destinataires : un mineur reçoit son solde moins sa part des frais, et le site affiche comme payé le solde entier. Le solo direct n'est pas concerné : le bloc y paie le mineur sans transaction de paiement.",
+        ),
+        coins::TxFeesChoice::Proportional => Some(
+            "Cochée, Miningcore retire des montants envoyés les frais réels de la transaction de paiement et ceux des transactions qui ont protégé les pièces minées depuis le paiement précédent, au prorata de ce qui est payé à chacun. Le portefeuille n'annonce ses frais qu'une fois la transaction construite : le montant est calculé sur les frais attendus, puis ajusté quand la transaction est définitive (un trop-perçu reste dans le solde du mineur, un manque est reporté sur le paiement suivant). Le site affiche comme payé ce qui quitte le solde, frais compris.",
+        ),
+        _ => None,
+    };
+    if let Some(help) = tx_fees_help {
+        money.push_str(&format!(
+            r#"<input type="hidden" name="{form}" value="1">
+<p><label><input type="checkbox" name="{name}"{checked}> Faire payer aux mineurs les frais des transactions de paiement</label></p>
+<p class="muted">Décochée, la pool paie ces frais : son portefeuille doit garder une réserve en plus des sommes dues, et avec des frais de pool à 0 % les paiements sont refusés faute de fonds.<br>
+{help}</p>"#,
+            form = coins::TX_FEES_FORM_FIELD,
+            name = coins::MINERS_PAY_TX_FEES_FIELD,
+            checked = if coins::miners_pay_tx_fees(&added, &coin) {
+                " checked"
+            } else {
+                ""
+            },
+        ));
+    } else if tx_fees == coins::TxFeesChoice::NeedsUpgrade {
+        money.push_str(r#"<p class="muted">Frais des transactions de paiement : pour les faire payer aux mineurs, cette monnaie demande la version xtrapool-6 de Miningcore (mise à jour : <code>sudo installation/install.sh --upgrade-miningcore</code>). En attendant, la pool les paie.</p>"#);
+    }
 
     // Ports and difficulties: one row per clear port.
     let mut port_rows = String::new();
@@ -3054,6 +3086,30 @@ async fn coin_difficulty_save(
             }
             changed.extend(lines);
         }
+    }
+    // Who pays the fees of payout transactions, when the form carries the choice (a page
+    // opened before this version does not).
+    if form.contains_key(coins::TX_FEES_FORM_FIELD) {
+        let choice = coins::tx_fees_choice(
+            &defs,
+            &added,
+            &coin,
+            define::miningcore_version(&app.settings),
+        );
+        if !matches!(
+            choice,
+            coins::TxFeesChoice::EqualParts | coins::TxFeesChoice::Proportional
+        ) {
+            return refused("Le choix de qui paie les frais des transactions de paiement ne se règle pas pour cette monnaie. Rien n'a été changé.");
+        }
+        let wanted = form
+            .get(coins::MINERS_PAY_TX_FEES_FIELD)
+            .is_some_and(|v| v == "on");
+        changed.extend(coins::set_miners_pay_tx_fees(
+            &mut wanted_added,
+            &coin,
+            wanted,
+        ));
     }
     if coins::family_of(&defs, &coin) == Family::Zecnero {
         match coins::set_zecnero_confirmations(&mut wanted_added, &coin, &form) {

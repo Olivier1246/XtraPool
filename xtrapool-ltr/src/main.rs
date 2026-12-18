@@ -66,6 +66,9 @@ struct Chain {
 struct Batch {
     number: u64,
     outputs: Vec<(String, u64)>,
+    /// Each address's share of the transaction's fee, when the miners pay it (a pool whose
+    /// payer was started with `--payout-miners-pay-fees`); empty otherwise.
+    fees: Vec<(String, u64)>,
     txid: String,
     time: u64,
     state: String,
@@ -158,6 +161,16 @@ fn parse_journal(text: &str) -> Vec<Batch> {
                     .filter_map(|(a, u)| Some((a.clone(), u.as_u64()?)))
                     .filter(|(a, _)| ledger::valid_address(a))
                     .collect(),
+                fees: value
+                    .get("fees")
+                    .and_then(Value::as_object)
+                    .map(|fees| {
+                        fees.iter()
+                            .filter_map(|(a, u)| Some((a.clone(), u.as_u64()?)))
+                            .filter(|(a, _)| ledger::valid_address(a))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 txid: value
                     .get("txid")
                     .and_then(Value::as_str)
@@ -180,16 +193,24 @@ fn parse_journal(text: &str) -> Vec<Batch> {
     batches
 }
 
-/// (confirmed, on its way) for one address. An abandoned batch pays nothing.
+/// What one batch sent to an address, and that address's share of its fee.
+fn sent_and_fee(batch: &Batch, address: &str) -> (u64, u64) {
+    let of = |list: &[(String, u64)]| -> u64 {
+        list.iter()
+            .filter(|(a, _)| a == address)
+            .map(|(_, u)| *u)
+            .sum()
+    };
+    (of(&batch.outputs), of(&batch.fees))
+}
+
+/// (confirmed, on its way) for one address: what was sent and, when the miners pay the
+/// fees, its share of them, as the payer counts it. An abandoned batch pays nothing.
 fn paid(batches: &[Batch], address: &str) -> (u64, u64) {
     let mut sums = (0u64, 0u64);
     for batch in batches {
-        let units: u64 = batch
-            .outputs
-            .iter()
-            .filter(|(a, _)| a == address)
-            .map(|(_, u)| *u)
-            .sum();
+        let (sent, fee) = sent_and_fee(batch, address);
+        let units = sent.saturating_add(fee);
         match batch.state.as_str() {
             "confirmed" => sums.0 += units,
             "prepared" | "sent" => sums.1 += units,
@@ -453,12 +474,20 @@ fn miner_answer(app: &Settings, shared: &Shared, address: &str, time: u64) -> Va
         .collect();
     blocks.sort_by_key(|b| std::cmp::Reverse(b.height));
     let payments: Vec<Value> = shared.payments.as_ref().map_or(Vec::new(), |(batches, _)| {
-        let mut mine: Vec<&Batch> = batches.iter().filter(|b| b.outputs.iter().any(|(a, _)| a == address)).collect();
+        let mut mine: Vec<&Batch> = batches
+            .iter()
+            .filter(|b| b.outputs.iter().any(|(a, _)| a == address))
+            .collect();
         mine.sort_by_key(|b| std::cmp::Reverse(b.number));
         mine.iter()
             .take(LIST)
-            .map(|b| json!({ "batch": b.number, "time": b.time, "state": b.state, "txid": b.txid,
-                "units": b.outputs.iter().filter(|(a, _)| a == address).map(|(_, u)| *u).sum::<u64>() }))
+            .map(|b| {
+                // "units" is what left the miner's balance: what was sent and its share of
+                // the transaction's fee ("fee", 0 when the pool pays the fees).
+                let (sent, fee) = sent_and_fee(b, address);
+                json!({ "batch": b.number, "time": b.time, "state": b.state, "txid": b.txid,
+                    "units": sent.saturating_add(fee), "fee": fee })
+            })
             .collect()
     });
     let last_share = shared.shares.by_address.get(address).map(|d| d.last_share);
@@ -680,6 +709,26 @@ half a li"#;
         assert_eq!(paid(&batches, A), (25000000000, 25000000000));
         assert_eq!(paid(&batches, B), (0, 700));
         assert_eq!(paid(&batches, "lt1pnobodyhere"), (0, 0));
+    }
+
+    #[test]
+    fn a_fee_share_counts_as_paid_with_what_was_sent() {
+        // A batch of a payer started with --payout-miners-pay-fees: 2,000 of fee for A,
+        // 1,000 for B, taken from what was sent.
+        let text = format!(
+            r#"{{"batch":1,"fees":{{"{A}":2000,"{B}":1000}},"outputs":{{"{A}":5999998000,"{B}":2999999000}},"state":"prepared","time":10,"txid":"{}"}}
+{{"batch":1,"reason":null,"state":"confirmed","time":20}}
+{{"batch":2,"outputs":{{"{A}":700}},"state":"prepared","time":30,"txid":"{}"}}"#,
+            "ab".repeat(32),
+            "cd".repeat(32)
+        );
+        let batches = parse_journal(&text);
+        assert_eq!(sent_and_fee(&batches[0], A), (5999998000, 2000));
+        assert_eq!(sent_and_fee(&batches[0], B), (2999999000, 1000));
+        // A batch without fee shares: the pool paid its fee.
+        assert_eq!(sent_and_fee(&batches[1], A), (700, 0));
+        assert_eq!(paid(&batches, A), (6000000000, 700));
+        assert_eq!(paid(&batches, B), (3000000000, 0));
     }
 
     fn block(height: u64, hash: char, payouts: &[(&str, u64)]) -> Block {
