@@ -1,14 +1,16 @@
 """Headless-browser check of the Lataris pages of the public site: a pool that runs beside
 Miningcore (ltr-pool), declared in external.json and read through the nginx relay.
 
-Usage: ui_lataris_check.py BASE_URL SHOTS_DIR
+Usage: ui_lataris_check.py BASE_URL SHOTS_DIR MINER_ADDRESS
 BASE_URL is the site as nginx serves it (for instance http://127.0.0.1:8080). The lab must
-have Miningcore answering /api/pools and ltr-pool answering /lataris/stats, with one miner.
+have Miningcore answering /api/pools, ltr-pool answering /lataris/stats with one miner, and
+xtrapool-ltr answering /lataris/pool and /lataris/miner/ for MINER_ADDRESS, an address that
+has shares, blocks and payments.
 """
 import json, sys, urllib.request
 from playwright.sync_api import sync_playwright
 
-BASE, SHOTS = sys.argv[1].rstrip("/"), sys.argv[2]
+BASE, SHOTS, MINER = sys.argv[1].rstrip("/"), sys.argv[2], sys.argv[3]
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 get = lambda path: json.load(opener.open(BASE + path))
 results, errors = [], []
@@ -68,13 +70,14 @@ with sync_playwright() as p:
     check("page: job height is the one of /stats", tiles.get("JOB HEIGHT", "").replace(",", "") in (str(s["job"]["height"]), str(before["job"]["height"])) or abs(int(tiles.get("JOB HEIGHT", "0").replace(",", "")) - s["job"]["height"]) < 400, tiles)
     check("page: miners online is workers.connected", tiles.get("MINERS ONLINE") == str(s["workers"]["connected"]), tiles)
     check("page: block reward in LTR", tiles.get("BLOCK REWARD") == "%g LTR" % (s["job"]["coinbase_value"] / 1e8), tiles)
-    check("page: network hashrate is block_work / 60 s", "H/s" in tiles.get("NETWORK HASHRATE", ""), tiles)
+    service = get("/lataris/pool")
+    check("page: network hashrate is the one measured over the latest blocks", "H/s" in tiles.get("NETWORK HASHRATE", "") and "work of the last %d blocks" % service["network"]["blocks"] in main, tiles)
     command = f"ltr-miner --pool {site['stratumHost']}:{port} --user lt1YOUR_ADDRESS --worker NAME --large-pages"
     check("page: the connection command", command in main, command)
     link = pg.locator("main a[href^='https://github.com/lataris-network/lataris/releases/tag/v']")
     check("page: link to the miner's download page", link.count() == 1 and ext[0]["minerVersion"] in link.inner_text(), link.count())
     for words in ("Only the command-line ltr-miner", "no solo mode", "no encrypted (TLS) port", "At most 4 connections per IP address",
-                  "once a day", "once 10 LTR are due", "1,000 blocks after it was found", 'No "My miner" page and no calculator'):
+                  "once a day", "once 10 LTR are due", "1,000 blocks after it was found", '"My miner" shows your address as a whole'):
         check("page: says « %s »" % words, words in main)
     recent = pg.locator("main section").nth(2).locator("tbody tr")
     check("page: recent blocks listed", recent.count() == len(s["blocks"]["recent"]) and recent.count() > 0, recent.count())
@@ -82,14 +85,43 @@ with sync_playwright() as p:
     pg.screenshot(path=SHOTS + "/lataris-page.png", full_page=True)
 
     # ---- other pages keep to Miningcore's pools
-    go("#miner"); check("My miner: Lataris is not offered", "Lataris" not in pg.locator("#lookup-pool").inner_text())
+    # ---- My miner, for an address of the pool beside Miningcore
+    go("#miner")
+    check("My miner: Lataris is offered", "Lataris — PPLNS" in pg.locator("#lookup-pool").inner_text())
+    def look(address):
+        pg.select_option("#lookup-pool", "lataris"); pg.wait_for_timeout(600)
+        pg.fill("#lookup-address", address); pg.click("form.lookup button[type=submit]"); pg.wait_for_timeout(1500)
+        return pg.inner_text("main")
+    t = look(MINER)
+    d = get("/lataris/miner/" + MINER)
+    ltr = lambda units: ("%.8f" % (units / 1e8)).rstrip("0").rstrip(".")
+    shown = lambda text: text.replace(",", "")
+    tiles = dict(zip([x.upper() for x in pg.locator("main .tile .label").all_inner_texts()], pg.locator("main .tile .value").all_inner_texts()))
+    check("My miner: eight tiles", len(tiles) == 8, tiles)
+    check("My miner: total paid is the journal's confirmed amount", shown(tiles.get("TOTAL PAID", "")) == ltr(d["paid"]["confirmed"]) + " LTR", f"{tiles.get('TOTAL PAID')} / {d['paid']}")
+    check("My miner: balance due is spendable minus paid", shown(tiles.get("BALANCE DUE", "")) == ltr(d["due"]) + " LTR" and d["due"] == d["earned"]["payable"] - d["paid"]["confirmed"] - d["paid"]["pending"], f"{tiles.get('BALANCE DUE')} / {d['due']}")
+    check("My miner: not yet spendable", shown(tiles.get("NOT YET SPENDABLE", "")) == ltr(d["earned"]["immature"]) + " LTR", tiles.get("NOT YET SPENDABLE"))
+    check("My miner: shares of the last 24 h", shown(tiles.get("SHARES ACCEPTED", "")) == str(d["shares"]["h24"]) and d["shares"]["h24"] > 0, tiles.get("SHARES ACCEPTED"))
+    check("My miner: a hashrate and a last share", "H/s" in tiles.get("HASHRATE", "") and "ago" in tiles.get("LAST SHARE", ""), tiles)
+    check("My miner: hashrate chart", pg.locator("main figure.chart").count() == 1)
+    tables = pg.locator("main table")
+    check("My miner: blocks and payments listed", tables.count() == 2 and tables.nth(0).locator("tbody tr").count() == len(d["blocks"]) and tables.nth(1).locator("tbody tr").count() == len(d["payments"]) > 0,
+          f"{tables.count()} tables")
+    check("My miner: says what is not known", "all machines together" in t and "nothing is known before" in t)
+    pg.screenshot(path=SHOTS + "/lataris-miner.png", full_page=True)
+    t = look("lt1pthisaddressneverminedhere0000")
+    check("My miner: unknown address", "No known activity for this address" in t)
+    t = look("LT1P<script>alert(1)</script>")
+    check("My miner: what is not an address is refused, nothing injected", "This is not a Lataris address" in t and pg.locator("main script").count() == 0)
+    pg.select_option("#lookup-pool", index=0); pg.wait_for_timeout(800)
+    check("My miner: a Miningcore pool is still offered and opens", "Zecnero" in pg.locator("#lookup-pool").inner_text())
     go("#calculator"); check("Calculator: Lataris is not offered", "Lataris" not in pg.inner_text("main"))
     go("#zecnero"); check("a Miningcore coin page still opens", pg.locator("main h1").inner_text() == "Zecnero" and pg.locator("main .tile").count() == 8)
 
     # ---- phone
     phone = b.new_context(viewport={"width": 390, "height": 800}).new_page()
     phone.on("pageerror", lambda e: errors.append(str(e)))
-    for h in ("", "#lataris"):
+    for h in ("", "#lataris", "#miner"):
         phone.goto(BASE + "/" + h); phone.reload(); phone.wait_for_timeout(1500)
         wide = phone.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
         check("phone (390 px): no horizontal scrolling on '%s'" % h, not wide)

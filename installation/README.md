@@ -194,6 +194,38 @@ Essayé sur le laboratoire, avec un `xtrapool.conf` produit comme celui du serve
 
 Ces essais ont joué cette partie du script seule, par le petit lanceur du laboratoire, et le rechargement par `nginx -s reload`. **Non essayé : le script entier, `systemctl reload nginx`, le serveur d'Olivier, Caddy devant nginx pour cette route.**
 
+### Lataris : page « My miner » et paiements (18/12/2026)
+
+Sur une machine où tourne `ltr-pool` (réseau principal), le script installe aussi `xtrapool-ltr`, le service en lecture seule qui donne les chiffres par mineur (`xtrapool-ltr/README.md`) :
+
+| Étape | Détail |
+| --- | --- |
+| Programme | Compilé par `cargo`, installé dans `/usr/local/bin/xtrapool-ltr` |
+| Compte | `xtrapool-ltr`, sans dossier personnel ni shell ; l'unité lui ajoute le groupe `lataris-pool` pour lire le registre |
+| Unité | `/etc/systemd/system/xtrapool-ltr.service` : écoute sur `127.0.0.1:4102`, adresse du nœud lue dans `/etc/lataris/pool.env`, identifiant du nœud chargé par systemd depuis `/etc/lataris/rpc/pool` (celui de `ltr-pool`, rôle `mining`) |
+| Copie des paiements | Dossier `/var/lib/lataris-payouts`, où le payeur dépose sa copie du journal |
+| Clé SSH du registre | Sa commande imposée, `cat /var/lib/lataris-pool/ledger.jsonl`, devient `/usr/local/libexec/xtrapool-ltr-gate` (ancien fichier gardé : `authorized_keys.before-gate`) |
+| nginx | `/lataris/pool` et `/lataris/miner/ADRESSE`, dans le même fichier que `/lataris/stats`, avec les mêmes limites |
+| Site | `external.json` reçoit les deux adresses, seulement si le service répond |
+
+**La clé SSH du registre reste limitée.** Le script `xtrapool-ltr-gate` ne fait que deux choses, quoi que demande le détenteur de la clé : écrire le registre sur la sortie (comme avant), ou, à la demande `put-payouts`, remplacer la copie du journal des paiements par ce qu'il reçoit (16 Mio au plus, refusé si vide). Cette copie ne contient que des lots, des adresses, des montants et des identifiants de transaction : le payeur en retire les transactions signées avant l'envoi. La ligne de `authorized_keys` n'est modifiée que si elle est exactement celle de `Paiements_pool_Lataris.md` ; sinon le fichier n'est pas touché et les paiements ne sont simplement pas affichés.
+
+Chaque échec (compilation, compte absent, service muet) laisse le reste en place : Lataris reste affichée, sans sa page « My miner ».
+
+Essayé sur le laboratoire, par le lanceur de cette partie du script, sans systemd :
+
+| Cas | Résultat |
+| --- | --- |
+| `/etc/lataris/rpc/pool` absent | « service non installé », Lataris affichée sans page mineur |
+| Service installé mais pas démarré | « ne répond pas », `external.json` sans les deux adresses |
+| Service démarré sous son compte | « il répond », « proposée dans My miner » |
+| Ligne de la clé | Remplacée une fois, propriétaire et mode du fichier inchangés ; relance : « passe déjà par… » |
+| `xtrapool-ltr-gate` lancé sous le compte `ltr-ledger` | Sans demande, ou avec une commande quelconque : le registre. `put-payouts` vide : refusé, copie en place gardée |
+| `ltr-payout.sh` réel (deux lots payés), registre lu et journal envoyé par ce script | Copie reçue, 0 transaction signée dedans, lisible par le service, paiements affichés sur le site |
+| `/lataris/miner/…` et `/lataris/pool` par nginx | 200 ; `POST` : 403 ; adresse mal formée : 400 ; autres chemins : 404 ; 120 demandes d'un coup : 43 servies, 77 en 429 ; copie de 5 secondes |
+
+**Non essayé : l'unité systemd et son chargement de l'identifiant (`LoadCredential`), la clé à travers un vrai serveur SSH (le laboratoire n'en a pas : le script a été lancé directement sous le compte), le script entier, le serveur d'Olivier.**
+
 ### Mettre à jour Miningcore
 
 Miningcore n'est remplacé que sur demande, parce que cela coupe le minage :
@@ -459,7 +491,9 @@ La configuration nginx traite ce point : une seule copie de `/api/pools` pour to
 | Fichier | Rôle |
 | --- | --- |
 | `nginx/xtrapool.conf` | Configuration nginx (gabarit ; `--behind-proxy` en dérive la variante locale) |
-| `nginx/locations/lataris.conf` | Relais de `/lataris/stats` vers `ltr-pool`, posé seulement là où ce service existe |
+| `nginx/locations/lataris.conf` | Relais de `/lataris/stats` vers `ltr-pool`, de `/lataris/pool` et `/lataris/miner/` vers `xtrapool-ltr`, posé seulement là où `ltr-pool` existe |
+| `systemd/xtrapool-ltr.service` | Unité du service des mineurs Lataris |
+| `lataris/xtrapool-ltr-gate` | Commande imposée de la clé SSH du registre |
 | `../outils-labo/ltr_lab_up.sh` | Laboratoire Lataris : nœud regtest, `ltr-pool`, un mineur |
 | `../outils-labo/ui_lataris_check.py` | Les pages Lataris du site dans Chrome |
 | `../outils-labo/behind_proxy_check.sh` | Contrôles du montage derrière Caddy |

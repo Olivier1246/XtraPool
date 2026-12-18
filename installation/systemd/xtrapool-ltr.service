@@ -1,0 +1,48 @@
+[Unit]
+Description=XtraPool: read-only figures per miner for the Lataris pool (ltr-pool)
+After=network-online.target lataris-pool.service
+Wants=network-online.target
+ConditionPathExists=/etc/lataris/pool.env
+
+[Service]
+Type=simple
+User=xtrapool-ltr
+Group=xtrapool-ltr
+# To read ltr-pool's ledger (mode 0640, group lataris-pool). Nothing there is written.
+SupplementaryGroups=lataris-pool
+# LTR_NODE_URL, the node ltr-pool itself uses.
+EnvironmentFile=/etc/lataris/pool.env
+# The node user of ltr-pool (role "mining": reading, getblocktemplate, submitblock).
+# This service only calls getblockcount, getblockhash and getblockheader.
+LoadCredential=node-rpc:/etc/lataris/rpc/pool
+ExecStart=/usr/local/bin/xtrapool-ltr serve --listen 127.0.0.1:4102 --ledger /var/lib/lataris-pool/ledger.jsonl --node-url ${LTR_NODE_URL} --node-cookie %d/node-rpc --payouts /var/lib/lataris-payouts/payouts.jsonl --state /var/lib/xtrapool-ltr/shares.json --maturity 1000
+StateDirectory=xtrapool-ltr
+StateDirectoryMode=0750
+Restart=on-failure
+RestartSec=5
+UMask=0027
+
+MemoryMax=256M
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

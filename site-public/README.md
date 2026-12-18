@@ -110,6 +110,7 @@ Lataris (LTR) a son propre protocole de pool et un seul mineur, `ltr-miner` : Mi
 | --- | --- | --- |
 | `external.json` | Les pools qui tournent à côté de Miningcore : nom, symbole, algorithme, port des mineurs, adresse de leurs statistiques sur le site, règle de paiement | `install.sh`, seulement s'il trouve le service `lataris-pool` ; vide (`{"pools":[]}`) partout ailleurs |
 | `/lataris/stats` | Le document `/stats` de `ltr-pool` : puissance estimée, mineurs connectés, parts, travail en cours, derniers blocs | `ltr-pool`, relayé par nginx en lecture seule |
+| `/lataris/pool`, `/lataris/miner/ADRESSE` | Puissance du réseau mesurée ; chiffres d'une adresse de mineur | `xtrapool-ltr` (`xtrapool-ltr/README.md`), relayé de même |
 
 Ce que le site affiche pour Lataris :
 
@@ -121,7 +122,7 @@ D'où vient chaque valeur :
 | Valeur | Origine |
 | --- | --- |
 | Frais, puissance de la pool, mineurs, parts, hauteur du travail, récompense du bloc en cours, blocs | `/stats` de `ltr-pool` |
-| Puissance du réseau | **Estimation** : hachages attendus par bloc (`job.block_work`) ÷ 60 secondes, la durée visée d'un bloc. `ltr-pool` ne publie pas la puissance du réseau |
+| Puissance du réseau | **Estimation**, comme pour tout réseau. Quand `xtrapool-ltr` répond : travail des 60 derniers blocs ÷ temps réellement écoulé entre eux (le calcul de l'explorateur du projet). Sinon : hachages attendus par bloc (`job.block_work`) ÷ 60 secondes, la durée visée d'un bloc |
 | Port des mineurs | `LTR_POOL_PORT` de `/etc/lataris/pool.env`, lu par `install.sh` |
 | Nom d'hôte de la commande | `site.json`, comme pour les autres monnaies |
 | Version du mineur et lien GitHub | `ltr-pool --version` sur le serveur |
@@ -130,7 +131,7 @@ D'où vient chaque valeur :
 
 Limites, dites sur la page elle-même :
 
-- pas de page « My miner » ni de calculateur pour Lataris : `ltr-pool` ne publie rien par adresse ;
+- pas de calculateur pour Lataris ; la page « My miner » existe depuis le 18/12/2026 (ci-dessous), sans détail par machine ;
 - pas de courbes : `ltr-pool` ne publie que des valeurs du moment ;
 - PPLNS seul, pas de port chiffré, quatre connexions par adresse IP ;
 - le compteur « Blocks found » repart de zéro quand `ltr-pool` redémarre (constaté) ; la liste des derniers blocs, elle, est relue dans son registre ;
@@ -139,11 +140,32 @@ Limites, dites sur la page elle-même :
 
 Si `ltr-pool` ne répond pas, la ligne de l'accueil indique « statistics unavailable », la page garde la commande de connexion, et le reste du site n'est pas touché.
 
+### « My miner » pour Lataris (18/12/2026)
+
+Quand `xtrapool-ltr` répond, la liste des pools de « My miner » propose « Lataris — PPLNS ». Pour une adresse :
+
+| Indicateur | Détail |
+| --- | --- |
+| Hashrate | Estimation sur 10 minutes, avec 1 heure et 24 heures, toutes machines de l'adresse confondues |
+| Last share | Ancienneté de la dernière part ; « this address is mining » sous 5 minutes |
+| Shares accepted | 24 heures et dernière heure |
+| Balance due | Gagné dépensable, moins payé et en cours d'envoi ; « — » tant qu'aucune copie des paiements n'est reçue |
+| Not yet spendable | Part des blocs de moins de 1 000 blocs |
+| Total paid | Paiements confirmés, avec la date de la copie reçue |
+| Total earned | Dépensable plus non dépensable ; les blocs orphelins sont signalés |
+| Blocks shared in | Nombre de blocs où l'adresse a une part |
+
+Puis la courbe de puissance sur 24 heures (un point par heure ; rien avant le moment où le service a commencé à dater les parts), les 20 derniers blocs avec leur état (« new », « maturing », « spendable », « orphaned ») et les 20 derniers paiements.
+
+Ce que la page dit elle-même : pas de détail par machine ; les paiements sont faits par l'exploitant, ailleurs que sur ce serveur, et la liste est la copie reçue à telle date.
+
+Essayé avec `outils-labo/ui_lataris_check.py`, porté à 47 contrôles, tous réussis, aucune erreur de console : les huit indicateurs comparés à `/lataris/miner/…` (payé, reste dû, non dépensable, parts), la courbe, les deux tableaux, une adresse inconnue, une saisie qui n'est pas une adresse (refusée, rien d'injecté), une pool Miningcore toujours proposée, largeur d'un téléphone. Regardé sur capture.
+
 ### Essais (18/12/2026, laboratoire)
 
 Programmes officiels 0.1.1 (deux signatures et somme vérifiées), réseau privé regtest : nœud, `ltr-pool`, un `ltr-miner`. Site servi par nginx sur un port local, avec un fichier de configuration produit comme celui du serveur d'Olivier (`--behind-proxy 8080`, même nom de site) et **de la même taille que le sien, 8 351 octets**, avant mise à jour, Miningcore du laboratoire Zecnero derrière `/api/`.
 
-Script `outils-labo/ui_lataris_check.py`, Chrome sans affichage : 34 contrôles réussis, aucune erreur de console — ligne de l'accueil, les quatre compteurs comparés à l'API et à `/stats`, derniers blocs, les huit indicateurs, la commande, le lien, chaque limite, « My miner » et « Calculator » sans Lataris, page Zecnero inchangée, largeur d'un téléphone. Regardé sur captures : accueil et page Lataris.
+Script `outils-labo/ui_lataris_check.py`, Chrome sans affichage : 34 contrôles réussis à ce stade (47 avec la page mineur, ci-dessus), aucune erreur de console — ligne de l'accueil, les quatre compteurs comparés à l'API et à `/stats`, derniers blocs, les huit indicateurs, la commande, le lien, chaque limite, « My miner » et « Calculator » sans Lataris, page Zecnero inchangée, largeur d'un téléphone. Regardé sur captures : accueil et page Lataris.
 
 | Cas | Résultat |
 | --- | --- |

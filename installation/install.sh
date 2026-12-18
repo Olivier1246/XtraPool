@@ -155,7 +155,9 @@ for needed in "$HERE/nginx/xtrapool.conf" "$HERE/systemd/xtrapool-admin.service"
               "$HERE/polkit/50-xtrapool-admin.rules" "$HERE/postgres/admin_readonly_role.sql" \
               "$HERE/postgres/admin_payout_role.sql" \
               "$REPO/site-public/index.html" "$REPO/site-public/external.json" \
-              "$HERE/nginx/locations/lataris.conf" "$REPO/xtrapool-admin/admin.example.json"; do
+              "$HERE/nginx/locations/lataris.conf" "$HERE/systemd/xtrapool-ltr.service" \
+              "$HERE/lataris/xtrapool-ltr-gate" "$REPO/xtrapool-ltr/Cargo.toml" \
+              "$REPO/xtrapool-admin/admin.example.json"; do
     [ -f "$needed" ] || die "fichier manquant : $needed (lancer le script depuis une copie complète du dépôt)."
 done
 
@@ -766,6 +768,87 @@ PY
         die "nginx refuse la configuration ; elle a été mise de côté dans $SITE.rejected."
     fi
 fi
+# Lataris, part one: the read-only service that gives figures per miner (xtrapool-ltr).
+# Only where ltr-pool runs on this machine. Any failure here leaves the rest of the
+# installation as it is: the site then lists Lataris without its "My miner" page.
+LTR_MINER_READY=0
+if [ "$NO_LATARIS" -eq 0 ] && [ -f /etc/systemd/system/lataris-pool.service ] && [ -r /etc/lataris/pool.env ]; then
+    say "Lataris : service des mineurs (xtrapool-ltr)"
+    LTR_LEDGER="$(sed -n 's/^ExecStart=.*--ledger[= ]\(\/[A-Za-z0-9._\/-]*\)\([[:space:]].*\)\{0,1\}$/\1/p' /etc/systemd/system/lataris-pool.service | tail -n 1)"
+    if ! grep -q '^ExecStart=.*--network[= ]main\([[:space:]]\|$\)' /etc/systemd/system/lataris-pool.service; then
+        info "ltr-pool n'est pas sur le réseau principal : service non installé"
+    elif ! id lataris-pool >/dev/null 2>&1 || [ -z "$LTR_LEDGER" ]; then
+        info "compte lataris-pool ou registre (--ledger) introuvable : service non installé"
+    elif ! grep -q '^LTR_NODE_URL=http://' /etc/lataris/pool.env || [ ! -e /etc/lataris/rpc/pool ]; then
+        info "LTR_NODE_URL ou /etc/lataris/rpc/pool introuvable : service non installé"
+    elif ! command -v cargo >/dev/null; then
+        info "cargo absent (installation faite avec --binary) : service non installé"
+    elif ! (cd "$REPO/xtrapool-ltr" && cargo build --release --quiet); then
+        info "ATTENTION : compilation de xtrapool-ltr en échec ; service non installé"
+    else
+        if cmp -s "$REPO/xtrapool-ltr/target/release/xtrapool-ltr" /usr/local/bin/xtrapool-ltr; then
+            info "déjà à jour : /usr/local/bin/xtrapool-ltr"
+        else
+            install -m 0755 -o root -g root "$REPO/xtrapool-ltr/target/release/xtrapool-ltr" /usr/local/bin/xtrapool-ltr
+            info "installé : /usr/local/bin/xtrapool-ltr"
+        fi
+        id xtrapool-ltr >/dev/null 2>&1 || { useradd --system --no-create-home --home-dir /var/lib/xtrapool-ltr --shell /usr/sbin/nologin xtrapool-ltr; info "compte xtrapool-ltr créé"; }
+
+        # Where the payer's copy of the payout journal arrives. It comes through the SSH
+        # key that already reads the ledger (account "ltr-ledger"): its forced command
+        # becomes a small script that still gives the ledger, and accepts that one file.
+        install -d -m 0755 -o root -g root /usr/local/libexec
+        install -m 0755 -o root -g root "$HERE/lataris/xtrapool-ltr-gate" /usr/local/libexec/xtrapool-ltr-gate
+        LTR_KEYS=/home/ltr-ledger/.ssh/authorized_keys
+        LTR_OLD_COMMAND='command="cat /var/lib/lataris-pool/ledger.jsonl",restrict '
+        LTR_NEW_COMMAND='command="/usr/local/libexec/xtrapool-ltr-gate",restrict '
+        if id ltr-ledger >/dev/null 2>&1; then
+            install -d -m 2750 -o ltr-ledger -g xtrapool-ltr /var/lib/lataris-payouts
+            if [ -f "$LTR_KEYS" ] && grep -qF "$LTR_NEW_COMMAND" "$LTR_KEYS"; then
+                info "clé SSH du registre : passe déjà par /usr/local/libexec/xtrapool-ltr-gate"
+            elif [ -f "$LTR_KEYS" ] && grep -qF "$LTR_OLD_COMMAND" "$LTR_KEYS" && [ "$LTR_LEDGER" = /var/lib/lataris-pool/ledger.jsonl ]; then
+                cp -p "$LTR_KEYS" "$LTR_KEYS.before-gate"
+                # Written through the file in place: its owner and mode do not change.
+                XP_OLD="$LTR_OLD_COMMAND" XP_NEW="$LTR_NEW_COMMAND" python3 - "$LTR_KEYS" <<'PY'
+import os, sys
+path = sys.argv[1]
+text = open(path).read()
+with open(path, "r+") as out:
+    out.write(text.replace(os.environ["XP_OLD"], os.environ["XP_NEW"]))
+    out.truncate()
+PY
+                info "clé SSH du registre : sa commande imposée est maintenant /usr/local/libexec/xtrapool-ltr-gate"
+                info "   (elle lit toujours le registre, et accepte en plus la copie du journal des paiements ;"
+                info "    ancien fichier : $LTR_KEYS.before-gate)"
+            else
+                info "clé SSH du registre : ligne attendue introuvable dans $LTR_KEYS ; non modifié."
+                info "   Les paiements ne seront pas affichés tant que le payeur n'envoie pas sa copie du journal."
+            fi
+        else
+            install -d -m 0750 -o root -g xtrapool-ltr /var/lib/lataris-payouts
+            info "compte ltr-ledger absent : les paiements ne seront pas affichés (Paiements_pool_Lataris.md)"
+        fi
+
+        sed "s|--ledger /var/lib/lataris-pool/ledger.jsonl |--ledger $LTR_LEDGER |" "$HERE/systemd/xtrapool-ltr.service" > /etc/systemd/system/xtrapool-ltr.service
+        chmod 0644 /etc/systemd/system/xtrapool-ltr.service
+        if [ "$HAVE_SYSTEMD" -eq 1 ]; then
+            systemctl daemon-reload
+            systemctl enable --quiet xtrapool-ltr
+            systemctl restart xtrapool-ltr || true
+        fi
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            if curl -s -o /dev/null --max-time 2 http://127.0.0.1:4102/pool; then LTR_MINER_READY=1; break; fi
+            sleep 1
+        done
+        if [ "$LTR_MINER_READY" -eq 1 ]; then
+            info "service xtrapool-ltr démarré, il répond (127.0.0.1:4102)"
+        else
+            info "ATTENTION : le service xtrapool-ltr ne répond pas ; « My miner » ne proposera pas Lataris."
+            [ "$HAVE_SYSTEMD" -eq 0 ] || journalctl -u xtrapool-ltr -n 15 --no-pager 2>&1 | sed 's/^/      /'
+        fi
+    fi
+fi
+
 # Pools that run beside Miningcore. Today: Lataris, served by its own program ltr-pool
 # (Installer_pool_Lataris.md). Nothing below is done on a machine without that service,
 # and nothing here touches the front proxy or any other nginx file than XtraPool's own.
@@ -834,7 +917,7 @@ if [ "$WANT_LATARIS" -eq 1 ]; then
     chmod 0644 "$LOCATIONS/lataris.conf"
     if nginx -t 2>/tmp/xtrapool-nginx-test.log; then
         rm -f "$LOCATIONS/lataris.conf.previous~"
-        XP_PORT="$LTR_PORT" XP_PER_IP="${LTR_MAX_PER_IP:-4}" XP_VERSION="$LTR_VERSION" \
+        XP_PORT="$LTR_PORT" XP_PER_IP="${LTR_MAX_PER_IP:-4}" XP_VERSION="$LTR_VERSION" XP_MINER="$LTR_MINER_READY" \
         python3 - /var/www/xtrapool/external.json <<'PY'
 import json, os, sys
 version = os.environ["XP_VERSION"]
@@ -850,6 +933,10 @@ pool = {
     # cannot be read from this machine.
     "payoutEvery": "once a day", "minPayout": 10, "maturityBlocks": 1000,
 }
+if os.environ["XP_MINER"] == "1":
+    # xtrapool-ltr answers: figures per miner address, and a measured network hashrate.
+    pool["miner"] = "/lataris/miner/"
+    pool["pool"] = "/lataris/pool"
 if version:
     pool["minerVersion"] = version
     pool["minerUrl"] = "https://github.com/lataris-network/lataris/releases/tag/v" + version
@@ -861,6 +948,7 @@ os.chmod(tmp, 0o644)
 os.replace(tmp, sys.argv[1])
 PY
         info "Lataris : affichée sur le site (port des mineurs $LTR_PORT, statistiques lues sur 127.0.0.1:$LTR_STATS_PORT)"
+        [ "$LTR_MINER_READY" -eq 0 ] || info "Lataris : proposée dans « My miner »"
     else
         cat /tmp/xtrapool-nginx-test.log >&2
         if [ -e "$LOCATIONS/lataris.conf.previous~" ]; then
