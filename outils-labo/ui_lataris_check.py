@@ -58,6 +58,30 @@ with sync_playwright() as p:
     latest = pg.locator("main section").nth(2).inner_text()
     check("home: latest blocks include Lataris ones, marked accepted", "lataris" in latest and "accepted" in latest and "LTR" in latest)
     check("home: one badge and one Mine link per row", pg.locator("main .badge").count() == rows.count() == pg.locator("main td a.btn").count())
+    # ---- the four indicators added to the home table
+    heads = [h.upper() for h in pg.locator("main section").nth(1).locator("thead th").all_inner_texts()]
+    check("home: columns 'Blocks 24 h' and 'Effort'", "BLOCKS 24 H" in heads and "EFFORT" in heads, heads)
+    service = get("/lataris/pool")
+    cells = [c.strip() for c in row.locator("td").all_inner_texts()]
+    blocks_cell = cells[heads.index("BLOCKS 24 H")].replace(",", "")
+    check("home: Lataris blocks of the last 24 h come from the miner service", blocks_cell.split("\n")[0] in (str(service["blocks24h"]), str(get("/lataris/pool")["blocks24h"])) and "last " in blocks_cell, blocks_cell)
+    check("home: Lataris share of the network under the pool hashrate", "of network" in cells[heads.index("POOL HASHRATE")], cells[heads.index("POOL HASHRATE")])
+    effort_cell = cells[heads.index("EFFORT")]
+    check("home: Lataris effort shown only for a round seen from its start", (effort_cell.endswith("%")) == bool(service["round"]["complete"]), f"{effort_cell} / {service['round']}")
+    for coin in shown:
+        r = rows.filter(has_text=coin["label"]).first
+        c = [x.strip() for x in r.locator("td").all_inner_texts()]
+        apis = [a for a in api if a["id"] in {pl["id"] for pl in coin["pools"]}]
+        lists = [get("/api/pools/%s/blocks?page=0&pageSize=100" % a["id"]) for a in apis]
+        import datetime
+        day_ago = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=24)
+        recent = sum(1 for l in lists for b in l if datetime.datetime.fromisoformat(b["created"].replace("Z", "+00:00")) > day_ago)
+        check("home: %s blocks of the last 24 h are counted in the API's latest blocks" % coin["label"], c[heads.index("BLOCKS 24 H")].split("\n")[0].replace(",", "").rstrip("+") == str(recent), f"{c[heads.index('BLOCKS 24 H')]} / {recent}")
+        pplns = [a for a in apis if any(pl["id"] == a["id"] and pl["scheme"] == "PPLNS" for pl in coin["pools"])]
+        want = "—" if not (pplns and pplns[0].get("lastPoolBlockTime")) else "%"
+        check("home: %s effort is the PPLNS pool's" % coin["label"], c[heads.index("EFFORT")].endswith(want), f"{c[heads.index('EFFORT')]} / {[(a['id'], a.get('poolEffort'), a.get('lastPoolBlockTime')) for a in apis]}")
+    fits = pg.evaluate("(() => { const b = document.querySelector('main .coins'); return b.scrollWidth <= b.clientWidth; })()")
+    check("home: the ten columns fit a 1180 px window without scrolling the table", fits)
     pg.screenshot(path=SHOTS + "/lataris-home.png", full_page=True)
 
     # ---- the coin page
@@ -117,6 +141,33 @@ with sync_playwright() as p:
     check("My miner: a Miningcore pool is still offered and opens", "Zecnero" in pg.locator("#lookup-pool").inner_text())
     go("#calculator"); check("Calculator: Lataris is not offered", "Lataris" not in pg.inner_text("main"))
     go("#zecnero"); check("a Miningcore coin page still opens", pg.locator("main h1").inner_text() == "Zecnero" and pg.locator("main .tile").count() == 8)
+
+    # ---- connection values filled from what the visitor types
+    fresh = b.new_context(viewport={"width": 1180, "height": 900}).new_page()
+    fresh.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    fresh.on("pageerror", lambda e: errors.append(str(e)))
+    def open_(hash_):
+        fresh.goto(BASE + "/" + hash_); fresh.reload(); fresh.wait_for_timeout(1500)
+    open_("#lataris")
+    code = lambda: fresh.locator("main .connect dl code").all_inner_texts()
+    check("prefill: empty fields leave the placeholders", any("--user lt1YOUR_ADDRESS --worker NAME" in t for t in code()), code())
+    fresh.fill("#connect-address", "lt1ptestaddressforthelab0000000000"); fresh.fill("#connect-worker", "rig-7")
+    check("prefill: the ltr-miner command takes the address and the worker", any("--user lt1ptestaddressforthelab0000000000 --worker rig-7 --large-pages" in t for t in code()), code())
+    fresh.fill("#connect-worker", "rig 7; rm -rf /")
+    check("prefill: an unusable worker name is refused and not put in the command", any("--worker NAME" in t for t in code()) and fresh.locator("main .identity .hint.bad:visible").count() == 1, code())
+    open_("#lataris")
+    check("prefill: kept after a reload, the refused value is not", fresh.input_value("#connect-address") == "lt1ptestaddressforthelab0000000000" and fresh.input_value("#connect-worker") == "rig-7", fresh.input_value("#connect-worker"))
+    open_("#miner"); fresh.select_option("#lookup-pool", "lataris"); fresh.wait_for_timeout(700)
+    check("prefill: 'My miner' takes the address typed on the coin page", fresh.input_value("#lookup-address") == "lt1ptestaddressforthelab0000000000", fresh.input_value("#lookup-address"))
+    open_("#zecnero")
+    check("prefill: a Miningcore coin starts with its placeholders", any(t.endswith("_ADDRESS.worker_name") for t in code()), code())
+    fresh.fill("#connect-address", "zmr1labaddress0000"); fresh.fill("#connect-worker", "box_2")
+    check("prefill: the username is ADDRESS.WORKER", "zmr1labaddress0000.box_2" in code(), code())
+    fresh.fill("#connect-address", "<img src=x onerror=alert(1)>")
+    check("prefill: markup typed as an address is refused, nothing injected", any(t.endswith("_ADDRESS.box_2") for t in code()) and fresh.locator("main img").count() == 0, code())
+    open_("#lataris")
+    check("prefill: each coin keeps its own values", fresh.input_value("#connect-worker") == "rig-7")
+    fresh.screenshot(path=SHOTS + "/lataris-prefill.png", full_page=True)
 
     # ---- phone
     phone = b.new_context(viewport={"width": 390, "height": 800}).new_page()

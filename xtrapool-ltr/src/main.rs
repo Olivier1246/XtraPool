@@ -71,9 +71,58 @@ struct Batch {
     state: String,
 }
 
+/// The round in progress: the work of the shares accepted since the pool's latest block.
+/// It is only known in full when this service saw that block arrive; a round it found
+/// already begun is marked as not complete, and no effort is given for it.
+#[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Round {
+    work: f64,
+    /// Time of the block that began the round.
+    since: u64,
+    /// Hash of that block; empty when the pool has no block yet.
+    last_hash: String,
+    complete: bool,
+}
+
+impl Round {
+    /// A block was appended to the ledger while this service was following it.
+    fn block_found(&mut self, block: &Block) {
+        *self = Round {
+            work: 0.0,
+            since: block.time,
+            last_hash: block.hash.clone(),
+            complete: true,
+        };
+    }
+
+    /// The ledger was read from its first byte: `latest` is the newest block it holds. The
+    /// round goes on when that is still the block it began with (the shares accepted while
+    /// this service was not looking are missed); otherwise its beginning was not seen.
+    fn ledger_reread(&mut self, latest: Option<&Block>) {
+        let hash = latest.map_or("", |b| b.hash.as_str());
+        if self.last_hash != hash || hash.is_empty() {
+            *self = Round {
+                work: 0.0,
+                since: latest.map_or(0, |b| b.time),
+                last_hash: hash.to_string(),
+                complete: false,
+            };
+        }
+    }
+}
+
+/// What the state file holds.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Saved {
+    shares: Shares,
+    #[serde(default)]
+    round: Round,
+}
+
 #[derive(Default)]
 struct Shared {
     shares: Shares,
+    round: Round,
     blocks: Vec<Block>,
     ledger_error: Option<String>,
     chain: Option<Chain>,
@@ -212,15 +261,27 @@ async fn follow_ledger(app: App) {
                         match ledger::parse_line(line) {
                             // Shares read with the whole file are old ones: their date is unknown.
                             Line::Share { address, work } if !read.from_start => {
-                                shared.shares.add(&address, work, time)
+                                shared.shares.add(&address, work, time);
+                                shared.round.work += work;
                             }
                             Line::Block(block)
                                 if !shared.blocks.iter().any(|b| b.hash == block.hash) =>
                             {
+                                if !read.from_start {
+                                    shared.round.block_found(&block);
+                                }
                                 shared.blocks.push(block)
                             }
                             _ => {}
                         }
+                    }
+                    if read.from_start {
+                        let latest = shared
+                            .blocks
+                            .iter()
+                            .max_by_key(|b| (b.height, b.time))
+                            .cloned();
+                        shared.round.ledger_reread(latest.as_ref());
                     }
                     if shared.shares.since == 0 {
                         shared.shares.since = time;
@@ -232,7 +293,8 @@ async fn follow_ledger(app: App) {
                 saved = time;
                 shared.shares.prune(time);
                 if let Some(path) = &app.0.state {
-                    if let Ok(text) = serde_json::to_string(&shared.shares) {
+                    let saved = json!({ "shares": &shared.shares, "round": &shared.round });
+                    if let Ok(text) = serde_json::to_string(&saved) {
                         let tmp = path.with_extension("tmp");
                         if std::fs::write(&tmp, text)
                             .and_then(|_| std::fs::rename(&tmp, path))
@@ -346,20 +408,34 @@ fn answer(status: StatusCode, body: Value) -> impl IntoResponse {
 
 async fn pool(State(app): State<App>) -> impl IntoResponse {
     let shared = app.1.read().await;
-    answer(
-        StatusCode::OK,
-        json!({
-            "network": shared.network,
-            "tip": shared.chain.as_ref().map(|c| c.tip),
-            "maturity": app.0.maturity,
-            "sharesSince": shared.shares.since,
-            "blocks": shared.blocks.len(),
-            "paymentsAsOf": shared.payments.as_ref().map(|p| p.1),
-            "nodeAnswers": app.0.node.is_some() && shared.node_error.is_none() && shared.chain.is_some(),
-            "ledgerRead": shared.ledger_error.is_none(),
-            "time": now(),
-        }),
-    )
+    answer(StatusCode::OK, pool_answer(&app.0, &shared, now()))
+}
+
+fn pool_answer(app: &Settings, shared: &Shared, time: u64) -> Value {
+    // Blocks the node says left the chain are not counted; one it was not asked about yet is.
+    let orphaned = |b: &Block| {
+        shared
+            .chain
+            .as_ref()
+            .and_then(|c| c.seen.get(&b.hash))
+            .is_some_and(|s| s.0 == InChain::No)
+    };
+    let kept: Vec<&Block> = shared.blocks.iter().filter(|b| !orphaned(b)).collect();
+    let last = kept.iter().max_by_key(|b| (b.height, b.time));
+    json!({
+        "network": shared.network,
+        "blocks24h": kept.iter().filter(|b| b.time + DAY > time).count(),
+        "lastBlock": last.map(|b| json!({ "height": b.height, "time": b.time })),
+        "round": { "work": shared.round.work, "since": shared.round.since, "complete": shared.round.complete },
+        "tip": shared.chain.as_ref().map(|c| c.tip),
+        "maturity": app.maturity,
+        "sharesSince": shared.shares.since,
+        "blocks": shared.blocks.len(),
+        "paymentsAsOf": shared.payments.as_ref().map(|p| p.1),
+        "nodeAnswers": app.node.is_some() && shared.node_error.is_none() && shared.chain.is_some(),
+        "ledgerRead": shared.ledger_error.is_none(),
+        "time": time,
+    })
 }
 
 fn miner_answer(app: &Settings, shared: &Shared, address: &str, time: u64) -> Value {
@@ -509,13 +585,18 @@ async fn main() {
         std::process::exit(2);
     });
     let mut shared = Shared::default();
-    if let Some(saved) = settings
+    if let Some(text) = settings
         .state
         .as_ref()
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| serde_json::from_str::<Shares>(&t).ok())
     {
-        shared.shares = saved;
+        // The first version of this file held the dated shares alone.
+        if let Ok(saved) = serde_json::from_str::<Saved>(&text) {
+            shared.shares = saved.shares;
+            shared.round = saved.round;
+        } else if let Ok(shares) = serde_json::from_str::<Shares>(&text) {
+            shared.shares = shares;
+        }
         shared.shares.prune(now());
     }
     let listener = tokio::net::TcpListener::bind(settings.listen)
@@ -695,6 +776,100 @@ half a li"#;
         let stranger = miner_answer(&app, &shared, "lt1pnobodyhere", 1_797_600_000);
         assert_eq!(stranger["known"], false);
         assert_eq!(stranger["due"], 0);
+    }
+
+    #[test]
+    fn a_round_is_complete_only_when_its_first_block_was_seen_arriving() {
+        let mut round = Round::default();
+        // First reading of a ledger that already holds blocks: the round began before.
+        round.ledger_reread(Some(&block(10, 'a', &[])));
+        assert_eq!(
+            round,
+            Round {
+                work: 0.0,
+                since: 1_797_000_010,
+                last_hash: "a".repeat(64),
+                complete: false
+            }
+        );
+        round.work += 500.0;
+        // The pool finds a block while the ledger is followed: a round seen from its start.
+        round.block_found(&block(11, 'b', &[]));
+        assert_eq!(
+            (round.work, round.complete, round.since),
+            (0.0, true, 1_797_000_011)
+        );
+        round.work += 300.0;
+        // The ledger is rewritten (ltr-pool restarted) with the same latest block: the round goes on.
+        round.ledger_reread(Some(&block(11, 'b', &[])));
+        assert_eq!((round.work, round.complete), (300.0, true));
+        // A block was found while this service was stopped: the new round was not seen from its start.
+        round.ledger_reread(Some(&block(12, 'c', &[])));
+        assert_eq!((round.work, round.complete), (0.0, false));
+        // A ledger without any block.
+        let mut empty = Round::default();
+        empty.ledger_reread(None);
+        assert!(!empty.complete && empty.last_hash.is_empty());
+    }
+
+    #[test]
+    fn pool_answer_counts_the_blocks_of_the_last_24_hours_and_leaves_orphans_out() {
+        let app = Settings {
+            listen: "127.0.0.1:1".parse().unwrap(),
+            ledger: "x".into(),
+            node: None,
+            payouts: None,
+            state: None,
+            maturity: 100,
+        };
+        let time = 1_797_000_000 + 200_000;
+        // block() dates a block at 1_797_000_000 + height.
+        let mut shared = Shared {
+            blocks: vec![
+                block(100, 'a', &[]),
+                block(150_000, 'b', &[]),
+                block(190_000, 'c', &[]),
+                block(199_000, 'd', &[]),
+            ],
+            ..Shared::default()
+        };
+        let value = pool_answer(&app, &shared, time);
+        assert_eq!(value["blocks24h"], 3);
+        assert_eq!(value["lastBlock"]["height"], 199_000);
+        assert_eq!(value["round"]["complete"], false);
+        let mut chain = Chain {
+            tip: 200_000,
+            as_of: 1,
+            seen: HashMap::new(),
+        };
+        chain.seen.insert("d".repeat(64), (InChain::No, 1));
+        shared.chain = Some(chain);
+        shared.round = Round {
+            work: 42.0,
+            since: 5,
+            last_hash: "c".repeat(64),
+            complete: true,
+        };
+        let value = pool_answer(&app, &shared, time);
+        assert_eq!(value["blocks24h"], 2);
+        assert_eq!(value["lastBlock"]["height"], 190_000);
+        assert_eq!(value["round"]["work"], 42.0);
+        assert!(pool_answer(&app, &Shared::default(), time)["lastBlock"].is_null());
+    }
+
+    #[test]
+    fn the_state_file_of_the_first_version_is_still_read() {
+        let old = serde_json::to_string(&Shares::default()).unwrap();
+        assert!(serde_json::from_str::<Saved>(&old).is_err());
+        assert!(serde_json::from_str::<Shares>(&old).is_ok());
+        let round = Round {
+            work: 1.0,
+            since: 2,
+            last_hash: "x".into(),
+            complete: true,
+        };
+        let new = json!({ "shares": Shares::default(), "round": round }).to_string();
+        assert_eq!(serde_json::from_str::<Saved>(&new).unwrap().round.work, 1.0);
     }
 
     #[test]

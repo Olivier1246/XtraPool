@@ -138,3 +138,11 @@ input[type=text]{font-family:var(--mono);font-size:.95rem;width:100%}
   .kv{grid-template-columns:1fr}
 }
 .limits{margin:0;padding-left:1.1rem;display:flex;flex-direction:column;gap:.25rem;font-size:.9rem}
+.identity{display:flex;flex-wrap:wrap;gap:.7rem;align-items:end}
+.identity label{display:flex;flex-direction:column;gap:.25rem;font-size:.9rem;color:var(--muted);min-width:0;flex:0 1 12rem}
+.identity label.grow{flex:1 1 20rem}
+.identity .hint.bad{color:var(--bad);font-size:.78rem}
+td .sub{white-space:nowrap}
+.coins th,.coins td{padding-left:.55rem;padding-right:.55rem}
+.coins th:first-child,.coins td:first-child{padding-left:1rem}
+.coins .chip{white-space:nowrap}
