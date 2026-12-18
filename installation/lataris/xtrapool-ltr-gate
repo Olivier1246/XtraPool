@@ -1,0 +1,26 @@
+#!/bin/sh
+# Forced command of the SSH key "ltr-ledger" on the pool server (Paiements_pool_Lataris.md).
+# Whatever the key holder asks, only two things can happen:
+#   - "put-payouts": standard input replaces the public copy of the payout journal
+#     (addresses, amounts, transaction ids: no signed transaction, nothing that can spend);
+#   - anything else: the ledger of ltr-pool is written to standard output, as before.
+# Installed by install.sh as /usr/local/libexec/xtrapool-ltr-gate.
+set -u
+LEDGER=/var/lib/lataris-pool/ledger.jsonl
+INBOX=/var/lib/lataris-payouts
+case "${SSH_ORIGINAL_COMMAND:-}" in
+    put-payouts)
+        umask 027
+        # 16 MiB at most: far above a journal without its signed transactions.
+        if head -c 16777216 > "$INBOX/payouts.jsonl.tmp" && [ -s "$INBOX/payouts.jsonl.tmp" ]; then
+            mv "$INBOX/payouts.jsonl.tmp" "$INBOX/payouts.jsonl" && echo "payout journal copy stored"
+        else
+            rm -f "$INBOX/payouts.jsonl.tmp"
+            echo "nothing received: the copy in place is kept" >&2
+            exit 1
+        fi
+        ;;
+    *)
+        exec cat "$LEDGER"
+        ;;
+esac

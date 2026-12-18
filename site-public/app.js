@@ -27,7 +27,7 @@
     range: { pool: 'day', miner: 'day' },                 // period shown by the charts
     calc: { pool: '', rate: '', unit: null, reward: '' }, // what was typed in the calculator
     loadedAt: 0, error: '', coreError: '',
-    ext: [], extStats: new Map(),                         // pools beside Miningcore, and their statistics
+    ext: [], extStats: new Map(), extPool: new Map(),     // pools beside Miningcore, their statistics, their miner service
   };
 
   // ------------------------------------------------------------ small helpers
@@ -216,9 +216,19 @@
     const declared = await getJSON('external.json').catch(() => null);
     const list = declared && Array.isArray(declared.pools) ? declared.pools.filter(validExternal) : [];
     S.ext = list.filter((p) => !coinByKey(p.id)).slice(0, 8);
-    const answers = await Promise.all(S.ext.map((p) => getJSON(p.stats).catch(() => null)));
-    S.extStats = new Map(S.ext.map((p, i) => [p.id, answers[i] && typeof answers[i] === 'object' ? answers[i] : null]));
+    const object = (value) => (value && typeof value === 'object' ? value : null);
+    const [answers, services] = await Promise.all([
+      Promise.all(S.ext.map((p) => getJSON(p.stats).catch(() => null))),
+      Promise.all(S.ext.map((p) => (sitePath(p.pool) ? getJSON(p.pool).catch(() => null) : null))),
+    ]);
+    S.extStats = new Map(S.ext.map((p, i) => [p.id, object(answers[i])]));
+    S.extPool = new Map(S.ext.map((p, i) => [p.id, object(services[i])]));
   }
+
+  /** A path of this site, as external.json may give for the optional miner service. */
+  const sitePath = (path) => typeof path === 'string' && /^\/[a-z0-9\/-]{1,60}$/.test(path);
+  /** The pools beside Miningcore that publish figures per miner address. */
+  const extWithMiner = () => S.ext.filter((p) => sitePath(p.miner) && !S.pools.has(p.id));
 
   const extByKey = (key) => S.ext.find((p) => p.id === key);
 
@@ -235,7 +245,12 @@
     }));
     const blockWork = job ? num(job.block_work) : 0;
     const seconds = Number(ext.blockSeconds) > 0 ? Number(ext.blockSeconds) : 0;
+    // Measured over the latest blocks by the miner service when it answers; otherwise
+    // derived from the difficulty of the block being mined and the block time aimed at.
+    const service = S.extPool.get(ext.id);
+    const measured = service && service.network && num(service.network.hashesPerSecond) > 0 ? service.network : null;
     return {
+      measured: measured ? { blocks: num(measured.blocks), seconds: num(measured.seconds) } : null,
       network: typeof s.network === 'string' ? s.network : '',
       fee: num(s.fee_bps) / 100,
       hashrate: s.hashrate ? num(s.hashrate.hashes_per_second) : 0,
@@ -246,7 +261,7 @@
       uptime: num(s.uptime_secs),
       height: job ? num(job.height) : null,
       blockWork,
-      networkRate: blockWork > 0 && seconds > 0 ? blockWork / seconds : 0,
+      networkRate: measured ? num(measured.hashesPerSecond) : blockWork > 0 && seconds > 0 ? blockWork / seconds : 0,
       reward: job ? num(job.coinbase_value) / LTR_UNIT : 0,
       found: num(blocks.accepted), refused: num(blocks.rejected),
       recent,
@@ -713,7 +728,8 @@
       tile('Shares accepted', fmtNumber(f.sharesAccepted, 0), fmtNumber(f.sharesRejected, 0) + ' refused, since the pool started ' + fmtDuration(f.uptime / 86400) + ' ago'),
       tile('Last block found', last ? fmtAgo(last.created) : 'none', last ? fmtDate(last.created) : null),
       tile('Network hashrate', f.networkRate > 0 ? fmtHashrate(f.networkRate) : '—',
-        f.networkRate > 0 ? 'estimate: ' + fmtCompact(f.blockWork) + ' hashes expected per block, one block every ' + fmtNumber(ext.blockSeconds, 0) + ' s' : null),
+        f.measured ? 'estimate: work of the last ' + fmtNumber(f.measured.blocks, 0) + ' blocks, found in ' + fmtDuration(f.measured.seconds / 86400)
+          : f.networkRate > 0 ? 'estimate: ' + fmtCompact(f.blockWork) + ' hashes expected per block, one block every ' + fmtNumber(ext.blockSeconds, 0) + ' s' : null),
       tile('Job height', f.height === null ? '—' : fmtNumber(f.height, 0), f.height === null ? 'the pool has no work from its node' : 'the block being mined'),
       tile('Block reward', f.reward > 0 ? fmtAmount(f.reward, symbol) : '—', f.reward > 0 ? 'of the block being mined, fees included' : null),
       tile('Blocks found', fmtNumber(f.found, 0), 'since the pool started · ' + fmtNumber(f.refused, 0) + ' refused by the node'))
@@ -726,7 +742,9 @@
       'Payments: ' + (typeof ext.payoutEvery === 'string' && /^[a-z0-9 ]{1,40}$/.test(ext.payoutEvery) ? ext.payoutEvery : 'by the operator')
         + (minPayout ? ', once ' + fmtAmount(minPayout, symbol) + ' are due' : '')
         + (maturity ? '. A block can be paid ' + fmtNumber(maturity, 0) + ' blocks after it was found' : '') + '.',
-      'No "My miner" page and no calculator for this coin: the pool program publishes no figure per address.',
+      sitePath(ext.miner)
+        ? '"My miner" shows your address as a whole: no detail per machine, and no calculator for this coin.'
+        : 'No "My miner" page and no calculator for this coin: the pool program publishes no figure per address.',
     ].filter(Boolean);
 
     const recentRows = f ? f.recent.map((b) => el('tr', {},
@@ -858,12 +876,98 @@
     ];
   }
 
+  /** A miner of a pool beside Miningcore: what its miner service knows of one address. */
+  async function extMinerResult(ext, address) {
+    if (!/^[a-z0-9]{8,120}$/.test(address)) {
+      return [el('p', { class: 'banner bad' }, 'This is not a ' + ext.label + ' address: lower-case letters and digits only, as given to the miner with --user.')];
+    }
+    let d;
+    try {
+      d = await getJSON(ext.miner + address);
+    } catch (error) {
+      return [el('p', { class: 'banner bad' }, 'The figures per miner of this pool are unavailable for now (' + error.message + ').')];
+    }
+    if (!d || typeof d !== 'object' || !d.known) {
+      return [el('p', { class: 'banner' }, 'No known activity for this address on this pool. Check the address and the pool chosen.')];
+    }
+    const symbol = ext.symbol;
+    const num = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : 0; };
+    const coins = (units) => fmtAmount(num(units) / LTR_UNIT, symbol);
+    const ago = (seconds) => (num(seconds) > 0 ? fmtAgo(new Date(num(seconds) * 1000).toISOString()) : '—');
+    const date = (seconds) => (num(seconds) > 0 ? fmtDate(new Date(num(seconds) * 1000).toISOString()) : '—');
+    const rates = d.hashrate || {};
+    const earned = d.earned && typeof d.earned === 'object' ? d.earned : null;
+    const paid = d.paid && typeof d.paid === 'object' ? d.paid : null;
+    const since = num(d.sharesSince);
+    const idle = num(d.lastShare) > 0 ? num(d.time) - num(d.lastShare) : null;
+    const minPayout = Number(ext.minPayout) > 0 ? Number(ext.minPayout) : 0;
+    const maturity = Number.isInteger(ext.maturityBlocks) && ext.maturityBlocks > 0 ? ext.maturityBlocks : 0;
+    const blocks = Array.isArray(d.blocks) ? d.blocks : [];
+    const payments = Array.isArray(d.payments) ? d.payments : [];
+
+    const tiles = el('div', { class: 'tiles' },
+      tile('Hashrate', fmtHashrate(rates.m10), 'estimate, last 10 min · 1 h: ' + fmtHashrate(rates.h1) + ' · 24 h: ' + fmtHashrate(rates.h24)),
+      tile('Last share', idle === null ? 'none seen' : ago(d.lastShare),
+        idle === null ? 'no share since ' + date(since) : idle < 300 ? 'this address is mining' : 'no share for more than 5 minutes'),
+      tile('Shares accepted', fmtNumber(d.shares && d.shares.h24, 0), 'last 24 h · ' + fmtNumber(d.shares && d.shares.h1, 0) + ' in the last hour'),
+      tile('Balance due', d.due === null || d.due === undefined ? '—' : coins(d.due),
+        d.due === null || d.due === undefined ? (paid ? 'the node is not answering' : 'payments are not published yet')
+          : 'spendable earnings not yet paid' + (minPayout ? ' · paid from ' + fmtAmount(minPayout, symbol) : '')),
+      tile('Not yet spendable', earned ? coins(earned.immature) : '—', maturity ? 'blocks younger than ' + fmtNumber(maturity, 0) + ' blocks' : null),
+      tile('Total paid', paid ? coins(paid.confirmed) : '—',
+        paid ? (num(paid.pending) > 0 ? coins(paid.pending) + ' on its way · ' : '') + 'payments known up to ' + date(paid.asOf) : 'payments are not published yet'),
+      tile('Total earned', earned ? coins(num(earned.payable) + num(earned.immature)) : '—',
+        earned && num(earned.orphaned) > 0 ? coins(earned.orphaned) + ' lost in orphaned blocks' : 'your part of the blocks the pool found'),
+      tile('Blocks shared in', fmtNumber(d.blockCount, 0), fmtNumber(blocks.filter((b) => b.found).length, 0) + ' of the last ' + fmtNumber(blocks.length, 0) + ' found by this address'));
+
+    // Nothing is known before the service began to date the shares: those hours are left empty.
+    const points = (Array.isArray(d.series) ? d.series : [])
+      .filter((p) => num(p.t) + 3600 > since)
+      .map((p) => ({ t: num(p.t) * 1000, v: num(p.v) }));
+    const state = (name) => {
+      const cls = { payable: 'ok', immature: 'warn', orphaned: 'bad', confirmed: 'ok', sent: 'warn', prepared: 'warn', abandoned: 'bad' }[name] || 'warn';
+      const text = { payable: 'spendable', immature: 'maturing', unchecked: 'new', prepared: 'being sent' }[name] || String(name).slice(0, 20);
+      return el('span', { class: 'pill ' + cls }, text);
+    };
+    const blockRows = blocks.map((b) => el('tr', {},
+      el('td', { class: 'r num' }, fmtNumber(b.height, 0)),
+      el('td', {}, state(b.state)),
+      el('td', { class: 'r num' }, coins(b.units)),
+      el('td', {}, b.found ? 'found by this address' : ''),
+      el('td', { title: date(b.time) }, ago(b.time))));
+    const paymentRows = payments.map((p) => el('tr', {},
+      el('td', { title: date(p.time) }, date(p.time)),
+      el('td', {}, state(p.state)),
+      el('td', { class: 'r num' }, coins(p.units)),
+      el('td', { class: 'num', title: typeof p.txid === 'string' ? p.txid : '' }, shorten(typeof p.txid === 'string' ? p.txid : '', 12, 10))));
+
+    return [
+      tiles,
+      el('div', { class: 'head spread' }, el('h2', {}, 'Hashrate of this address')),
+      el('div', { class: 'panel' },
+        chart({ aria: 'Chart of the hashrate of this address over 24 hours', range: 'day', wide: true,
+          series: [{ label: 'Hashrate', cls: 's1', points, format: fmtHashrate, area: true, gaps: 'break' }] }),
+        el('p', { class: 'muted small' }, 'One point per hour, estimated from the accepted shares of this address, all machines together. '
+          + 'Shares are dated since ' + date(since) + '; nothing is known before.')),
+      el('h2', {}, 'Blocks this address was paid in'),
+      table([{ label: 'Height', right: true }, { label: 'State' }, { label: 'Your part', right: true }, { label: '' }, { label: 'Found' }], blockRows, 'No block yet.'),
+      el('p', { class: 'muted small' }, 'A part becomes spendable' + (maturity ? ' ' + fmtNumber(maturity, 0) + ' blocks after the block' : ' once the block has matured')
+        + '. The last ' + fmtNumber(blocks.length, 0) + ' of ' + fmtNumber(d.blockCount, 0) + ' are listed.'),
+      el('h2', {}, 'Payments'),
+      paid ? table([{ label: 'Date' }, { label: 'State' }, { label: 'Amount', right: true }, { label: 'Transaction' }], paymentRows, 'No payment yet.')
+        : el('p', { class: 'banner' }, 'The payments of this pool are not published yet.'),
+      paid ? el('p', { class: 'muted small' }, 'Payments are made by the operator, away from this server, ' + (typeof ext.payoutEvery === 'string' && /^[a-z0-9 ]{1,40}$/.test(ext.payoutEvery) ? ext.payoutEvery : 'regularly')
+        + '. This list is the copy received on ' + date(paid.asOf) + '.') : null,
+    ];
+  }
+
   async function renderMiner() {
     // Coins being switched off stay listed here so miners can follow their last payouts.
     const coins = S.site.coins.filter((c) => c.state !== 'off');
     const options = coins.flatMap((coin) => coin.pools
       .filter((p) => S.pools.has(p.id))
-      .map((p) => ({ id: p.id, label: coin.label + ' — ' + schemeLabel(p.scheme) + (coin.state === 'drain' ? ' (mining stopped, payments still running)' : '') })));
+      .map((p) => ({ id: p.id, label: coin.label + ' — ' + schemeLabel(p.scheme) + (coin.state === 'drain' ? ' (mining stopped, payments still running)' : '') })))
+      .concat(extWithMiner().map((p) => ({ id: p.id, label: p.label + ' — PPLNS' })));
     if (!S.lookup.pool || !options.some((o) => o.id === S.lookup.pool)) {
       const remembered = store('xp-lookup-pool');
       S.lookup.pool = options.some((o) => o.id === remembered) ? remembered : (options[0] ? options[0].id : '');
@@ -893,7 +997,9 @@
       render();
     });
 
-    const result = S.lookup.address && S.lookup.pool ? await minerResult(S.lookup.pool, S.lookup.address) : [];
+    const external = extWithMiner().find((p) => p.id === S.lookup.pool);
+    const result = !(S.lookup.address && S.lookup.pool) ? []
+      : external ? await extMinerResult(external, S.lookup.address) : await minerResult(S.lookup.pool, S.lookup.address);
     return [el('section', {},
       el('h1', {}, 'My miner'),
       el('p', { class: 'muted' }, 'Enter the wallet address your miner uses as its username.'),
