@@ -1435,6 +1435,76 @@
         el('p', { class: 'muted' }, 'This is an average over a long time. Real earnings depend on the blocks found, so on luck.')))];
   }
 
+  // ------------------------------------------------------------ the public API, described
+
+  /** What the read-only routes of this address give, for a tracking site or a miner's own tool. */
+  async function renderApi() {
+    const origin = location.origin;
+    const route = (path) => el('code', {}, 'GET ' + origin + path);
+    const row = (name, meaning) => el('tr', {}, el('td', {}, el('code', {}, name)), el('td', {}, meaning));
+    const fields = (rows) => el('div', { class: 'scroll' },
+      el('table', { class: 'fields' },
+        el('thead', {}, el('tr', {}, el('th', {}, 'Field'), el('th', {}, 'Meaning'))),
+        el('tbody', {}, rows.map(([name, meaning]) => row(name, meaning)))));
+    // The list itself, as the API gives it now; the page stands without it.
+    let list = null;
+    try { list = await getJSON('/api/v1/pools'); } catch (error) { list = null; }
+    const coins = list && Array.isArray(list.coins) ? list.coins.filter((c) => c && typeof c.id === 'string' && /^[a-z0-9-]{1,30}$/.test(c.id)) : [];
+    const first = coins.length ? coins[0].id : 'btc';
+    const pools = visibleCoins().flatMap((c) => c.pools).filter((p) => S.pools.has(p.id));
+    const poolId = pools.length ? pools[0].id : 'POOL_ID';
+    const beside = extWithMiner();
+
+    return [
+      el('section', { class: 'hero' },
+        el('h1', {}, 'Public API'),
+        el('p', { class: 'lead' }, 'The figures of the pool as JSON, for pool-tracking sites and for your own tools. Read-only: there is nothing to write, change or start through it.')),
+      el('section', {},
+        el('h2', {}, 'Rules'),
+        el('ul', { class: 'limits' },
+          el('li', {}, 'No key, no account. Every route answers ', el('code', {}, 'GET'), ' only; anything else is refused.'),
+          el('li', {}, 'Pages of other sites may read these routes from a browser (', el('code', {}, 'Access-Control-Allow-Origin: *'), ').'),
+          el('li', {}, 'At most 10 requests per second from one address; beyond that the answer is ', el('code', {}, '429'), '.'),
+          el('li', {}, 'The figures under ', el('code', {}, '/api/v1'), ' are renewed once a minute: asking more often brings the same answer.'),
+          el('li', {}, 'Hashrates are hashes per second, amounts are in the coin, times are UTC (ISO 8601).'))),
+      el('section', {},
+        el('h2', {}, 'Every coin, one format'),
+        el('p', {}, route('/api/v1/pools')),
+        el('p', { class: 'muted' }, 'The list of the coins the pool serves, with the address of each one\'s document. A coin with two proof-of-work algorithms has one document per algorithm.'),
+        coins.length ? el('p', {}, 'Now: ', coins.flatMap((c, i) => [i ? ', ' : '', el('a', { href: '/api/v1/pool/' + c.id }, c.id)])) : null,
+        el('p', {}, route('/api/v1/pool/' + first)),
+        el('p', { class: 'muted' }, 'One coin. Pool-wide figures only: nothing in it is about one miner. A field the pool cannot state exactly is left out rather than guessed.'),
+        fields([
+          ['spec', 'Format of the document: miningboard-pool-v1.'],
+          ['updated_at', 'When these figures were read.'],
+          ['coin, name, algorithm', 'Ticker, name and proof-of-work algorithm.'],
+          ['pool.hashrate', 'Hashrate of the pool on this coin, all payout modes together.'],
+          ['pool.miners', 'Miners connected (for Lataris: connections).'],
+          ['pool.blocks_24h, pool.last_block_at', 'Blocks found in the last 24 hours; time of the latest one.'],
+          ['pool.fee_percent', 'Pool fee, when it is the same in every mode.'],
+          ['pool.payout_scheme, pool.min_payout', 'PPLNS, SOLO or both; minimum payout.'],
+          ['network.hashrate, network.height, network.difficulty', 'The network of the coin, as the pool\'s node sees it.'],
+          ['network.block_reward, network.block_time', 'Where known: reward of a block, seconds between blocks.'],
+          ['stratum[]', 'Stratum addresses: url, tls, and the mode they belong to.'],
+          ['connect[]', 'For a coin mined with its own protocol instead of Stratum: address, protocol, miner program.'],
+          ['modes[]', 'Each payout mode on its own: hashrate, miners, fee, minimum payout, addresses, and miner_url.'],
+          ['miner_url', 'Address of the figures of one miner; replace {address}.'],
+        ])),
+      el('section', {},
+        el('h2', {}, 'One miner'),
+        el('p', { class: 'muted' }, 'The address you mine with is your login, here too: these routes give what the "My miner" page shows.'),
+        el('p', {}, route('/api/pools/' + poolId + '/miners/ADDRESS')),
+        el('p', { class: 'muted' }, 'Hashrate, workers, balance and totals. Add ', el('code', {}, '/payments'), ', ', el('code', {}, '/performance'), ', ', el('code', {}, '/balancechanges'), ' or ', el('code', {}, '/earnings/daily'), ' for the lists. The pool id is the ', el('code', {}, 'id'), ' of a mode in the coin\'s document.'),
+        beside.map((p) => el('p', {}, route(p.miner + 'ADDRESS'), ' ', el('span', { class: 'muted' }, p.label)))),
+      el('section', {},
+        el('h2', {}, 'Blocks and payments of a pool'),
+        el('p', {}, route('/api/pools/' + poolId + '/blocks?page=0&pageSize=20')),
+        el('p', {}, route('/api/pools/' + poolId + '/payments?page=0&pageSize=20')),
+        el('p', {}, route('/api/pools/' + poolId + '/performance')),
+        el('p', { class: 'muted' }, 'These three, and the routes of one miner, are those of the pool software itself (Miningcore); ', el('code', {}, '/api/pools'), ' lists every pool in its own format.')),
+    ];
+  }
+
   // ------------------------------------------------------------ routing and refresh
 
   let renderSeq = 0;
@@ -1450,6 +1520,7 @@
       if (route === '') nodes = await renderHome();
       else if (route === 'miner') nodes = await renderMiner();
       else if (route === 'calculator') nodes = renderCalculator();
+      else if (route === 'api') nodes = await renderApi();
       else if (extByKey(route)) nodes = renderExternal(extByKey(route));
       else nodes = await renderCoin(coinByKey(route));
       S.error = '';
@@ -1463,7 +1534,7 @@
     if (nodes) view.replaceChildren(...nodes.flat().filter(Boolean));
 
     for (const link of document.querySelectorAll('[data-nav]')) {
-      const section = route === 'miner' || route === 'calculator' ? route : 'home';
+      const section = route === 'miner' || route === 'calculator' || route === 'api' ? route : 'home';
       const current = link.dataset.nav === section;
       if (current) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
     }

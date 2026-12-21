@@ -201,6 +201,10 @@ Essayé le 21/12/2026 avec `outils-labo/ui_fizzy_check.py` (laboratoire de `fzy_
 
 Non essayé : les valeurs du réseau principal ; un autre navigateur que Chrome ; `ui_lataris_check.py` et les autres scripts de contrôle du site, non relancés (ils demandent leurs laboratoires) ; le serveur d'Olivier.
 
+## Page « API » (21/12/2026)
+
+Quatrième entrée du menu, adresse `#api`. Elle décrit en anglais les routes de lecture : règles (lecture seule, `GET`, limite de débit, ouverture aux autres sites), la route unifiée `/api/v1/` avec la table de ses champs, les routes d'un mineur et celles des blocs et paiements d'une pool. Les exemples sont écrits avec l'adresse du site ouvert, la liste des monnaies est lue dans `/api/v1/pools` (la page s'affiche sans elle), et les exemples par pool prennent un identifiant de pool réel. Service, règles et essais : `xtrapool-api/README.md` ; contrôles dans Chrome : `outils-labo/ui_api_check.py` (22 contrôles réussis le 21/12/2026, à 1180 px et 390 px).
+
 ## Commandes préremplies et indicateurs de l'accueil (18/12/2026)
 
 Deux idées reprises de l'analyse de koboldpool.com.

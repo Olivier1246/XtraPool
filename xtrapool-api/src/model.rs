@@ -1,0 +1,1055 @@
+//! What the public API says, built from what the pool's programs already publish: no
+//! request to a database, a node or a wallet is made from here, and nothing in these
+//! documents is about one miner.
+//!
+//! One document per coin and per proof-of-work algorithm. The field names are those of the
+//! "miningboard-pool-v1" format where it has one (`coin`, `pool.hashrate`, `pool.miners`,
+//! `network.height`…), so that the same address serves a pool-tracking site and a miner's own
+//! tool. Hashrates are raw hashes per second, amounts are in the coin.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{json, Map, Value};
+
+pub const SPEC: &str = "miningboard-pool-v1";
+pub const INDEX_SPEC: &str = "miningboard-pool-index-v1";
+
+/// What does not depend on the coin.
+pub struct Context {
+    /// Shown as the pool's name.
+    pub pool_name: String,
+    /// "https://xtrapool.net": the public address of the site, without a trailing slash.
+    pub homepage: String,
+    /// The name miners connect to.
+    pub host: String,
+    /// Unix time of the reading.
+    pub now: u64,
+}
+
+/// One document of the API, under `/api/v1/pool/{id}`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub id: String,
+    pub doc: Value,
+}
+
+/// Whether the blocks a pool found in the last 24 hours could be counted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Day {
+    Known(u64),
+    /// More than the list read holds, or the list could not be read.
+    Unknown,
+}
+
+// ---------------------------------------------------------------- small readers
+
+/// A figure of a source, whether it writes it as a number or, as ltr-pool does for its
+/// large ones, as text.
+fn number(value: Option<&Value>) -> f64 {
+    let read = match value {
+        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    match read {
+        Some(n) if n.is_finite() && n >= 0.0 => n,
+        _ => 0.0,
+    }
+}
+
+fn whole(value: Option<&Value>) -> u64 {
+    let n = number(value);
+    if (0.0..1.8e19).contains(&n) {
+        n as u64
+    } else {
+        0
+    }
+}
+
+fn text(value: Option<&Value>) -> &str {
+    value.and_then(Value::as_str).unwrap_or("")
+}
+
+/// A name shown as it is: printable, short, no markup characters.
+fn label(value: Option<&Value>) -> Option<String> {
+    let s = text(value).trim();
+    let ok = !s.is_empty()
+        && s.chars().count() <= 40
+        && s.chars()
+            .all(|c| c.is_alphanumeric() || " .+-_()/".contains(c));
+    ok.then(|| s.to_string())
+}
+
+/// A host name or an IPv4 address.
+pub fn host_name(s: &str) -> Option<&str> {
+    let ok = !s.is_empty()
+        && s.len() <= 253
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    ok.then_some(s)
+}
+
+/// A path of the site, as external.json gives them: "/lataris/miner/".
+fn site_path(value: Option<&Value>) -> Option<&str> {
+    let s = text(value);
+    let ok = s.starts_with('/')
+        && s.len() <= 61
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'/' || b == b'-');
+    ok.then_some(s)
+}
+
+/// The key of a coin in an address of the API: its ticker in lower case.
+fn key_of(symbol: &str) -> Option<String> {
+    let ok = !symbol.is_empty()
+        && symbol.len() <= 12
+        && symbol.bytes().all(|b| b.is_ascii_alphanumeric());
+    ok.then(|| symbol.to_ascii_lowercase())
+}
+
+/// A number written without a fraction when it has none.
+fn num(n: f64) -> Value {
+    if n.fract() == 0.0 && n.abs() < 9.0e15 {
+        json!(n as u64)
+    } else {
+        json!(n)
+    }
+}
+
+// ---------------------------------------------------------------- time
+
+/// Days since 1970-01-01 of a civil date (proleptic Gregorian calendar).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = (i64::from(month) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Unix time as "2026-12-21T17:46:01Z".
+pub fn iso(unix: u64) -> String {
+    let days = (unix / 86_400) as i64;
+    let rest = unix % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+/// Unix time of "2026-12-18T11:38:22.739691Z", the way Miningcore writes UTC times.
+pub fn parse_iso(s: &str) -> Option<u64> {
+    let b = s.as_bytes();
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    if !(s.ends_with('Z') || s.ends_with("+00:00")) {
+        return None;
+    }
+    let field = |from: usize, to: usize| s.get(from..to)?.parse::<u32>().ok();
+    let (year, month, day) = (field(0, 4)?, field(5, 7)?, field(8, 10)?);
+    let (hour, minute, second) = (field(11, 13)?, field(14, 16)?, field(17, 19)?);
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let days = days_from_civil(i64::from(year), month, day);
+    u64::try_from(
+        days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second),
+    )
+    .ok()
+}
+
+// ---------------------------------------------------------------- Miningcore
+
+/// The pools of the Miningcore answer whose latest block is less than a day old: the only
+/// ones whose list of blocks is worth reading.
+pub fn pools_with_a_recent_block(pools: &Value, now: u64) -> Vec<String> {
+    pools
+        .get("pools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|p| parse_iso(text(p.get("lastPoolBlockTime"))).is_some_and(|t| t + 86_400 > now))
+        .filter_map(|p| p.get("id").and_then(Value::as_str))
+        .filter(|id| {
+            id.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// How many blocks of a pool's list (latest first, `asked` at most) are less than a day old
+/// and still in the chain.
+pub fn blocks_in_a_day(list: &Value, asked: usize, now: u64) -> Day {
+    let Some(blocks) = list.as_array() else {
+        return Day::Unknown;
+    };
+    let recent = |b: &&Value| parse_iso(text(b.get("created"))).is_some_and(|t| t + 86_400 > now);
+    // A full list whose oldest block is still within the day may hide more of them.
+    if blocks.len() >= asked && blocks.last().is_some_and(|b| recent(&b)) {
+        return Day::Unknown;
+    }
+    let count = blocks
+        .iter()
+        .filter(recent)
+        .filter(|b| text(b.get("status")) != "orphaned")
+        .count();
+    Day::Known(count as u64)
+}
+
+/// The same value in every mode, or none.
+fn shared(values: &[f64]) -> Option<f64> {
+    let first = *values.first()?;
+    values.iter().all(|v| *v == first).then_some(first)
+}
+
+/// One document per coin the site shows and Miningcore serves, its pools (solo, PPLNS)
+/// added together and listed one by one under `modes`.
+pub fn miningcore_entries(
+    site: &Value,
+    pools: &Value,
+    days: &BTreeMap<String, Day>,
+    ctx: &Context,
+) -> Vec<Entry> {
+    let served: BTreeMap<&str, &Value> = pools
+        .get("pools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p.get("id")?.as_str()?, p)))
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for coin in site
+        .get("coins")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        // A coin the operator has switched off is not advertised.
+        if text(coin.get("state")) != "on" {
+            continue;
+        }
+        let listed: Vec<(&Value, &Value)> = coin
+            .get("pools")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|sp| Some((sp, *served.get(sp.get("id")?.as_str()?)?)))
+            .collect();
+        let Some((_, first)) = listed.first() else {
+            continue;
+        };
+        let info = first.get("coin");
+        let symbol = text(info.and_then(|c| c.get("symbol")));
+        let Some(id) = key_of(symbol) else { continue };
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+
+        let mut modes = Vec::new();
+        let mut stratum = Vec::new();
+        let (mut hashrate, mut miners) = (0.0, 0u64);
+        let (mut fees, mut minimums, mut schemes) = (Vec::new(), Vec::new(), Vec::new());
+        let mut last_block: Option<u64> = None;
+        let mut day = Day::Known(0);
+        for (site_pool, pool) in &listed {
+            let pool_id = text(pool.get("id"));
+            let scheme = text(
+                pool.get("paymentProcessing")
+                    .and_then(|p| p.get("payoutScheme")),
+            )
+            .to_string();
+            let direct = site_pool.get("directSolo") == Some(&Value::Bool(true));
+            let rate = number(pool.get("poolStats").and_then(|s| s.get("poolHashrate")));
+            let connected = whole(pool.get("poolStats").and_then(|s| s.get("connectedMiners")));
+            let fee = number(pool.get("poolFeePercent"));
+            let minimum = number(
+                pool.get("paymentProcessing")
+                    .and_then(|p| p.get("minimumPayment")),
+            );
+            hashrate += rate;
+            miners += connected;
+            fees.push(fee);
+            // Direct solo pays in the block itself: no balance, so no minimum.
+            if !direct {
+                minimums.push(minimum);
+            }
+            if !scheme.is_empty() && !schemes.contains(&scheme) {
+                schemes.push(scheme.clone());
+            }
+            if let Some(t) = parse_iso(text(pool.get("lastPoolBlockTime"))) {
+                last_block = Some(last_block.map_or(t, |l| l.max(t)));
+                if t + 86_400 > ctx.now {
+                    day = match (day, days.get(pool_id)) {
+                        (Day::Known(sum), Some(Day::Known(n))) => Day::Known(sum + n),
+                        _ => Day::Unknown,
+                    };
+                }
+            }
+            let mut ports = Vec::new();
+            // A coin mined through another coin's connection has no port of its own.
+            if site_pool.get("stratum") != Some(&Value::Bool(false)) {
+                let listed_ports = pool.get("ports").and_then(Value::as_object);
+                for (port, settings) in listed_ports.into_iter().flatten() {
+                    if port.parse::<u16>().is_err() {
+                        continue;
+                    }
+                    let tls = settings.get("tls") == Some(&Value::Bool(true));
+                    let url = format!(
+                        "{}://{}:{port}",
+                        if tls { "stratum+ssl" } else { "stratum+tcp" },
+                        ctx.host
+                    );
+                    ports.push(json!({ "url": url, "tls": tls }));
+                    stratum.push(json!({ "url": url, "tls": tls, "mode": pool_id }));
+                }
+            }
+            let mut mode = Map::new();
+            mode.insert("id".into(), json!(pool_id));
+            mode.insert("payout_scheme".into(), json!(scheme));
+            if direct {
+                mode.insert("direct_solo".into(), json!(true));
+            }
+            mode.insert("hashrate".into(), num(rate));
+            mode.insert("miners".into(), json!(connected));
+            mode.insert("fee_percent".into(), num(fee));
+            if !direct && minimum > 0.0 {
+                mode.insert("min_payout".into(), num(minimum));
+            }
+            if let Some(via) = label(site_pool.get("minedVia")) {
+                mode.insert("mined_via".into(), json!(via));
+            }
+            mode.insert("stratum".into(), Value::Array(ports));
+            mode.insert(
+                "miner_url".into(),
+                json!(format!(
+                    "{}/api/pools/{pool_id}/miners/{{address}}",
+                    ctx.homepage
+                )),
+            );
+            modes.push(Value::Object(mode));
+        }
+
+        let mut pool = Map::new();
+        pool.insert("name".into(), json!(ctx.pool_name));
+        pool.insert("homepage".into(), json!(ctx.homepage));
+        pool.insert("hashrate".into(), num(hashrate));
+        pool.insert("miners".into(), json!(miners));
+        if let Day::Known(n) = day {
+            pool.insert("blocks_24h".into(), json!(n));
+        }
+        if let Some(t) = last_block {
+            pool.insert("last_block_at".into(), json!(iso(t)));
+        }
+        if let Some(fee) = shared(&fees) {
+            pool.insert("fee_percent".into(), num(fee));
+        }
+        // PPLNS first: it is the mode a tracking site compares.
+        schemes.sort_by_key(|s| (s != "PPLNS", s.clone()));
+        pool.insert("payout_scheme".into(), json!(schemes.join("+")));
+        if let Some(minimum) = shared(&minimums).filter(|m| *m > 0.0) {
+            pool.insert("min_payout".into(), num(minimum));
+        }
+
+        let stats = first.get("networkStats");
+        let mut network = Map::new();
+        network.insert(
+            "hashrate".into(),
+            num(number(stats.and_then(|s| s.get("networkHashrate")))),
+        );
+        network.insert(
+            "height".into(),
+            json!(whole(stats.and_then(|s| s.get("blockHeight")))),
+        );
+        network.insert(
+            "difficulty".into(),
+            num(number(stats.and_then(|s| s.get("networkDifficulty")))),
+        );
+        let reward = number(first.get("blockReward"));
+        if reward > 0.0 {
+            network.insert("block_reward".into(), num(reward));
+        }
+
+        let mut doc = Map::new();
+        doc.insert("spec".into(), json!(SPEC));
+        doc.insert("updated_at".into(), json!(iso(ctx.now)));
+        doc.insert("coin".into(), json!(symbol.to_ascii_uppercase()));
+        doc.insert(
+            "name".into(),
+            json!(label(info.and_then(|c| c.get("name")))
+                .or_else(|| label(coin.get("label")))
+                .unwrap_or_default()),
+        );
+        if let Some(algorithm) = label(info.and_then(|c| c.get("algorithm"))) {
+            doc.insert("algorithm".into(), json!(algorithm));
+        }
+        doc.insert("pool".into(), Value::Object(pool));
+        doc.insert("network".into(), Value::Object(network));
+        doc.insert("stratum".into(), Value::Array(stratum));
+        doc.insert("modes".into(), Value::Array(modes));
+        out.push(Entry {
+            id,
+            doc: Value::Object(doc),
+        });
+    }
+    out
+}
+
+// ---------------------------------------------------------------- pools beside Miningcore
+
+/// The parts every document of a pool beside Miningcore shares.
+fn beside(
+    ext: &Value,
+    ctx: &Context,
+    algorithm: &str,
+    pool: Map<String, Value>,
+    network: Map<String, Value>,
+    connect: Value,
+) -> Option<Map<String, Value>> {
+    let symbol = text(ext.get("symbol"));
+    key_of(symbol)?;
+    let mut doc = Map::new();
+    doc.insert("spec".into(), json!(SPEC));
+    doc.insert("updated_at".into(), json!(iso(ctx.now)));
+    doc.insert("coin".into(), json!(symbol.to_ascii_uppercase()));
+    doc.insert(
+        "name".into(),
+        json!(label(ext.get("label")).unwrap_or_default()),
+    );
+    doc.insert("algorithm".into(), json!(algorithm));
+    doc.insert("pool".into(), Value::Object(pool));
+    doc.insert("network".into(), Value::Object(network));
+    // Not Stratum: the coin's own protocol, spoken by its project's own miner.
+    doc.insert("connect".into(), json!([connect]));
+    if let Some(path) = site_path(ext.get("miner")) {
+        doc.insert(
+            "miner_url".into(),
+            json!(format!("{}{path}{{address}}", ctx.homepage)),
+        );
+    }
+    Some(doc)
+}
+
+fn pool_part(ctx: &Context, hashrate: f64, miners: u64) -> Map<String, Value> {
+    let mut pool = Map::new();
+    pool.insert("name".into(), json!(ctx.pool_name));
+    pool.insert("homepage".into(), json!(ctx.homepage));
+    pool.insert("hashrate".into(), num(hashrate));
+    pool.insert("miners".into(), json!(miners));
+    pool
+}
+
+const LTR_UNIT: f64 = 100_000_000.0;
+
+/// Lataris, from ltr-pool's `/stats` and, when it answers, the pool's own miner service.
+/// `pool.miners` is the number of connections: ltr-pool counts nothing else.
+pub fn lataris_entry(
+    ext: &Value,
+    stats: &Value,
+    service: Option<&Value>,
+    ctx: &Context,
+) -> Option<Entry> {
+    let id = key_of(text(ext.get("symbol")))?;
+    let connected = whole(stats.get("workers").and_then(|w| w.get("connected")));
+    let mut pool = pool_part(
+        ctx,
+        number(
+            stats
+                .get("hashrate")
+                .and_then(|h| h.get("hashes_per_second")),
+        ),
+        connected,
+    );
+    pool.insert("workers".into(), json!(connected));
+    let listed: Vec<u64> = stats
+        .get("blocks")
+        .and_then(|b| b.get("recent"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|b| whole(b.get("time")))
+        .filter(|t| *t > 0)
+        .collect();
+    // Exact when the miner service counts them; ltr-pool itself lists only its latest blocks.
+    match service
+        .and_then(|s| s.get("blocks24h"))
+        .and_then(Value::as_u64)
+    {
+        Some(n) => {
+            pool.insert("blocks_24h".into(), json!(n));
+        }
+        None if listed.iter().any(|t| t + 86_400 <= ctx.now) || listed.is_empty() => {
+            let n = listed.iter().filter(|t| *t + 86_400 > ctx.now).count();
+            pool.insert("blocks_24h".into(), json!(n));
+        }
+        None => {}
+    }
+    let last = service
+        .and_then(|s| s.get("lastBlock"))
+        .map(|b| whole(b.get("time")))
+        .filter(|t| *t > 0)
+        .or_else(|| listed.iter().copied().max());
+    if let Some(t) = last {
+        pool.insert("last_block_at".into(), json!(iso(t)));
+    }
+    pool.insert(
+        "fee_percent".into(),
+        num(number(stats.get("fee_bps")) / 100.0),
+    );
+    pool.insert("payout_scheme".into(), json!("PPLNS"));
+    let minimum = number(ext.get("minPayout"));
+    if minimum > 0.0 {
+        pool.insert("min_payout".into(), num(minimum));
+    }
+
+    let job = stats.get("job");
+    let block_seconds = number(ext.get("blockSeconds"));
+    let block_work = number(job.and_then(|j| j.get("block_work")));
+    // Measured over the latest blocks by the miner service; otherwise what the difficulty of
+    // the block being mined means at the block time the coin aims at.
+    let measured = number(
+        service
+            .and_then(|s| s.get("network"))
+            .and_then(|n| n.get("hashesPerSecond")),
+    );
+    let rate = if measured > 0.0 {
+        measured
+    } else if block_seconds > 0.0 {
+        block_work / block_seconds
+    } else {
+        0.0
+    };
+    let mut network = Map::new();
+    network.insert("hashrate".into(), num(rate));
+    network.insert(
+        "height".into(),
+        json!(whole(job.and_then(|j| j.get("height")))),
+    );
+    if block_work > 0.0 {
+        network.insert("difficulty".into(), num(block_work));
+    }
+    let reward = number(job.and_then(|j| j.get("coinbase_value"))) / LTR_UNIT;
+    if reward > 0.0 {
+        network.insert("block_reward".into(), num(reward));
+    }
+    if block_seconds > 0.0 {
+        network.insert("block_time".into(), num(block_seconds));
+    }
+    let port = whole(ext.get("port"));
+    let connect = json!({ "url": format!("{}:{port}", ctx.host), "protocol": "lataris-pool", "miner": "ltr-miner" });
+    let algorithm = label(ext.get("algorithm")).unwrap_or_default();
+    let doc = beside(ext, ctx, &algorithm, pool, network, connect)?;
+    Some(Entry {
+        id,
+        doc: Value::Object(doc),
+    })
+}
+
+/// FIZZY: one chain, two proof-of-work algorithms, each with its own difficulty and its own
+/// hashrate: one document per algorithm, never added together.
+pub fn fizzy_entries(
+    ext: &Value,
+    stats: &Value,
+    node: Option<&Value>,
+    ctx: &Context,
+) -> Vec<Entry> {
+    const ALGOS: [(&str, &str, &str); 2] = [
+        ("rx", "RandomX", "randomx"),
+        ("fizzy", "FIZZYHASH", "fizzyhash"),
+    ];
+    let Some(base) = key_of(text(ext.get("symbol"))) else {
+        return Vec::new();
+    };
+    let block_seconds = number(ext.get("blockSeconds"));
+    let blocks: Vec<&Value> = stats
+        .get("blocks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|b| {
+            b.get("accepted") == Some(&Value::Bool(true)) && text(b.get("status")) != "orphaned"
+        })
+        .collect();
+    // The pool lists its 15 latest blocks, both algorithms together.
+    let full = stats
+        .get("blocks")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len)
+        >= 15;
+    let oldest_in_day = blocks
+        .last()
+        .is_some_and(|b| whole(b.get("time")) + 86_400 > ctx.now);
+    let mut out = Vec::new();
+    for (key, name, slug) in ALGOS {
+        let mut pool = pool_part(
+            ctx,
+            number(stats.get("hashrate").and_then(|h| h.get(key))),
+            whole(stats.get("miners")),
+        );
+        pool.insert("workers".into(), json!(whole(stats.get("workers"))));
+        let mine: Vec<u64> = blocks
+            .iter()
+            .filter(|b| text(b.get("algo")) == key)
+            .map(|b| whole(b.get("time")))
+            .collect();
+        if !(full && oldest_in_day) {
+            let n = mine.iter().filter(|t| *t + 86_400 > ctx.now).count();
+            pool.insert("blocks_24h".into(), json!(n));
+        }
+        if let Some(t) = mine.iter().copied().max().filter(|t| *t > 0) {
+            pool.insert("last_block_at".into(), json!(iso(t)));
+        }
+        pool.insert("fee_percent".into(), num(number(stats.get("fee"))));
+        pool.insert("payout_scheme".into(), json!("PPLNS"));
+        let minimum = number(stats.get("payout_min"));
+        if minimum > 0.0 {
+            pool.insert("min_payout".into(), num(minimum));
+        }
+        // The node knows the difficulty of both algorithms at any time; the pool only that
+        // of the algorithms it has handed out work for since the last block.
+        let of_node = number(node.and_then(|n| n.get("diffs")).and_then(|d| d.get(key)));
+        let difficulty = if of_node > 0.0 {
+            of_node
+        } else {
+            number(stats.get("diffs").and_then(|d| d.get(key)))
+        };
+        let mut network = Map::new();
+        network.insert(
+            "hashrate".into(),
+            num(if block_seconds > 0.0 {
+                difficulty / block_seconds
+            } else {
+                0.0
+            }),
+        );
+        network.insert("height".into(), json!(whole(stats.get("height"))));
+        if difficulty > 0.0 {
+            network.insert("difficulty".into(), num(difficulty));
+        }
+        if block_seconds > 0.0 {
+            network.insert("block_time".into(), num(block_seconds));
+        }
+        let port = whole(ext.get("port"));
+        let connect = json!({ "url": format!("http://{}:{port}", ctx.host), "protocol": "fizzy-pool", "miner": "fizzy_miner.py", "algo": key });
+        if let Some(doc) = beside(ext, ctx, name, pool, network, connect) {
+            out.push(Entry {
+                id: format!("{base}-{slug}"),
+                doc: Value::Object(doc),
+            });
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- the list
+
+/// The list of every document, under `/api/v1/pools`.
+pub fn index(entries: &[Entry], ctx: &Context) -> Value {
+    let fees: Vec<f64> = entries
+        .iter()
+        .filter_map(|e| e.doc.get("pool")?.get("fee_percent")?.as_f64())
+        .collect();
+    let mut pool = Map::new();
+    pool.insert("name".into(), json!(ctx.pool_name));
+    pool.insert("homepage".into(), json!(ctx.homepage));
+    // One figure only when every coin has the same.
+    if fees.len() == entries.len() {
+        if let Some(fee) = shared(&fees) {
+            pool.insert("fee_percent".into(), num(fee));
+        }
+    }
+    let coins: Vec<Value> = entries
+        .iter()
+        .map(|e| {
+            let pool = e.doc.get("pool");
+            json!({
+                "id": e.id,
+                "coin": e.doc.get("coin"),
+                "name": e.doc.get("name"),
+                "algorithm": e.doc.get("algorithm"),
+                "hashrate": pool.and_then(|p| p.get("hashrate")),
+                "miners": pool.and_then(|p| p.get("miners")),
+                "stats_url": format!("{}/api/v1/pool/{}", ctx.homepage, e.id),
+            })
+        })
+        .collect();
+    json!({
+        "spec": INDEX_SPEC,
+        "updated_at": iso(ctx.now),
+        "pool": pool,
+        "coins": coins,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx(now: u64) -> Context {
+        Context {
+            pool_name: "XtraPool".into(),
+            homepage: "https://xtrapool.net".into(),
+            host: "xtrapool.net".into(),
+            now,
+        }
+    }
+
+    const NOW: u64 = 1_797_875_161; // 2026-12-21T17:46:01Z
+
+    #[test]
+    fn times_are_written_and_read_back() {
+        assert_eq!(iso(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso(NOW), "2026-12-21T17:46:01Z");
+        assert_eq!(iso(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(parse_iso("2026-12-21T17:46:01.8152368Z"), Some(NOW));
+        assert_eq!(parse_iso("2026-12-21T17:46:01Z"), Some(NOW));
+        assert_eq!(parse_iso("2000-02-29T00:00:00+00:00"), Some(951_782_400));
+        for t in [1u64, 86_399, 86_400, 1_000_000_000, 4_102_444_800, NOW] {
+            assert_eq!(parse_iso(&iso(t)), Some(t));
+        }
+        for bad in [
+            "",
+            "2026-12-21",
+            "2026-13-21T00:00:00Z",
+            "2026-12-21T17:46:01",
+            "2026-12-21T17:46:01+01:00",
+            "xxxx-12-21T17:46:01Z",
+        ] {
+            assert_eq!(parse_iso(bad), None, "{bad}");
+        }
+    }
+
+    fn mc_pool(id: &str, scheme: &str, rate: f64, miners: u64, fee: f64, last: &str) -> Value {
+        json!({
+            "id": id,
+            "coin": { "type": "BTC", "name": "Bitcoin", "symbol": "BTC", "algorithm": "Sha256D" },
+            "ports": { "3442": { "tls": false }, "23442": { "tls": true } },
+            "paymentProcessing": { "minimumPayment": 0.1, "payoutScheme": scheme },
+            "poolFeePercent": fee,
+            "address": "bc1qpooladdressneverpublishedhere",
+            "poolStats": { "connectedMiners": miners, "poolHashrate": rate },
+            "networkStats": { "networkHashrate": 7.5e20, "networkDifficulty": 1.2e14, "blockHeight": 930_000 },
+            "blockReward": 3.125,
+            "lastPoolBlockTime": last,
+            "topMiners": [{ "miner": "bc1qsomeminer", "hashrate": 1 }]
+        })
+    }
+
+    fn site(state: &str) -> Value {
+        json!({ "poolName": "XtraPool", "stratumHost": "xtrapool.net", "coins": [{
+            "coin": "bitcoin", "label": "Bitcoin", "state": state,
+            "pools": [
+                { "id": "btc-solo", "scheme": "SOLO", "directSolo": true, "stratum": true },
+                { "id": "btc-pplns", "scheme": "PPLNS", "directSolo": false, "stratum": true },
+                { "id": "btc-gone", "scheme": "PPLNS", "directSolo": false, "stratum": true }
+            ] }] })
+    }
+
+    #[test]
+    fn the_pools_of_a_coin_are_added_into_one_document() {
+        let pools = json!({ "pools": [
+            mc_pool("btc-solo", "SOLO", 2.0e12, 3, 1.0, "2026-12-20T10:00:00Z"),
+            mc_pool("btc-pplns", "PPLNS", 5.0e12, 7, 1.0, "2026-12-21T12:00:00.5Z"),
+            mc_pool("ltc-pplns", "PPLNS", 9.0, 9, 1.0, "2026-12-21T12:00:00Z"),
+        ] });
+        assert_eq!(
+            pools_with_a_recent_block(&pools, NOW),
+            vec!["btc-pplns", "ltc-pplns"]
+        );
+        let days = BTreeMap::from([("btc-pplns".to_string(), Day::Known(2))]);
+        let entries = miningcore_entries(&site("on"), &pools, &days, &ctx(NOW));
+        assert_eq!(entries.len(), 1);
+        let doc = &entries[0].doc;
+        assert_eq!(entries[0].id, "btc");
+        assert_eq!(doc["spec"], SPEC);
+        assert_eq!(doc["coin"], "BTC");
+        assert_eq!(doc["algorithm"], "Sha256D");
+        assert_eq!(doc["pool"]["hashrate"], 7_000_000_000_000u64);
+        assert_eq!(doc["pool"]["miners"], 10);
+        assert_eq!(doc["pool"]["fee_percent"], 1);
+        assert_eq!(doc["pool"]["payout_scheme"], "PPLNS+SOLO");
+        // Direct solo has no minimum: the PPLNS one stands for the coin.
+        assert_eq!(doc["pool"]["min_payout"], 0.1);
+        assert_eq!(doc["pool"]["blocks_24h"], 2);
+        assert_eq!(doc["pool"]["last_block_at"], "2026-12-21T12:00:00Z");
+        assert_eq!(doc["network"]["height"], 930_000);
+        assert_eq!(doc["network"]["block_reward"], 3.125);
+        assert_eq!(doc["stratum"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            doc["stratum"][0],
+            json!({ "url": "stratum+tcp://xtrapool.net:3442", "tls": false, "mode": "btc-solo" })
+        );
+        assert_eq!(
+            doc["stratum"][1],
+            json!({ "url": "stratum+ssl://xtrapool.net:23442", "tls": true, "mode": "btc-solo" })
+        );
+        let modes = doc["modes"].as_array().unwrap();
+        assert_eq!(modes.len(), 2);
+        assert_eq!(modes[0]["direct_solo"], true);
+        assert!(modes[0].get("min_payout").is_none());
+        assert_eq!(
+            modes[1]["miner_url"],
+            "https://xtrapool.net/api/pools/btc-pplns/miners/{address}"
+        );
+        // Nothing about one miner, and not the pool's own address.
+        let written = doc.to_string();
+        assert!(!written.contains("bc1q"), "{written}");
+        assert!(!written.contains("topMiners"));
+    }
+
+    #[test]
+    fn a_coin_switched_off_or_not_served_is_not_listed() {
+        let pools = json!({ "pools": [mc_pool("btc-pplns", "PPLNS", 5.0, 7, 1.0, "")] });
+        assert!(
+            miningcore_entries(&site("stopping"), &pools, &BTreeMap::new(), &ctx(NOW)).is_empty()
+        );
+        assert!(miningcore_entries(&site("off"), &pools, &BTreeMap::new(), &ctx(NOW)).is_empty());
+        assert!(miningcore_entries(
+            &site("on"),
+            &json!({ "pools": [] }),
+            &BTreeMap::new(),
+            &ctx(NOW)
+        )
+        .is_empty());
+        assert!(miningcore_entries(&json!({}), &pools, &BTreeMap::new(), &ctx(NOW)).is_empty());
+        let one = miningcore_entries(&site("on"), &pools, &BTreeMap::new(), &ctx(NOW));
+        assert_eq!(one[0].doc["pool"]["blocks_24h"], 0);
+        assert!(one[0].doc["pool"].get("last_block_at").is_none());
+        assert_eq!(one[0].doc["pool"]["payout_scheme"], "PPLNS");
+    }
+
+    #[test]
+    fn different_fees_and_uncounted_blocks_are_left_out_rather_than_guessed() {
+        let pools = json!({ "pools": [
+            mc_pool("btc-solo", "SOLO", 1.0, 1, 0.5, "2026-12-21T12:00:00Z"),
+            mc_pool("btc-pplns", "PPLNS", 1.0, 1, 1.0, "2026-12-21T12:00:00Z"),
+        ] });
+        let days = BTreeMap::from([
+            ("btc-pplns".to_string(), Day::Known(2)),
+            ("btc-solo".to_string(), Day::Unknown),
+        ]);
+        let doc = &miningcore_entries(&site("on"), &pools, &days, &ctx(NOW))[0].doc;
+        assert!(doc["pool"].get("fee_percent").is_none());
+        assert!(doc["pool"].get("blocks_24h").is_none());
+        assert_eq!(doc["modes"][0]["fee_percent"], 0.5);
+    }
+
+    #[test]
+    fn blocks_of_the_day_are_counted_only_when_the_list_can_tell() {
+        let block = |created: &str, status: &str| json!({ "created": created, "status": status });
+        let list = json!([
+            block("2026-12-21T17:00:00Z", "pending"),
+            block("2026-12-21T09:00:00Z", "orphaned"),
+            block("2026-12-21T01:00:00Z", "confirmed"),
+            block("2026-12-20T17:00:00Z", "confirmed"),
+        ]);
+        assert_eq!(blocks_in_a_day(&list, 100, NOW), Day::Known(2));
+        // Four asked, four received, the oldest outside the day: the count is complete.
+        assert_eq!(blocks_in_a_day(&list, 4, NOW), Day::Known(2));
+        let full = json!([
+            block("2026-12-21T17:00:00Z", "pending"),
+            block("2026-12-21T16:00:00Z", "pending")
+        ]);
+        assert_eq!(blocks_in_a_day(&full, 2, NOW), Day::Unknown);
+        assert_eq!(
+            blocks_in_a_day(&json!({ "error": 1 }), 100, NOW),
+            Day::Unknown
+        );
+        assert_eq!(blocks_in_a_day(&json!([]), 100, NOW), Day::Known(0));
+    }
+
+    fn ltr_ext() -> Value {
+        json!({ "id": "lataris", "kind": "ltr-pool", "label": "Lataris", "symbol": "LTR", "algorithm": "RandomX-LTR",
+            "stats": "/lataris/stats", "pool": "/lataris/pool", "miner": "/lataris/miner/", "port": 3341,
+            "blockSeconds": 60, "minPayout": 10 })
+    }
+
+    #[test]
+    fn lataris_is_read_from_the_pool_and_its_miner_service() {
+        let stats = json!({ "fee_bps": 100, "hashrate": { "hashes_per_second": 41_250.5, "minutes": 10 },
+            "workers": { "connected": 6 },
+            "job": { "height": 6_001, "block_work": 77_400_000u64, "coinbase_value": 500_000_000u64 },
+            "blocks": { "accepted": 3, "recent": [{ "height": 5_985, "time": NOW - 3_600 }, { "height": 5_868, "time": NOW - 100_000 }] } });
+        let service = json!({ "network": { "hashesPerSecond": 1_290_000.0 }, "blocks24h": 3, "lastBlock": { "time": NOW - 600 } });
+        let entry = lataris_entry(&ltr_ext(), &stats, Some(&service), &ctx(NOW)).unwrap();
+        assert_eq!(entry.id, "ltr");
+        let doc = &entry.doc;
+        assert_eq!(doc["coin"], "LTR");
+        assert_eq!(doc["pool"]["hashrate"], 41_250.5);
+        assert_eq!(doc["pool"]["miners"], 6);
+        assert_eq!(doc["pool"]["fee_percent"], 1);
+        assert_eq!(doc["pool"]["min_payout"], 10);
+        assert_eq!(doc["pool"]["blocks_24h"], 3);
+        assert_eq!(doc["pool"]["last_block_at"], iso(NOW - 600));
+        assert_eq!(doc["network"]["hashrate"], 1_290_000);
+        assert_eq!(doc["network"]["height"], 6_001);
+        assert_eq!(doc["network"]["block_reward"], 5);
+        assert_eq!(doc["network"]["block_time"], 60);
+        assert_eq!(doc["connect"][0]["url"], "xtrapool.net:3341");
+        assert_eq!(
+            doc["miner_url"],
+            "https://xtrapool.net/lataris/miner/{address}"
+        );
+        assert!(doc.get("stratum").is_none());
+
+        // ltr-pool writes its large figures as text: read the same.
+        let as_text = json!({ "fee_bps": 100, "hashrate": { "hashes_per_second": "41250.5" },
+            "workers": { "connected": 6 }, "job": { "height": 6_001, "block_work": "77400000", "coinbase_value": 500_000_000u64 } });
+        let read = lataris_entry(&ltr_ext(), &as_text, None, &ctx(NOW))
+            .unwrap()
+            .doc;
+        assert_eq!(read["pool"]["hashrate"], 41_250.5);
+        assert_eq!(read["network"]["difficulty"], 77_400_000);
+        assert_eq!(read["network"]["hashrate"], 1_290_000);
+
+        // Without the miner service: counted in the blocks the pool lists, network from the difficulty.
+        let alone = lataris_entry(&ltr_ext(), &stats, None, &ctx(NOW))
+            .unwrap()
+            .doc;
+        assert_eq!(alone["pool"]["blocks_24h"], 1);
+        assert_eq!(alone["pool"]["last_block_at"], iso(NOW - 3_600));
+        assert_eq!(alone["network"]["hashrate"], 1_290_000);
+
+        // A pool that has just started publishes nothing that is not there.
+        let empty = lataris_entry(&ltr_ext(), &json!({}), None, &ctx(NOW))
+            .unwrap()
+            .doc;
+        assert_eq!(empty["pool"]["hashrate"], 0);
+        assert_eq!(empty["pool"]["miners"], 0);
+        assert_eq!(empty["pool"]["blocks_24h"], 0);
+        assert!(empty["pool"].get("last_block_at").is_none());
+    }
+
+    #[test]
+    fn fizzy_gets_one_document_per_algorithm() {
+        let ext = json!({ "id": "fizzy", "kind": "fizzy-pool", "label": "FIZZY", "symbol": "FZY",
+            "stats": "/fizzy/stats", "pool": "/fizzy/node", "miner": "/fizzy/miner/", "port": 3343, "blockSeconds": 1200 });
+        let stats = json!({ "fee": 1, "miners": 4, "workers": 9, "height": 812, "payout_min": 5,
+            "hashrate": { "rx": 1_500.0, "fizzy": 22_000.0 }, "diffs": { "rx": 1_000_000 },
+            "blocks": [
+                { "accepted": true, "status": "pending", "algo": "fizzy", "time": NOW - 500, "finder": "FZYminer" },
+                { "accepted": false, "status": "pending", "algo": "rx", "time": NOW - 900 },
+                { "accepted": true, "status": "orphaned", "algo": "rx", "time": NOW - 1_000 },
+                { "accepted": true, "status": "confirmed", "algo": "rx", "time": NOW - 90_000 }
+            ] });
+        let node = json!({ "diffs": { "rx": 2_400_000, "fizzy": 36_000_000 } });
+        let entries = fizzy_entries(&ext, &stats, Some(&node), &ctx(NOW));
+        assert_eq!(
+            entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["fzy-randomx", "fzy-fizzyhash"]
+        );
+        let (rx, fz) = (&entries[0].doc, &entries[1].doc);
+        assert_eq!(rx["coin"], "FZY");
+        assert_eq!(rx["algorithm"], "RandomX");
+        assert_eq!(rx["pool"]["hashrate"], 1_500);
+        assert_eq!(fz["pool"]["hashrate"], 22_000);
+        assert_eq!(rx["pool"]["miners"], 4);
+        assert_eq!(rx["pool"]["blocks_24h"], 0);
+        assert_eq!(fz["pool"]["blocks_24h"], 1);
+        assert_eq!(rx["pool"]["last_block_at"], iso(NOW - 90_000));
+        assert_eq!(rx["network"]["difficulty"], 2_400_000);
+        assert_eq!(rx["network"]["hashrate"], 2_000);
+        assert_eq!(fz["network"]["hashrate"], 30_000);
+        assert_eq!(fz["connect"][0]["url"], "http://xtrapool.net:3343");
+        assert_eq!(fz["connect"][0]["algo"], "fizzy");
+        // The finder of a block is one miner: not in these documents.
+        assert!(!fz.to_string().contains("FZYminer"));
+        // Without the node, the pool's own difficulty where it has one.
+        let alone = fizzy_entries(&ext, &stats, None, &ctx(NOW));
+        assert_eq!(alone[0].doc["network"]["difficulty"], 1_000_000);
+        assert!(alone[1].doc["network"].get("difficulty").is_none());
+    }
+
+    #[test]
+    fn the_list_names_every_document_and_one_fee_only_when_all_agree() {
+        let pools = json!({ "pools": [mc_pool("btc-pplns", "PPLNS", 5.0, 7, 1.0, "")] });
+        let mut entries = miningcore_entries(&site("on"), &pools, &BTreeMap::new(), &ctx(NOW));
+        entries
+            .push(lataris_entry(&ltr_ext(), &json!({ "fee_bps": 100 }), None, &ctx(NOW)).unwrap());
+        let list = index(&entries, &ctx(NOW));
+        assert_eq!(list["spec"], INDEX_SPEC);
+        assert_eq!(list["pool"]["fee_percent"], 1);
+        assert_eq!(
+            list["coins"][0]["stats_url"],
+            "https://xtrapool.net/api/v1/pool/btc"
+        );
+        assert_eq!(list["coins"][1]["id"], "ltr");
+        entries.push(
+            lataris_entry(
+                &json!({ "symbol": "ABC", "label": "Abc" }),
+                &json!({ "fee_bps": 50 }),
+                None,
+                &ctx(NOW),
+            )
+            .unwrap(),
+        );
+        assert!(index(&entries, &ctx(NOW))["pool"]
+            .get("fee_percent")
+            .is_none());
+        assert_eq!(index(&[], &ctx(NOW))["coins"], json!([]));
+    }
+
+    #[test]
+    fn names_from_the_sources_are_kept_only_when_plain() {
+        assert_eq!(
+            label(Some(&json!("Bitcoin Cash"))),
+            Some("Bitcoin Cash".into())
+        );
+        assert_eq!(
+            label(Some(&json!("RandomX + FIZZYHASH"))),
+            Some("RandomX + FIZZYHASH".into())
+        );
+        assert_eq!(label(Some(&json!("<script>"))), None);
+        assert_eq!(label(Some(&json!(""))), None);
+        assert_eq!(number(Some(&json!("12.5"))), 12.5);
+        assert_eq!(number(Some(&json!(" 7 "))), 7.0);
+        for bad in [
+            json!("abc"),
+            json!("-3"),
+            json!("inf"),
+            json!("NaN"),
+            json!(-1),
+            json!(null),
+            json!([1]),
+        ] {
+            assert_eq!(number(Some(&bad)), 0.0, "{bad}");
+        }
+        assert_eq!(key_of("BTC"), Some("btc".into()));
+        assert_eq!(key_of("B/TC"), None);
+        assert_eq!(key_of(""), None);
+        assert_eq!(host_name("xtrapool.net"), Some("xtrapool.net"));
+        assert_eq!(host_name("a b"), None);
+        assert_eq!(
+            site_path(Some(&json!("/lataris/miner/"))),
+            Some("/lataris/miner/")
+        );
+        assert_eq!(site_path(Some(&json!("//evil.example/x?"))), None);
+    }
+}

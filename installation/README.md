@@ -247,6 +247,29 @@ FIZZY est servie par la pool de son projet (`fizzy_pool.py`), qui tourne avec so
 
 Essais du 21/12/2026 (laboratoire, cette partie du script jouée seule par `outils-labo/fzy_install_part.sh`, pool FIZZY réelle sur chaîne privée) : `Installer_Fizzy.md`, « Essayé, non essayé ». **Non essayé : le script entier avec ces options, `ufw` actif, le serveur d'Olivier, Caddy devant nginx.**
 
+### API publique : service xtrapool-api et lecture depuis d'autres sites (21/12/2026)
+
+À chaque passage, sauf avec `--no-public-api`, le script :
+
+1. écrit `/etc/nginx/xtrapool-public-headers.inc` : les en-têtes du bloc `server` de `xtrapool.conf` en place, plus `Access-Control-Allow-Origin: *`, et le masquage de l'en-tête que Miningcore envoie de lui-même. Les routes de lecture incluent ce fichier ; le site, `site.json` et l'administration ne l'incluent pas ;
+2. compile et installe `xtrapool-api` (compte système `xtrapool-api`, unité `xtrapool-api.service`, écoute sur 127.0.0.1:4103) et écrit ses réglages dans `/etc/xtrapool/api.json` ;
+3. pose le relais `/etc/nginx/xtrapool-locations/api-v1.conf` (`/api/v1/…`), gardé seulement si nginx l'accepte ;
+4. dans une configuration écrite avant cette version, ajoute une fois la ligne `include` du dossier des relais, et une ligne dans chacune des deux routes de l'API de Miningcore. L'ancien fichier est gardé à côté (`xtrapool.conf.before-lataris`, `xtrapool.conf.before-public-headers`) et remis si nginx refuse.
+
+Le script ne touche ni au proxy frontal (Caddy), ni à un autre fichier de nginx que ceux-là.
+
+Contrôle après la mise à jour :
+
+```bash
+systemctl is-active xtrapool-api
+curl -s http://127.0.0.1:4103/api/v1/pools | head -c 300; echo
+curl -s -D - -o /dev/null -H 'Origin: https://example.org' https://xtrapool.net/api/v1/pools | grep -i -E '^HTTP|access-control'
+```
+
+Attendu : `active` ; un document qui commence par `{"spec":"miningboard-pool-index-v1"` ; un code 200 et une seule ligne `access-control-allow-origin: *`.
+
+`--no-public-api` retire le relais, arrête le service et ferme la lecture depuis les autres sites. Détail, règles et essais : `xtrapool-api/README.md`.
+
 ### Mettre à jour Miningcore
 
 Miningcore n'est remplacé que sur demande, parce que cela coupe le minage :
