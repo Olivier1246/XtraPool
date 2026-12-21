@@ -41,6 +41,7 @@ SKIP_PACKAGES=0
 SKIP_MININGCORE=0
 UPGRADE_MININGCORE=0
 NO_LATARIS=0
+NO_PUBLIC_API=0
 FIZZY_UPSTREAM=""
 FIZZY_PORT=""
 NO_FIZZY=0
@@ -86,6 +87,9 @@ Usage: install.sh --host NAME [options]     first installation
   --no-lataris         Do not list Lataris on the website, even where its pool program
                        (service "lataris-pool") runs on this machine. Without this option
                        the coin is listed wherever that service is found, and nowhere else
+  --no-public-api      Do not serve the public API (/api/v1/, service "xtrapool-api") and do
+                       not let pages of other sites read the read-only routes. Without
+                       this option both are set up at every run
   --fizzy-upstream IP:PORT
                        Open the FIZZY miners' port on this machine and list FIZZY on the
                        website. IP:PORT is the relay of the machine that runs the FIZZY
@@ -120,6 +124,7 @@ while [ $# -gt 0 ]; do
         --miningcore-tag)  MININGCORE_TAG="${2:-}"; shift 2 ;;
         --upgrade-miningcore) UPGRADE_MININGCORE=1; shift ;;
         --no-lataris)   NO_LATARIS=1; shift ;;
+        --no-public-api) NO_PUBLIC_API=1; shift ;;
         --fizzy-upstream) FIZZY_UPSTREAM="${2:-}"; shift 2 ;;
         --fizzy-port)   FIZZY_PORT="${2:-}"; shift 2 ;;
         --no-fizzy)     NO_FIZZY=1; shift ;;
@@ -188,6 +193,7 @@ for needed in "$HERE/nginx/xtrapool.conf" "$HERE/systemd/xtrapool-admin.service"
               "$REPO/site-public/index.html" "$REPO/site-public/external.json" \
               "$HERE/nginx/locations/lataris.conf" "$HERE/systemd/xtrapool-ltr.service" \
               "$HERE/nginx/locations/fizzy.conf" "$HERE/nginx/fizzy-miners.conf" \
+              "$HERE/nginx/locations/api-v1.conf" "$HERE/systemd/xtrapool-api.service" \
               "$HERE/lataris/xtrapool-ltr-gate" "$REPO/xtrapool-ltr/Cargo.toml" \
               "$REPO/xtrapool-admin/admin.example.json"; do
     [ -f "$needed" ] || die "fichier manquant : $needed (lancer le script depuis une copie complète du dépôt)."
@@ -725,12 +731,44 @@ else
     info "les ports chiffrés s'ouvrent ensuite par monnaie, dans la page d'administration"
 fi
 
+# The headers of the read-only routes: those the "server" block of $SITE sends, copied
+# because an "add_header" inside a location replaces them, plus the one that lets a page
+# of another site read these routes (left out with --no-public-api). Written from the
+# configuration in place, so a file adapted by hand keeps its own headers.
+PUBLIC_HEADERS=/etc/nginx/xtrapool-public-headers.inc
+PUBLIC_HEADERS_LINE="        include $PUBLIC_HEADERS;"
+write_public_headers() {
+    XP_CORS="$([ "$NO_PUBLIC_API" -eq 1 ] && echo 0 || echo 1)" python3 - "$SITE" "$PUBLIC_HEADERS" <<'PY'
+import os, sys
+lines = open(sys.argv[1]).read().splitlines()
+# Server level: four spaces. Those of /admin/, deeper, are its own.
+headers = [line[4:] for line in lines if line.startswith("    add_header ") and line.rstrip().endswith(";")]
+if not headers:
+    sys.exit(1)
+out = ["# Written by install.sh at every run; do not edit. The headers of the \"server\" block of",
+       "# xtrapool.conf, for the read-only routes that include this file."]
+out += headers
+# Miningcore answers a request that names its origin with a header of its own: only the
+# one written here, or none, reaches the browser.
+out += ["proxy_hide_header Access-Control-Allow-Origin;"]
+if os.environ["XP_CORS"] == "1":
+    out += ["# A page of another site may read these routes: no cookie, no login, GET only.",
+            'add_header Access-Control-Allow-Origin "*" always;']
+tmp = sys.argv[2] + ".tmp"
+with open(tmp, "w") as f:
+    f.write("\n".join(out) + "\n")
+os.chmod(tmp, 0o644)
+os.replace(tmp, sys.argv[2])
+PY
+}
+
 say "nginx"
 # The site Ubuntu enables by default answers on port 80 for any name this configuration
 # does not list (the server reached by its IP address, for instance) with its own page.
 disable_default_site
 if [ -e "$SITE" ]; then
     info "$SITE existe : non modifié"
+    write_public_headers || info "ATTENTION : aucune ligne « add_header » trouvée dans $SITE ; $PUBLIC_HEADERS non écrit."
     if [ -n "$BEHIND_PROXY" ] && ! grep -q "listen 127.0.0.1:$BEHIND_PROXY;" "$SITE"; then
         info "ATTENTION : --behind-proxy $BEHIND_PROXY n'a pas d'effet sur une configuration en place."
         info "            Pour la refaire : mettre $SITE de côté, puis relancer avec --host et --behind-proxy."
@@ -792,6 +830,7 @@ if os.environ["XP_IPV6"] != "1":
 open(sys.argv[2], "w").write(text)
 PY
     chmod 0644 "$SITE"
+    write_public_headers || die "lignes « add_header » introuvables dans le gabarit nginx."
     if nginx -t 2>/tmp/xtrapool-nginx-test.log; then
         info "créé : $SITE"
     else
@@ -943,7 +982,8 @@ fi
 # The one line that makes xtrapool.conf read the files of $LOCATIONS. A configuration
 # written before this version does not have it: it is added once, the previous file is
 # kept beside it, and put back if nginx refuses the result.
-if { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ]; } && ! grep -qF "$INCLUDE_LINE" "$SITE"; then
+WANT_API=$((1 - NO_PUBLIC_API))
+if { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_API" -eq 1 ]; } && ! grep -qF "$INCLUDE_LINE" "$SITE"; then
     cp -p "$SITE" "$SITE.before-lataris"
     if XP_INCLUDE="$INCLUDE_LINE" python3 - "$SITE" <<'PY'
 import os, sys
@@ -963,18 +1003,26 @@ PY
         else
             mv "$SITE.before-lataris" "$SITE"
             cat /tmp/xtrapool-nginx-test.log >&2
-            info "ATTENTION : nginx refuse la ligne ajoutée ; $SITE remis comme avant. Lataris et FIZZY non affichées."
+            info "ATTENTION : nginx refuse la ligne ajoutée ; $SITE remis comme avant. Lataris et FIZZY non affichées, API publique non servie."
             WANT_LATARIS=0
             WANT_FIZZY=0
+            WANT_API=0
         fi
     else
         rm -f "$SITE.before-lataris"
-        info "ATTENTION : repère introuvable dans $SITE (fichier modifié à la main ?) ; il n'est pas touché. Lataris et FIZZY non affichées."
+        info "ATTENTION : repère introuvable dans $SITE (fichier modifié à la main ?) ; il n'est pas touché. Lataris et FIZZY non affichées, API publique non servie."
         WANT_LATARIS=0
         WANT_FIZZY=0
+        WANT_API=0
     fi
 fi
 
+if [ ! -s "$PUBLIC_HEADERS" ] && { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_API" -eq 1 ]; }; then
+    info "ATTENTION : $PUBLIC_HEADERS absent ; Lataris et FIZZY non affichées, API publique non servie."
+    WANT_LATARIS=0
+    WANT_FIZZY=0
+    WANT_API=0
+fi
 if [ "$WANT_LATARIS" -eq 1 ]; then
     install -d -m 0755 -o root -g root "$LOCATIONS"
     [ ! -e "$LOCATIONS/lataris.conf" ] || cp -p "$LOCATIONS/lataris.conf" "$LOCATIONS/lataris.conf.previous~"
@@ -1137,6 +1185,132 @@ os.chmod(tmp, 0o644)
 os.replace(tmp, sys.argv[1])
 PY
 rm -rf "$EXT_PARTS"
+
+# The public API: every coin in one format, read-only (xtrapool-api, 127.0.0.1:4103), and
+# the header that lets pages of other sites read the read-only routes. The service reads
+# what the pool's programs already publish on this machine and nothing else; a failure
+# here leaves the site and the pools as they are.
+say "API publique (xtrapool-api)"
+API_RELAY="$LOCATIONS/api-v1.conf"
+API_SETTINGS=/etc/xtrapool/api.json
+api_off() {
+    [ ! -e "$API_RELAY" ] || { rm -f "$API_RELAY"; info "retiré : $API_RELAY"; }
+    if [ "$HAVE_SYSTEMD" -eq 1 ] && [ -e /etc/systemd/system/xtrapool-api.service ]; then
+        systemctl disable --now --quiet xtrapool-api 2>/dev/null || true
+    fi
+}
+if [ "$NO_PUBLIC_API" -eq 1 ]; then
+    api_off
+    info "API publique non servie (--no-public-api) ; les routes de lecture ne sont pas ouvertes aux pages d'autres sites"
+elif [ "$WANT_API" -eq 0 ]; then
+    api_off
+elif ! command -v cargo >/dev/null; then
+    api_off
+    info "cargo absent (installation faite avec --binary) : API publique non servie"
+elif ! (cd "$REPO/xtrapool-api" && cargo build --release --quiet); then
+    api_off
+    info "ATTENTION : compilation de xtrapool-api en échec ; API publique non servie"
+else
+    if cmp -s "$REPO/xtrapool-api/target/release/xtrapool-api" /usr/local/bin/xtrapool-api; then
+        info "déjà à jour : /usr/local/bin/xtrapool-api"
+    else
+        install -m 0755 -o root -g root "$REPO/xtrapool-api/target/release/xtrapool-api" /usr/local/bin/xtrapool-api
+        info "installé : /usr/local/bin/xtrapool-api"
+    fi
+    id xtrapool-api >/dev/null 2>&1 || { useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin xtrapool-api; info "compte xtrapool-api créé"; }
+    install -d -m 0755 -o root -g root /etc/xtrapool
+    # Where each document of a pool beside Miningcore is read on this machine: the very
+    # addresses its relay of $LOCATIONS uses. No secret in this file.
+    XP_LTR_STATS="$([ "$WANT_LATARIS" -eq 1 ] && echo "${LTR_STATS_PORT:-}" || true)" \
+    XP_FIZZY="$([ "$WANT_FIZZY" -eq 1 ] && echo "${FIZZY_UPSTREAM:-}" || true)" \
+    python3 - "$API_SETTINGS" <<'PY'
+import json, os, sys
+sources = {}
+ltr, fizzy = os.environ["XP_LTR_STATS"], os.environ["XP_FIZZY"]
+if ltr:
+    # ltr-pool only answers to the name "localhost".
+    sources["/lataris/stats"] = {"url": "http://127.0.0.1:%s/stats" % ltr, "host": "localhost"}
+    sources["/lataris/pool"] = {"url": "http://127.0.0.1:4102/pool"}
+if fizzy:
+    sources["/fizzy/stats"] = {"url": "http://%s/pool/stats" % fizzy}
+    sources["/fizzy/node"] = {"url": "http://%s/node/info" % fizzy}
+settings = {
+    "listen": "127.0.0.1:4103",
+    "miningcore": "http://127.0.0.1:4000",
+    "site_file": "/var/lib/xtrapool-admin/public/site.json",
+    "external_file": "/var/www/xtrapool/external.json",
+    "sources": sources,
+}
+tmp = sys.argv[1] + ".tmp"
+with open(tmp, "w") as out:
+    json.dump(settings, out, indent=1)
+    out.write("\n")
+os.chmod(tmp, 0o644)
+os.replace(tmp, sys.argv[1])
+PY
+    install -m 0644 -o root -g root "$HERE/systemd/xtrapool-api.service" /etc/systemd/system/xtrapool-api.service
+    if [ "$HAVE_SYSTEMD" -eq 1 ]; then
+        systemctl daemon-reload
+        systemctl enable --quiet xtrapool-api
+        systemctl restart xtrapool-api || true
+    fi
+    API_READY=0
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        if curl -s -o /dev/null --max-time 2 http://127.0.0.1:4103/api/v1; then API_READY=1; break; fi
+        sleep 1
+    done
+    if [ "$API_READY" -eq 1 ]; then
+        info "service xtrapool-api démarré, il répond (127.0.0.1:4103)"
+    else
+        info "ATTENTION : le service xtrapool-api ne répond pas ; son relais est posé quand même (502 d'ici là)."
+        [ "$HAVE_SYSTEMD" -eq 0 ] || journalctl -u xtrapool-api -n 15 --no-pager 2>&1 | sed 's/^/      /'
+    fi
+
+    # The relay, kept only if nginx accepts it.
+    install -d -m 0755 -o root -g root "$LOCATIONS"
+    [ ! -e "$API_RELAY" ] || cp -p "$API_RELAY" "$API_RELAY.previous~"
+    install -m 0644 -o root -g root "$HERE/nginx/locations/api-v1.conf" "$API_RELAY"
+    if nginx -t 2>/tmp/xtrapool-nginx-test.log; then
+        rm -f "$API_RELAY.previous~"
+        info "relais posé : /api/v1/ (liste : /api/v1/pools)"
+    else
+        cat /tmp/xtrapool-nginx-test.log >&2
+        if [ -e "$API_RELAY.previous~" ]; then mv "$API_RELAY.previous~" "$API_RELAY"; else rm -f "$API_RELAY"; fi
+        info "ATTENTION : nginx refuse le relais de l'API publique ; il est retiré (ou celui d'avant est remis)."
+    fi
+fi
+
+# The two routes of Miningcore's own API, in a configuration written before this version:
+# one line each, so that they send the headers of $PUBLIC_HEADERS like the other read-only
+# routes. Added once; the previous file is put back if nginx refuses the result.
+if [ -s "$PUBLIC_HEADERS" ] && [ "$(grep -cF "$PUBLIC_HEADERS_LINE" "$SITE")" -lt 2 ]; then
+    cp -p "$SITE" "$SITE.before-public-headers"
+    if XP_LINE="$PUBLIC_HEADERS_LINE" python3 - "$SITE" <<'PY'
+import os, sys
+path = sys.argv[1]
+text = open(path).read()
+line = os.environ["XP_LINE"] + "\n"
+anchors = ['        proxy_cache_key "xtrapool-pools";\n', "        proxy_cache_key $request_uri;\n"]
+if line in text or any(text.count(anchor) != 1 for anchor in anchors):
+    sys.exit(1)
+for anchor in anchors:
+    text = text.replace(anchor, anchor + line)
+open(path, "w").write(text)
+PY
+    then
+        if nginx -t 2>/tmp/xtrapool-nginx-test.log; then
+            info "$SITE : en-têtes des routes de lecture de l'API de Miningcore (ancien fichier : $SITE.before-public-headers)"
+        else
+            mv "$SITE.before-public-headers" "$SITE"
+            cat /tmp/xtrapool-nginx-test.log >&2
+            info "ATTENTION : nginx refuse les lignes ajoutées ; $SITE remis comme avant. Les routes /api/pools… ne sont pas ouvertes aux pages d'autres sites."
+        fi
+    else
+        rm -f "$SITE.before-public-headers"
+        info "ATTENTION : repères introuvables dans $SITE (fichier modifié à la main ?) ; il n'est pas touché. Les routes /api/pools… ne sont pas ouvertes aux pages d'autres sites."
+    fi
+fi
+
 # Never reload a configuration nginx refuses: the one in memory keeps serving.
 nginx -t 2>/tmp/xtrapool-nginx-test.log || { cat /tmp/xtrapool-nginx-test.log >&2; die "nginx refuse sa configuration ; rien n'a été rechargé, le site en place continue de répondre."; }
 

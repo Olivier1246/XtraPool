@@ -1,0 +1,42 @@
+[Unit]
+Description=XtraPool: read-only public API, every coin in one format
+After=network-online.target miningcore.service
+Wants=network-online.target
+ConditionPathExists=/etc/xtrapool/api.json
+
+[Service]
+Type=simple
+User=xtrapool-api
+Group=xtrapool-api
+# To read site.json, which xtrapool-admin writes for nginx (directory 2750, group www-data).
+# This service writes nothing, anywhere.
+SupplementaryGroups=www-data
+ExecStart=/usr/local/bin/xtrapool-api serve /etc/xtrapool/api.json
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+MemoryMax=128M
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

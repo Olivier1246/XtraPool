@@ -20,6 +20,7 @@ Le moteur est [Miningcore](https://github.com/NINJAK1DD/miningcore), fork NINJAK
 | --- | --- |
 | [`Cadrage_Pool_de_minage.md`](Cadrage_Pool_de_minage.md) | Besoin, projets existants examinés, choix, architecture, risques |
 | [`xtrapool-admin/`](xtrapool-admin/) | Service d'administration en Rust : ajouter ou retirer une monnaie, l'activer ou la désactiver, nom de la pool, accès aux nœuds |
+| [`xtrapool-api/`](xtrapool-api/) | API publique en lecture seule : toutes les monnaies dans un seul format (`/api/v1/`), pour les sites de suivi de pools et les outils des mineurs |
 | [`site-public/`](site-public/) | Site public : trois fichiers statiques, sans dépendance |
 | [`installation/`](installation/) | Script d'installation (`install.sh`), guide, configuration nginx, unité systemd, règle polkit, compte PostgreSQL en lecture seule |
 | [`Specification_activation_monnaies.md`](Specification_activation_monnaies.md) | Comment une monnaie s'active et se désactive, règles constatées |

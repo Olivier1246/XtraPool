@@ -137,6 +137,7 @@ input[type=text]{font-family:var(--mono);font-size:.95rem;width:100%}
   .hero h1{font-size:2rem}
   .kv{grid-template-columns:1fr}
 }
+.fields td{white-space:normal;vertical-align:top} .fields td:first-child{width:38%}
 .limits{margin:0;padding-left:1.1rem;display:flex;flex-direction:column;gap:.25rem;font-size:.9rem}
 .identity{display:flex;flex-wrap:wrap;gap:.7rem;align-items:end}
 .identity label{display:flex;flex-direction:column;gap:.25rem;font-size:.9rem;color:var(--muted);min-width:0;flex:0 1 12rem}
