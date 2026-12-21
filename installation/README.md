@@ -41,7 +41,7 @@ Options : `--host` (obligatoire), `--self-signed`, `--behind-proxy` (voir « Der
 **Ce que le script ne fait pas :**
 
 - **Les nœuds des monnaies** : à installer à part, sur cette machine ou une autre.
-- Pare-feu (dont l'ouverture des ports de minage, chiffrés ou non), sauvegardes, supervision, certificat public.
+- Pare-feu (dont l'ouverture des ports de minage, chiffrés ou non), sauvegardes, supervision, certificat public. Seule exception : avec `--fizzy-upstream`, il ouvre le port des mineurs FIZZY dans `ufw` si celui-ci est actif (voir « FIZZY »).
 
 **Les paiements sont suspendus à l'installation** (réglage d'origine du fork) : les blocs sont crédités aux mineurs, mais rien n'est payé tant qu'un administrateur ne les a pas repris. La reprise se fait une fois, vaut pour toutes les monnaies et reste en place après un redémarrage ou une mise à jour. **Depuis le 17/12/2026 elle se fait depuis l'administration** : page « Miningcore », « Reprendre les paiements », avec un motif et le mot de passe administrateur (essayé sur le laboratoire, pas encore sur un serveur). Au terminal, comme avant :
 
@@ -513,6 +513,11 @@ La configuration nginx traite ce point : une seule copie de `/api/pools` pour to
 | --- | --- |
 | `nginx/xtrapool.conf` | Configuration nginx (gabarit ; `--behind-proxy` en dérive la variante locale) |
 | `nginx/locations/lataris.conf` | Relais de `/lataris/stats` vers `ltr-pool`, de `/lataris/pool` et `/lataris/miner/` vers `xtrapool-ltr`, posé seulement là où `ltr-pool` existe |
+| `nginx/fizzy-miners.conf` | Port des mineurs FIZZY, relayé vers la machine de la pool ; posé seulement avec `--fizzy-upstream` |
+| `nginx/locations/fizzy.conf` | Relais de `/fizzy/stats`, `/fizzy/node` et `/fizzy/miner/`, posé de même |
+| `fizzy/install-node.sh`, `fizzy/install-wallet.sh`, `fizzy/install-pool.sh` | Pour la machine du nœud FIZZY, pas pour ce serveur : `Installer_Fizzy.md` |
+| `../outils-labo/fzy_lab_up.sh`, `../outils-labo/fzy_install_part.sh` | Laboratoire FIZZY : chaîne privée, pool et relais ; partie FIZZY de `install.sh` jouée seule |
+| `../outils-labo/ui_fizzy_check.py` | Les pages FIZZY du site dans Chrome |
 | `systemd/xtrapool-ltr.service` | Unité du service des mineurs Lataris |
 | `lataris/xtrapool-ltr-gate` | Commande imposée de la clé SSH du registre |
 | `../outils-labo/ltr_lab_up.sh` | Laboratoire Lataris : nœud regtest, `ltr-pool`, un mineur |
