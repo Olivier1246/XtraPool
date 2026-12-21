@@ -31,7 +31,7 @@ sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168
 | Certificat des ports chiffrés | Crée une fois, s'il manque, le certificat privé des ports de minage chiffrés (`/var/lib/xtrapool-admin/miningcore/stratum-tls.pfx`, valable 10 ans) et son empreinte. Aussi lors d'une mise à jour. Les ports chiffrés s'ouvrent ensuite par monnaie depuis la page |
 | Site et nginx | Fichiers du site, configuration nginx adaptée au nom donné, certificat privé avec `--self-signed` |
 
-Options : `--host` (obligatoire), `--self-signed`, `--behind-proxy` (voir « Derrière un autre serveur web »), `--admin-allow` (répétable), `--adopt-config`, `--binary`, `--db`, `--skip-packages`, `--skip-miningcore`, `--miningcore-tag`, `--upgrade-miningcore`, `--no-lataris` (voir « Lataris »). Détail : `install.sh --help`.
+Options : `--host` (obligatoire), `--self-signed`, `--behind-proxy` (voir « Derrière un autre serveur web »), `--admin-allow` (répétable), `--adopt-config`, `--binary`, `--db`, `--skip-packages`, `--skip-miningcore`, `--miningcore-tag`, `--upgrade-miningcore`, `--no-lataris` (voir « Lataris »), `--fizzy-upstream`, `--fizzy-port`, `--no-fizzy` (voir « FIZZY »). Détail : `install.sh --help`.
 
 - Le mot de passe administrateur est demandé au clavier, avant toute modification de la machine.
 - Le script peut être relancé : ce qui existe est gardé, aucun fichier de réglages n'est écrasé. Relancé sans option, il sert de mise à jour (voir plus bas).
@@ -227,6 +227,25 @@ Essayé sur le laboratoire, par le lanceur de cette partie du script, sans syste
 Sur le laboratoire, n'avaient pas été essayés : l'unité systemd et son chargement de l'identifiant (`LoadCredential`), la clé à travers un vrai serveur SSH (le script a été lancé directement sous le compte), le script entier.
 
 **Constaté sur le serveur d'Olivier le 18/12/2026**, d'après ses sorties : après `git pull` et `sudo installation/install.sh`, `/lataris/stats` et `external.json` sont servis par `https://xtrapool.net/` ; le service `xtrapool-ltr` répond, lit le registre et joint le nœud (`"nodeAnswers":true`) ; depuis le conteneur du nœud, la clé SSH lit toujours le registre et dépose la copie du journal des paiements. Détail : `xtrapool-ltr/README.md`.
+
+### FIZZY : port des mineurs, relais et affichage sur le site (21/12/2026)
+
+FIZZY est servie par la pool de son projet (`fizzy_pool.py`), qui tourne avec son nœud et son portefeuille sur une machine du réseau local : `Installer_Fizzy.md`, scripts dans `installation/fizzy/`. Ce serveur ne détient rien de cette pool ; il relaie.
+
+| Lancement | Ce que fait le script |
+| --- | --- |
+| `--fizzy-upstream IP:PORT` (le relais de la machine de la pool), une fois | 1. Note l'adresse et le port des mineurs dans `/etc/xtrapool/fizzy.env`. 2. Écrit `/etc/nginx/conf.d/xtrapool-fizzy.conf` : le port des mineurs (3343, ou `--fizzy-port`), un bloc `server` HTTP relayé vers ce relais. 3. Écrit `/etc/nginx/xtrapool-locations/fizzy.conf` : `/fizzy/stats`, `/fizzy/node`, `/fizzy/miner/ADRESSE`, en lecture seule. 4. Ajoute FIZZY à `external.json`. 5. Si `ufw` est actif, ouvre le port des mineurs. 6. Interroge le relais et dit s'il répond |
+| Sans option, ensuite | Refait la même chose avec les valeurs de `/etc/xtrapool/fizzy.env` |
+| `--no-fizzy` | Retire les deux fichiers nginx, `fizzy.env` et l'entrée de `external.json`. La règle `ufw` reste à retirer à la main |
+| Jamais d'option `--fizzy-upstream` sur la machine | Rien |
+
+- Port des mineurs : limite par adresse de 40 demandes par seconde (réserve de 80), 64 connexions ; seules les adresses de la pool utiles aux mineurs sont relayées, le reste répond 404.
+- Relais du site : mêmes limites que l'API, une copie gardée 5 secondes, 2 secondes au plus pour joindre le relais.
+- `nginx -t` après l'écriture des deux fichiers. Refus : ce qui était en place est remis et reste en service ; sans fichiers d'avant, FIZZY n'est pas servie. Le script continue.
+- Un port des mineurs déjà pris par un autre programme que nginx : rien n'est fait, le script le dit.
+- `external.json` est désormais écrit une seule fois, à partir des pools réellement servies (Lataris, FIZZY, les deux ou aucune).
+
+Essais du 21/12/2026 (laboratoire, cette partie du script jouée seule par `outils-labo/fzy_install_part.sh`, pool FIZZY réelle sur chaîne privée) : `Installer_Fizzy.md`, « Essayé, non essayé ». **Non essayé : le script entier avec ces options, `ufw` actif, le serveur d'Olivier, Caddy devant nginx.**
 
 ### Mettre à jour Miningcore
 

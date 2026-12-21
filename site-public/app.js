@@ -5,7 +5,8 @@
  *               listed, and how each pool is mined right now;
  *   /api/...    Miningcore's public, read-only API;
  *   external.json   written by the installer: pools that run beside Miningcore (Lataris'
- *               own pool program), each with the address of its statistics on this site.
+ *               and FIZZY's own pool programs), each with the address of its statistics
+ *               on this site.
  *
  * No dependency, no external request. Every value coming from the API is put in
  * the page with textContent, never as HTML.
@@ -244,7 +245,7 @@
   // that does not answer, never stops the rest of the site.
 
   const LTR_UNIT = 100000000;   // base units in one LTR
-  const EXT_KINDS = ['ltr-pool'];
+  const EXT_KINDS = ['ltr-pool', 'fizzy-pool'];
 
   function validExternal(p) {
     return p && typeof p === 'object' && EXT_KINDS.includes(p.kind)
@@ -321,6 +322,70 @@
       recent,
     };
   }
+
+  // FIZZY is mined over HTTP with its project's own miner, on its project's own pool program
+  // (fizzy_pool.py), which runs on another machine and is read through two relays: its
+  // /pool/stats, and the /info of its node. One chain, two proof-of-work algorithms, each
+  // with its own difficulty: every hashrate comes in two figures, never added together.
+  const FZY_UNIT = 100000000;   // base units in one FZY
+  const FZY_ADDRESS = /^FZY[0-9a-f]{40}$/;
+  const FZY_ALGOS = [['rx', 'RandomX'], ['fizzy', 'FIZZYHASH']];
+  const fzyAlgo = (key) => { const found = FZY_ALGOS.find((a) => a[0] === key); return found ? found[1] : ''; };
+
+  /** The figures of a fizzy_pool.py /pool/stats document, as numbers; null when it did not answer. */
+  function fizzyFigures(ext) {
+    const s = S.extStats.get(ext.id);
+    if (!s) return null;
+    const num = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : 0; };
+    const text = (v) => (typeof v === 'string' ? v : '');
+    const part = (v) => (v && typeof v === 'object' ? v : {});
+    const iso = (seconds) => new Date(num(seconds) * 1000).toISOString();
+    const node = S.extPool.get(ext.id);
+    const seconds = Number(ext.blockSeconds) > 0 ? Number(ext.blockSeconds) : 0;
+    const rates = part(s.hashrate);
+    // The node knows the difficulty of both algorithms at any time; the pool only that of
+    // the algorithms it has handed out work for since the last block.
+    const nodeDiffs = part(node && node.diffs);
+    const poolDiffs = part(s.diffs);
+    const algos = FZY_ALGOS.map(([key, label]) => {
+      const diff = num(nodeDiffs[key]) || num(poolDiffs[key]);
+      return { key, label, rate: num(rates[key]), diff, networkRate: diff > 0 && seconds > 0 ? diff / seconds : 0 };
+    });
+    const tip = num(s.height);
+    const confirmations = num(s.confirmations);
+    // The pool lists its 15 latest blocks, the ones its node refused included: those are left out.
+    const recent = (Array.isArray(s.blocks) ? s.blocks : []).filter((b) => b && typeof b === 'object' && b.accepted === true).map((b) => ({
+      blockHeight: num(b.height), hash: text(b.hash), reward: num(b.reward) / FZY_UNIT, created: iso(b.time),
+      status: b.status === 'confirmed' ? 'confirmed' : b.status === 'orphaned' ? 'orphaned' : 'pending',
+      confirmationProgress: confirmations > 0 ? Math.max(0, Math.min(1, (tip - num(b.height)) / confirmations)) : 0,
+      poolId: ext.id, miner: text(b.finder), effort: 0, algo: fzyAlgo(b.algo),
+    }));
+    const dayAgo = Date.now() - 86400e3;
+    const kept = recent.filter((b) => b.status !== 'orphaned');
+    const inDay = kept.filter((b) => Date.parse(b.created) > dayAgo).length;
+    const counters = part(s.stats);
+    return {
+      algos,
+      fee: num(s.fee), miners: num(s.miners), computers: num(s.workers),
+      blocks24h: inDay, blocks24hCapped: recent.length >= 15 && inDay === kept.length && inDay > 0,
+      lastBlock: kept.length ? kept[0].created : null,
+      effort: null,                                    // the pool does not publish the work of the round
+      found: num(counters.blocks), orphaned: num(counters.orphaned),
+      shares: num(counters.shares), refused: num(counters.invalid) + num(counters.stale) + num(counters.dup),
+      height: tip, confirmations, payoutMin: num(s.payout_min), txFee: num(s.tx_fee),
+      payouts: s.payouts === true, owed: num(s.owed), pending: num(s.pending), paid: num(s.paid),
+      network: text(s.network), version: /^[0-9][0-9a-z.-]{0,20}$/.test(text(s.version)) ? s.version : '',
+      recent,
+      payments: (Array.isArray(s.payments) ? s.payments : []).filter((p) => p && typeof p === 'object').map((p) => ({
+        created: iso(p.time), address: text(p.to), amount: num(p.amount) / FZY_UNIT, fee: num(p.fee) / FZY_UNIT, txid: text(p.txid) })),
+    };
+  }
+
+  /** The figures of a pool beside Miningcore, read the way its kind publishes them. */
+  const extFigures = (ext) => (ext.kind === 'fizzy-pool' ? fizzyFigures(ext) : ltrFigures(ext));
+
+  /** One line per algorithm in a table cell, in the order of the algorithm chips of the row. */
+  const perAlgo = (algos, value) => algos.map((a) => el('div', { title: a.label }, value(a)));
 
   // ------------------------------------------------------------ shared pieces
 
@@ -585,25 +650,29 @@
     });
 
     // Pools beside Miningcore: one row each, from their own statistics.
-    const extFigures = S.ext.map((ext) => ({ ext, f: ltrFigures(ext) }));
-    for (const { ext, f } of extFigures) {
+    const extRows = S.ext.map((ext) => ({ ext, f: extFigures(ext) }));
+    for (const { ext, f } of extRows) {
       const coin = { coin: ext.id, label: ext.label };
+      const two = f && Array.isArray(f.algos);   // two algorithms, two figures
       rows.push(el('tr', {},
         el('td', {}, el('div', { class: 'coin' }, badge(coin, ext.symbol),
           el('div', {}, el('a', { class: 'name', href: '#' + ext.id }, ext.label),
             el('div', { class: 'sub' }, f ? ext.symbol : 'statistics unavailable')))),
-        el('td', {}, ext.algorithm ? el('span', { class: 'chip' }, String(ext.algorithm)) : '—'),
+        el('td', {}, two ? f.algos.map((a) => el('div', {}, el('span', { class: 'chip' }, a.label)))
+          : ext.algorithm ? el('span', { class: 'chip' }, String(ext.algorithm)) : '—'),
         el('td', { class: 'muted' }, 'PPLNS', el('div', { class: 'sub' }, 'own miner program')),
         el('td', { class: 'r num' }, f ? fmtNumber(f.fee, 2) + '%' : '—'),
-        el('td', { class: 'r num strong' }, f ? fmtHashrate(f.hashrate) : '—',
-          f && pct(f.hashrate, f.networkRate) ? el('div', { class: 'sub' }, pct(f.hashrate, f.networkRate)) : null),
-        el('td', { class: 'r num muted' }, f && f.networkRate > 0 ? fmtHashrate(f.networkRate) : '—'),
+        two ? el('td', { class: 'r num strong' }, perAlgo(f.algos, (a) => fmtHashrate(a.rate)))
+          : el('td', { class: 'r num strong' }, f ? fmtHashrate(f.hashrate) : '—',
+            f && pct(f.hashrate, f.networkRate) ? el('div', { class: 'sub' }, pct(f.hashrate, f.networkRate)) : null),
+        two ? el('td', { class: 'r num muted' }, perAlgo(f.algos, (a) => (a.networkRate > 0 ? fmtHashrate(a.networkRate) : '—')))
+          : el('td', { class: 'r num muted' }, f && f.networkRate > 0 ? fmtHashrate(f.networkRate) : '—'),
         el('td', { class: 'r num' }, f ? fmtNumber(f.miners, 0) : '—'),
         f ? blocksCell(f.blocks24h, f.blocks24hCapped, f.lastBlock) : el('td', { class: 'r num' }, '—'),
         f ? effortCell(f.effort) : el('td', { class: 'r num' }, '—'),
         el('td', { class: 'r' }, el('a', { class: 'btn ghost small', href: '#' + ext.id, 'aria-label': 'Mine ' + ext.label }, 'Mine'))));
     }
-    const extLive = extFigures.map((x) => x.f).filter(Boolean);
+    const extLive = extRows.map((x) => x.f).filter(Boolean);
 
     const recent = [...blocksOf.values()].filter(Boolean).flat().concat(extLive.flatMap((f) => f.recent))
       .sort((a, b) => new Date(b.created) - new Date(a.created)).slice(0, 10);
@@ -815,7 +884,96 @@
 
   // ------------------------------------------------------------ page of a pool beside Miningcore
 
+  /** FIZZY: figures per algorithm, the pool's address as the project's miner takes it. */
+  function renderFizzy(ext) {
+    const f = fizzyFigures(ext);
+    const coin = { coin: ext.id, label: ext.label };
+    const symbol = ext.symbol;
+    const url = 'http://' + stratumHost() + ':' + ext.port;
+    const commandCode = el('code', {});
+    const command = () => 'python fizzy_miner.py --pool ' + url + ' --address ' + (fields.address.value() || 'FZY_YOUR_ADDRESS')
+      + ' --worker ' + (fields.worker.value() || 'NAME') + ' --algo rx';
+    const fields = identityFields(ext.id, symbol, store('xp-lookup-address-' + ext.id), () => { commandCode.textContent = command(); });
+    commandCode.textContent = command();
+    const last = f && f.recent.length ? f.recent.find((b) => b.status !== 'orphaned') : null;
+    const share = (a) => (a.networkRate > 0 && a.rate <= a.networkRate ? ' · ' + fmtPercent(a.rate / a.networkRate) + ' of the network' : '');
+
+    const tiles = f ? el('div', { class: 'tiles' },
+      f.algos.map((a) => tile('Pool hashrate · ' + a.label, fmtHashrate(a.rate), 'estimate from the shares of the last 10 min' + share(a))),
+      tile('Miners online', fmtNumber(f.miners, 0), fmtNumber(f.computers, 0) + (f.computers === 1 ? ' computer' : ' computers') + ' seen in the last 10 min'),
+      tile('Last block found', last ? fmtAgo(last.created) : 'none', last ? fmtDate(last.created) + (last.algo ? ' · ' + last.algo : '') : null),
+      f.algos.map((a) => tile('Network hashrate · ' + a.label, a.networkRate > 0 ? fmtHashrate(a.networkRate) : '—',
+        a.networkRate > 0 ? 'estimate: difficulty ' + fmtCompact(a.diff) + ', one block every ' + fmtNumber(ext.blockSeconds / 60, 0) + ' min aimed at' : 'difficulty unknown for now')),
+      tile('Block height', fmtNumber(f.height, 0), 'the latest block of the chain'),
+      tile('Blocks found', fmtNumber(f.found, 0), fmtNumber(f.orphaned, 0) + ' orphaned · ' + fmtAmount(f.pending, symbol) + ' waiting for confirmations'))
+      : el('p', { class: 'banner bad' }, 'The statistics of this pool are unavailable for now.');
+
+    const limits = [
+      'Only the miner of the ' + ext.label + ' project can mine here: it talks to the pool over HTTP, not Stratum. The project publishes it for Windows.',
+      'PPLNS only: no solo mode, and no encrypted (TLS) port.',
+      f && f.confirmations ? 'A block is credited ' + fmtNumber(f.confirmations, 0) + ' blocks after it was found. An orphaned block pays nothing.' : null,
+      f ? 'Payments are automatic' + (f.payoutMin ? ', once ' + fmtAmount(f.payoutMin, symbol) + ' are due' : '')
+        + (f.txFee ? '. The ' + ext.label + ' network takes a ' + fmtNumber(f.txFee, 2) + '% transaction fee out of every payment' : '') + '.' : null,
+      sitePath(ext.miner) ? '"My miner" shows your computers one by one. No history charts and no calculator for this coin.'
+        : 'No "My miner" page, no history charts and no calculator for this coin.',
+    ].filter(Boolean);
+
+    const blockRows = f ? f.recent.map((b) => el('tr', {},
+      el('td', { class: 'r num' }, fmtNumber(b.blockHeight, 0)),
+      el('td', {}, b.algo || '—'),
+      el('td', {}, statusPill(b)),
+      el('td', { class: 'num', title: b.hash }, shorten(b.hash, 12, 10)),
+      el('td', { class: 'r num' }, b.reward > 0 ? fmtAmount(b.reward, symbol) : '—'),
+      el('td', { title: fmtDate(b.created) }, fmtAgo(b.created)))) : [];
+    const paymentRows = f ? f.payments.map((p) => el('tr', {},
+      el('td', { title: fmtDate(p.created) }, fmtDate(p.created)),
+      el('td', { class: 'num', title: p.address }, shorten(p.address)),
+      el('td', { class: 'r num' }, fmtAmount(p.amount, symbol)),
+      el('td', { class: 'r num' }, fmtAmount(p.fee, symbol)),
+      el('td', { class: 'num', title: p.txid }, shorten(p.txid, 12, 10)))) : [];
+
+    return [
+      el('section', {},
+        el('div', { class: 'head' },
+          badge(coin, symbol),
+          el('h1', {}, ext.label),
+          el('span', { class: 'chip' }, symbol),
+          ext.algorithm ? el('span', { class: 'chip' }, String(ext.algorithm)) : null,
+          el('span', { class: 'chip' }, 'PPLNS'),
+          f ? el('span', { class: 'chip' }, 'fee ' + fmtNumber(f.fee, 2) + '%') : null,
+          f && f.payoutMin ? el('span', { class: 'chip' }, 'minimum payout ' + fmtAmount(f.payoutMin, symbol)) : null),
+        el('p', { class: 'muted' }, ext.label + ' has its own pool protocol and its own miner, and two mining algorithms on one chain. This pool runs beside the others: '
+          + 'it shows current figures only, without history charts.'),
+        f && !f.payouts ? el('p', { class: 'banner bad' }, 'Payments are paused on this pool for now. Shares and balances keep being counted.') : null,
+        tiles),
+      el('section', {}, el('div', { class: 'connect' },
+        el('h2', {}, 'Connect your miner'),
+        fields.node,
+        el('p', { class: 'muted small' }, 'Type your address and a name for the computer: the command below then comes out ready to copy. They stay in this browser.'),
+        el('dl', { class: 'kv' },
+          el('dt', {}, 'Pool address'), el('dd', {}, el('code', {}, url), copyButton(url)),
+          el('dt', {}, 'In FIZZY HQ'), el('dd', {}, 'Press Pool, paste the pool address, press Save, then Start.'),
+          el('dt', {}, 'Command'), el('dd', {}, commandCode, copyButton(command),
+            el('span', { class: 'muted' }, 'for RandomX; with --algo fizzy for FIZZYHASH')),
+          el('dt', {}, 'Miner'), el('dd', {},
+            typeof ext.minerUrl === 'string' && /^https:\/\/github\.com\//.test(ext.minerUrl)
+              ? el('a', { href: ext.minerUrl, rel: 'noopener noreferrer', target: '_blank' }, 'Download ' + ext.label + ' (GitHub)')
+              : 'the ' + ext.label + ' package',
+            el('span', { class: 'muted' }, 'node, wallet and miner of the ' + ext.label + ' project' + (f && f.version ? ' · this pool runs ' + f.version : '')))),
+        el('p', { class: 'muted' }, 'Your address is your login: no account, no password. PPLNS: each block the pool finds is shared between miners according to their latest shares on the algorithm of that block.'),
+        el('ul', { class: 'muted limits' }, limits.map((line) => el('li', {}, line))))),
+      el('section', {}, el('h2', {}, 'Recent blocks'),
+        table([{ label: 'Height', right: true }, { label: 'Algorithm' }, { label: 'Status' }, { label: 'Hash' }, { label: 'Reward', right: true }, { label: 'Found' }], blockRows,
+          f ? 'No block found yet.' : 'Unavailable for now.')),
+      el('section', {}, el('h2', {}, 'Recent payments'),
+        table([{ label: 'Date' }, { label: 'Address' }, { label: 'Amount', right: true }, { label: 'Network fee', right: true }, { label: 'Transaction' }], paymentRows,
+          f ? 'No payment yet.' : 'Unavailable for now.'),
+        f ? el('p', { class: 'muted small' }, fmtAmount(f.paid, symbol) + ' paid so far, ' + fmtAmount(f.owed, symbol) + ' due to miners. The amount is what the miner received; the network fee was taken on top of it from the balance.') : null),
+    ];
+  }
+
   function renderExternal(ext) {
+    if (ext.kind === 'fizzy-pool') return renderFizzy(ext);
     const f = ltrFigures(ext);
     const coin = { coin: ext.id, label: ext.label };
     const symbol = ext.symbol;
@@ -989,7 +1147,68 @@
   }
 
   /** A miner of a pool beside Miningcore: what its miner service knows of one address. */
+  /** A miner of the FIZZY pool: what the pool program itself publishes for one address. */
+  async function fizzyMinerResult(ext, address) {
+    if (!FZY_ADDRESS.test(address)) {
+      return [el('p', { class: 'banner bad' }, 'This is not a ' + ext.label + ' address: FZY followed by 40 characters, digits and letters a to f.')];
+    }
+    let d;
+    try {
+      d = await getJSON(ext.miner + address);
+    } catch (error) {
+      return [el('p', { class: 'banner bad' }, 'The figures per miner of this pool are unavailable for now (' + error.message + ').')];
+    }
+    const num = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : 0; };
+    const symbol = ext.symbol;
+    const workers = d && Array.isArray(d.workers) ? d.workers.filter((w) => w && typeof w === 'object') : [];
+    const payments = d && Array.isArray(d.payments) ? d.payments.filter((p) => p && typeof p === 'object') : [];
+    const found = d && Array.isArray(d.blocks) ? d.blocks.map(num) : [];
+    if (!d || typeof d !== 'object' || !(workers.length || payments.length || num(d.owed) || num(d.pending) || num(d.paid))) {
+      return [el('p', { class: 'banner' }, 'No known activity for this address on this pool. Check the address and the pool chosen.')];
+    }
+    const rates = d.hashrate && typeof d.hashrate === 'object' ? d.hashrate : {};
+    const online = workers.filter((w) => w.online === true).length;
+    const iso = (seconds) => new Date(num(seconds) * 1000).toISOString();
+
+    const tiles = el('div', { class: 'tiles' },
+      FZY_ALGOS.map(([key, label]) => tile('Hashrate · ' + label, fmtHashrate(rates[key]), 'estimate, last 10 min, all computers of this address')),
+      tile('Computers online', fmtNumber(online, 0), 'of ' + fmtNumber(workers.length, 0) + ' seen since the pool program started'),
+      tile('Share of recent work', fmtPercent(num(d.share_pct) / 100), 'your part of the shares the pool keeps for the next blocks'),
+      tile('Balance due', fmtAmount(num(d.owed), symbol), num(d.payout_min) > 0 ? 'paid automatically from ' + fmtAmount(num(d.payout_min), symbol) : null),
+      tile('Waiting for confirmations', fmtAmount(num(d.pending), symbol), 'your part of blocks not credited yet'),
+      tile('Total paid', fmtAmount(num(d.paid), symbol), 'received by this address'),
+      tile('Blocks found', fmtNumber(found.length, 0) + (found.length >= 10 ? '+' : ''),
+        found.length ? 'by this address (the pool lists the last 10), latest at height ' + fmtNumber(found[0], 0) : 'by this address'));
+
+    const workerRows = workers.map((w) => {
+      const r = w.hashrate && typeof w.hashrate === 'object' ? w.hashrate : {};
+      return el('tr', {},
+        el('td', {}, String(w.name === undefined ? '' : w.name).slice(0, 32)),
+        el('td', {}, el('span', { class: 'pill ' + (w.online === true ? 'ok' : 'warn') }, w.online === true ? 'online' : 'offline')),
+        FZY_ALGOS.map(([key]) => el('td', { class: 'r num' }, fmtHashrate(r[key]))),
+        el('td', { class: 'r num' }, fmtNumber(w.shares, 0)),
+        el('td', {}, fmtAgo(new Date(Date.now() - num(w.last) * 1000).toISOString())));
+    });
+    const paymentRows = payments.map((p) => el('tr', {},
+      el('td', { title: fmtDate(iso(p.time)) }, fmtDate(iso(p.time))),
+      el('td', { class: 'r num' }, fmtAmount(num(p.amount) / FZY_UNIT, symbol)),
+      el('td', { class: 'r num' }, fmtAmount(num(p.fee) / FZY_UNIT, symbol)),
+      el('td', { class: 'num', title: typeof p.txid === 'string' ? p.txid : '' }, shorten(typeof p.txid === 'string' ? p.txid : '', 12, 10))));
+
+    return [
+      tiles,
+      el('h2', {}, 'Computers'),
+      table([{ label: 'Name' }, { label: 'State' }].concat(FZY_ALGOS.map((a) => ({ label: a[1], right: true })))
+        .concat([{ label: 'Shares', right: true }, { label: 'Last share' }]), workerRows, 'No computer seen since the pool program started.'),
+      el('p', { class: 'muted small' }, 'Shares are counted since the pool program started. A computer is online when it sent a share in the last 2 minutes.'),
+      el('h2', {}, 'Payments'),
+      table([{ label: 'Date' }, { label: 'Amount', right: true }, { label: 'Network fee', right: true }, { label: 'Transaction' }], paymentRows, 'No payment yet.'),
+      el('p', { class: 'muted small' }, 'The last 10 payments. The amount is what this address received; the network fee was taken on top of it from the balance. No history chart for this pool.'),
+    ];
+  }
+
   async function extMinerResult(ext, address) {
+    if (ext.kind === 'fizzy-pool') return fizzyMinerResult(ext, address);
     if (!/^[a-z0-9]{8,120}$/.test(address)) {
       return [el('p', { class: 'banner bad' }, 'This is not a ' + ext.label + ' address: lower-case letters and digits only, as given to the miner with --user.')];
     }

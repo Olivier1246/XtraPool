@@ -9,6 +9,10 @@
 # coins are added afterwards in the administration page ("Ajouter une monnaie").
 # It can be run again: what is already there is kept, settings files are never overwritten.
 #
+# Pools that run beside Miningcore are relayed and listed on the website by this script too:
+# Lataris where its pool program runs on this machine, FIZZY where --fizzy-upstream was given
+# (its pool runs on a machine of the local network: installation/fizzy/).
+#
 # Usage (as root, from a copy of the repository):
 #   sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168.1.0/24
 #
@@ -37,6 +41,9 @@ SKIP_PACKAGES=0
 SKIP_MININGCORE=0
 UPGRADE_MININGCORE=0
 NO_LATARIS=0
+FIZZY_UPSTREAM=""
+FIZZY_PORT=""
+NO_FIZZY=0
 # XtraPool's own copy of the NINJAK1DD fork: its "xtrapool" branch starts from the fork's
 # v0.4.0-rc.3 and carries the pool's additions (hash algorithms). Each version is a branch
 # named xtrapool-N that is never moved once published.
@@ -79,6 +86,15 @@ Usage: install.sh --host NAME [options]     first installation
   --no-lataris         Do not list Lataris on the website, even where its pool program
                        (service "lataris-pool") runs on this machine. Without this option
                        the coin is listed wherever that service is found, and nowhere else
+  --fizzy-upstream IP:PORT
+                       Open the FIZZY miners' port on this machine and list FIZZY on the
+                       website. IP:PORT is the relay of the machine that runs the FIZZY
+                       node, wallet and pool (installation/fizzy/install-pool.sh prints it),
+                       reached through the tunnel. Kept in /etc/xtrapool/fizzy.env: later
+                       runs need no option
+  --fizzy-port PORT    Port the FIZZY miners connect to on this machine (default 3343)
+  --no-fizzy           Close the FIZZY miners' port, remove its relays and forget
+                       --fizzy-upstream. The firewall rule is left to remove by hand
   -h, --help           This help
 
 The administrator password is asked on the terminal (12 characters minimum), or read
@@ -104,6 +120,9 @@ while [ $# -gt 0 ]; do
         --miningcore-tag)  MININGCORE_TAG="${2:-}"; shift 2 ;;
         --upgrade-miningcore) UPGRADE_MININGCORE=1; shift ;;
         --no-lataris)   NO_LATARIS=1; shift ;;
+        --fizzy-upstream) FIZZY_UPSTREAM="${2:-}"; shift 2 ;;
+        --fizzy-port)   FIZZY_PORT="${2:-}"; shift 2 ;;
+        --no-fizzy)     NO_FIZZY=1; shift ;;
         -h|--help)      usage; exit 0 ;;
         *)              usage >&2; die "option inconnue : $1" ;;
     esac
@@ -132,6 +151,18 @@ fi
 for range in "${ADMIN_ALLOW[@]}"; do
     [[ "$range" =~ ^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$ ]] || die "--admin-allow : adresse ou plage invalide : $range"
 done
+if [ -n "$FIZZY_UPSTREAM" ]; then
+    [ "$NO_FIZZY" -eq 0 ] || die "--fizzy-upstream et --no-fizzy ne vont pas ensemble."
+    [[ "$FIZZY_UPSTREAM" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{2,5}$ ]] || die "--fizzy-upstream : une adresse IPv4 et un port, par exemple 192.168.0.45:8656."
+    case "$FIZZY_UPSTREAM" in 127.*) die "--fizzy-upstream : l'adresse du relais sur le réseau local, pas 127.0.0.1." ;; esac
+fi
+if [ -n "$FIZZY_PORT" ]; then
+    [[ "$FIZZY_PORT" =~ ^[0-9]{4,5}$ ]] && [ "$FIZZY_PORT" -ge 1024 ] && [ "$FIZZY_PORT" -le 65535 ] \
+        || die "--fizzy-port : un numéro de port entre 1024 et 65535."
+    case "$FIZZY_PORT" in
+        4000|4001|4002|4100|4102) die "--fizzy-port : le port $FIZZY_PORT est celui d'un service de la pool." ;;
+    esac
+fi
 if [ -n "$BEHIND_PROXY" ]; then
     [[ "$BEHIND_PROXY" =~ ^[0-9]{4,5}$ ]] && [ "$BEHIND_PROXY" -ge 1024 ] && [ "$BEHIND_PROXY" -le 65535 ] \
         || die "--behind-proxy : un numéro de port entre 1024 et 65535."
@@ -156,6 +187,7 @@ for needed in "$HERE/nginx/xtrapool.conf" "$HERE/systemd/xtrapool-admin.service"
               "$HERE/postgres/admin_payout_role.sql" \
               "$REPO/site-public/index.html" "$REPO/site-public/external.json" \
               "$HERE/nginx/locations/lataris.conf" "$HERE/systemd/xtrapool-ltr.service" \
+              "$HERE/nginx/locations/fizzy.conf" "$HERE/nginx/fizzy-miners.conf" \
               "$HERE/lataris/xtrapool-ltr-gate" "$REPO/xtrapool-ltr/Cargo.toml" \
               "$REPO/xtrapool-admin/admin.example.json"; do
     [ -f "$needed" ] || die "fichier manquant : $needed (lancer le script depuis une copie complète du dépôt)."
@@ -849,9 +881,14 @@ PY
     fi
 fi
 
-# Pools that run beside Miningcore. Today: Lataris, served by its own program ltr-pool
-# (Installer_pool_Lataris.md). Nothing below is done on a machine without that service,
-# and nothing here touches the front proxy or any other nginx file than XtraPool's own.
+# Pools that run beside Miningcore. Lataris, served by its own program ltr-pool
+# (Installer_pool_Lataris.md): nothing is done for it on a machine without that service.
+# FIZZY, served by its project's pool program on a machine of the local network
+# (installation/fizzy/): nothing is done for it unless --fizzy-upstream was given, now or
+# at an earlier run. Nothing here touches the front proxy or any other nginx file than
+# XtraPool's own. Each pool that ends up listed leaves its entry in $EXT_PARTS; external.json
+# is written once, further down, from what is there.
+EXT_PARTS="$(mktemp -d /tmp/xtrapool-external.XXXXXX)"
 LTR_UNIT_FILE=/etc/systemd/system/lataris-pool.service
 LTR_ENV_FILE=/etc/lataris/pool.env
 LOCATIONS=/etc/nginx/xtrapool-locations
@@ -876,10 +913,37 @@ else
     info "Lataris : service lataris-pool absent de cette machine ; rien à faire"
 fi
 
+# FIZZY: the settings of an earlier run, replaced by the options of this one.
+FIZZY_ENV=/etc/xtrapool/fizzy.env
+FIZZY_MINERS=/etc/nginx/conf.d/xtrapool-fizzy.conf
+WANT_FIZZY=0
+if [ "$NO_FIZZY" -eq 1 ]; then
+    rm -f "$FIZZY_ENV"
+    info "FIZZY : non servie (--no-fizzy)"
+else
+    if [ -r "$FIZZY_ENV" ]; then
+        [ -n "$FIZZY_UPSTREAM" ] || FIZZY_UPSTREAM="$(sed -n 's/^FIZZY_UPSTREAM=\([0-9.]\{7,15\}:[0-9]\{2,5\}\)[[:space:]]*$/\1/p' "$FIZZY_ENV" | tail -n 1)"
+        [ -n "$FIZZY_PORT" ] || FIZZY_PORT="$(sed -n 's/^FIZZY_PORT=\([0-9]\{4,5\}\)[[:space:]]*$/\1/p' "$FIZZY_ENV" | tail -n 1)"
+    fi
+    [ -n "$FIZZY_PORT" ] || FIZZY_PORT=3343
+    if [ -z "$FIZZY_UPSTREAM" ]; then
+        info "FIZZY : --fizzy-upstream jamais donné sur cette machine ; rien à faire"
+    elif [ ! -e "$FIZZY_MINERS" ] && command -v ss >/dev/null && [ -n "$(ss -H -ltnp "sport = :$FIZZY_PORT" 2>/dev/null | grep -v '"nginx"')" ]; then
+        info "ATTENTION : FIZZY : le port $FIZZY_PORT est déjà utilisé sur cette machine (ss -ltnp) ; rien n'est fait."
+        info "            Relancer avec --fizzy-port et un port libre."
+    else
+        install -d -m 0755 -o root -g root /etc/xtrapool
+        printf '# Written by install.sh (--fizzy-upstream, --fizzy-port). No secret here.\nFIZZY_UPSTREAM=%s\nFIZZY_PORT=%s\n' \
+            "$FIZZY_UPSTREAM" "$FIZZY_PORT" > "$FIZZY_ENV"
+        chmod 0644 "$FIZZY_ENV"
+        WANT_FIZZY=1
+    fi
+fi
+
 # The one line that makes xtrapool.conf read the files of $LOCATIONS. A configuration
 # written before this version does not have it: it is added once, the previous file is
 # kept beside it, and put back if nginx refuses the result.
-if [ "$WANT_LATARIS" -eq 1 ] && ! grep -qF "$INCLUDE_LINE" "$SITE"; then
+if { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ]; } && ! grep -qF "$INCLUDE_LINE" "$SITE"; then
     cp -p "$SITE" "$SITE.before-lataris"
     if XP_INCLUDE="$INCLUDE_LINE" python3 - "$SITE" <<'PY'
 import os, sys
@@ -888,7 +952,7 @@ text = open(path).read()
 anchor = "    # Website: three static files.\n"
 if text.count(anchor) != 1:
     sys.exit(1)
-added = ("    # Pools that run beside Miningcore (Lataris): one file per pool, put there by install.sh\n"
+added = ("    # Pools that run beside Miningcore (Lataris, FIZZY): one file per pool, put there by install.sh\n"
          "    # only where that pool exists. An empty or missing directory is not an error.\n"
          + os.environ["XP_INCLUDE"] + "\n\n")
 open(path, "w").write(text.replace(anchor, added + anchor))
@@ -899,13 +963,15 @@ PY
         else
             mv "$SITE.before-lataris" "$SITE"
             cat /tmp/xtrapool-nginx-test.log >&2
-            info "ATTENTION : nginx refuse la ligne ajoutée ; $SITE remis comme avant. Lataris non affichée."
+            info "ATTENTION : nginx refuse la ligne ajoutée ; $SITE remis comme avant. Lataris et FIZZY non affichées."
             WANT_LATARIS=0
+            WANT_FIZZY=0
         fi
     else
         rm -f "$SITE.before-lataris"
-        info "ATTENTION : repère introuvable dans $SITE (fichier modifié à la main ?) ; il n'est pas touché. Lataris non affichée."
+        info "ATTENTION : repère introuvable dans $SITE (fichier modifié à la main ?) ; il n'est pas touché. Lataris et FIZZY non affichées."
         WANT_LATARIS=0
+        WANT_FIZZY=0
     fi
 fi
 
@@ -918,7 +984,7 @@ if [ "$WANT_LATARIS" -eq 1 ]; then
     if nginx -t 2>/tmp/xtrapool-nginx-test.log; then
         rm -f "$LOCATIONS/lataris.conf.previous~"
         XP_PORT="$LTR_PORT" XP_PER_IP="${LTR_MAX_PER_IP:-4}" XP_VERSION="$LTR_VERSION" XP_MINER="$LTR_MINER_READY" \
-        python3 - /var/www/xtrapool/external.json <<'PY'
+        python3 - "$EXT_PARTS/1-lataris.json" <<'PY'
 import json, os, sys
 version = os.environ["XP_VERSION"]
 pool = {
@@ -940,12 +1006,8 @@ if os.environ["XP_MINER"] == "1":
 if version:
     pool["minerVersion"] = version
     pool["minerUrl"] = "https://github.com/lataris-network/lataris/releases/tag/v" + version
-tmp = sys.argv[1] + ".tmp"
-with open(tmp, "w") as out:
-    json.dump({"pools": [pool]}, out, indent=1)
-    out.write("\n")
-os.chmod(tmp, 0o644)
-os.replace(tmp, sys.argv[1])
+with open(sys.argv[1], "w") as out:
+    json.dump(pool, out)
 PY
         info "Lataris : affichée sur le site (port des mineurs $LTR_PORT, statistiques lues sur 127.0.0.1:$LTR_STATS_PORT)"
         [ "$LTR_MINER_READY" -eq 0 ] || info "Lataris : proposée dans « My miner »"
@@ -963,9 +1025,118 @@ elif [ -e "$LOCATIONS/lataris.conf" ]; then
     rm -f "$LOCATIONS/lataris.conf"
     info "Lataris : relais nginx retiré ($LOCATIONS/lataris.conf)"
 fi
-if [ "$WANT_LATARIS" -eq 0 ]; then
-    install -m 0644 -o root -g root "$REPO/site-public/external.json" /var/www/xtrapool/external.json
+
+# FIZZY: the miners' port (a server block of its own) and the read-only relays of the
+# website. Each file is tried by nginx as soon as it is written, and what was there before
+# is put back if nginx refuses it.
+FIZZY_SITE="$LOCATIONS/fizzy.conf"
+fizzy_restore() {   # $1: the file; puts back its previous version, or removes it
+    if [ -e "$1.previous~" ]; then mv "$1.previous~" "$1"; else rm -f "$1"; fi
+}
+fizzy_list() {      # $1: the miners' port; leaves FIZZY's entry for external.json
+    XP_PORT="$1" python3 - "$EXT_PARTS/2-fizzy.json" <<'PY'
+import json, os, sys
+pool = {
+    "id": "fizzy", "kind": "fizzy-pool", "label": "FIZZY", "symbol": "FZY",
+    "algorithm": "RandomX + FIZZYHASH",
+    # The pool's own figures, the node's (difficulty of both algorithms), one miner address.
+    "stats": "/fizzy/stats", "pool": "/fizzy/node", "miner": "/fizzy/miner/",
+    "port": int(os.environ["XP_PORT"]),
+    # FIZZY aims at one block every 20 minutes for each of its two algorithms.
+    "blockSeconds": 1200,
+    "minerUrl": "https://github.com/brucebogue35-web/FIZZY/releases",
+}
+with open(sys.argv[1], "w") as out:
+    json.dump(pool, out)
+PY
+}
+if [ "$WANT_FIZZY" -eq 1 ]; then
+    install -d -m 0755 -o root -g root "$LOCATIONS"
+    [ ! -e "$FIZZY_MINERS" ] || cp -p "$FIZZY_MINERS" "$FIZZY_MINERS.previous~"
+    [ ! -e "$FIZZY_SITE" ] || cp -p "$FIZZY_SITE" "$FIZZY_SITE.previous~"
+    XP_UPSTREAM="$FIZZY_UPSTREAM" XP_PORT="$FIZZY_PORT" XP_IPV6="$([ -s /proc/net/if_inet6 ] && echo 1 || echo 0)" \
+    python3 - "$HERE/nginx/fizzy-miners.conf" "$FIZZY_MINERS" "$HERE/nginx/locations/fizzy.conf" "$FIZZY_SITE" <<'PY'
+import os, sys
+upstream, port = os.environ["XP_UPSTREAM"], os.environ["XP_PORT"]
+miners = open(sys.argv[1]).read()
+assert miners.count("http://192.0.2.1:8656;") == 6, "upstream lines of fizzy-miners.conf"
+assert miners.count("    listen 3343;\n    listen [::]:3343;\n") == 1, "listen lines of fizzy-miners.conf"
+miners = miners.replace("http://192.0.2.1:8656;", "http://%s;" % upstream)
+miners = miners.replace("    listen 3343;\n    listen [::]:3343;\n",
+                        "    listen %s;\n" % port + ("    listen [::]:%s;\n" % port if os.environ["XP_IPV6"] == "1" else ""))
+site = open(sys.argv[3]).read()
+assert site.count("http://192.0.2.1:8656") == 3, "upstream lines of locations/fizzy.conf"
+site = site.replace("http://192.0.2.1:8656", "http://%s" % upstream)
+for path, text in ((sys.argv[2], miners), (sys.argv[4], site)):
+    with open(path, "w") as out:
+        out.write(text)
+    os.chmod(path, 0o644)
+PY
+    if nginx -t 2>/tmp/xtrapool-nginx-test.log; then
+        rm -f "$FIZZY_MINERS.previous~" "$FIZZY_SITE.previous~"
+        fizzy_list "$FIZZY_PORT"
+        info "FIZZY : port des mineurs $FIZZY_PORT, relayé vers $FIZZY_UPSTREAM ; affichée sur le site"
+        # The firewall of this machine refuses what is not opened. Opening one TCP port
+        # changes nothing for the other services; an existing rule is left as it is.
+        if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+            if ufw allow "$FIZZY_PORT/tcp" comment 'XtraPool FIZZY' >/dev/null 2>&1; then
+                info "FIZZY : port $FIZZY_PORT/tcp ouvert dans ufw"
+            else
+                info "ATTENTION : ufw a refusé la règle ; à passer à la main : ufw allow $FIZZY_PORT/tcp comment 'XtraPool FIZZY'"
+            fi
+        else
+            info "FIZZY : ufw absent ou inactif ; si un autre pare-feu protège cette machine, y ouvrir le port $FIZZY_PORT/tcp"
+        fi
+        # Read-only question to the relay of the pool's machine, through the tunnel.
+        FIZZY_ANSWER="$(curl -s -m 5 "http://$FIZZY_UPSTREAM/pool/stats" 2>/dev/null || true)"
+        if printf '%s' "$FIZZY_ANSWER" | grep -q '"name": *"FIZZY pool"'; then
+            info "FIZZY : le relais $FIZZY_UPSTREAM répond (pool jointe par le tunnel)"
+        else
+            info "ATTENTION : FIZZY : le relais $FIZZY_UPSTREAM ne répond pas depuis cette machine."
+            info "            Vérifier le couple « ${FIZZY_UPSTREAM%:*} . ${FIZZY_UPSTREAM#*:} » dans la liste de la passerelle,"
+            info "            le pare-feu de la machine de la pool, et le service fizzy-pool. Le site"
+            info "            indiquera « statistics unavailable » d'ici là."
+        fi
+    else
+        cat /tmp/xtrapool-nginx-test.log >&2
+        fizzy_restore "$FIZZY_MINERS"
+        fizzy_restore "$FIZZY_SITE"
+        # The files of an earlier run, put back, keep serving: FIZZY stays listed, with their port.
+        FIZZY_KEPT="$([ -e "$FIZZY_MINERS" ] && [ -e "$FIZZY_SITE" ] && sed -n 's/^    listen \([0-9]\{4,5\}\);$/\1/p' "$FIZZY_MINERS" | head -n 1 || true)"
+        if [ -n "$FIZZY_KEPT" ]; then
+            fizzy_list "$FIZZY_KEPT"
+            info "ATTENTION : nginx refuse les nouveaux fichiers de FIZZY ; ceux d'avant sont remis et restent en service (port $FIZZY_KEPT)."
+        else
+            info "ATTENTION : nginx refuse les fichiers de FIZZY ; ils sont retirés. FIZZY non servie."
+        fi
+    fi
+else
+    # Not wanted (or no longer) on this machine: the miners' port closes, the relays go.
+    for file in "$FIZZY_MINERS" "$FIZZY_SITE"; do
+        if [ -e "$file" ]; then
+            rm -f "$file"
+            info "FIZZY : retiré $file"
+        fi
+    done
+    [ "$NO_FIZZY" -eq 0 ] || info "FIZZY : la règle du pare-feu, s'il y en a une, reste à retirer (ufw status numbered, puis ufw delete NUMÉRO)"
 fi
+
+# One list for the website, from the pools that ended up served; empty where there is none.
+python3 - /var/www/xtrapool/external.json "$EXT_PARTS" <<'PY'
+import json, os, sys
+parts = sys.argv[2]
+pools = [json.load(open(os.path.join(parts, name))) for name in sorted(os.listdir(parts)) if name.endswith(".json")]
+tmp = sys.argv[1] + ".tmp"
+with open(tmp, "w") as out:
+    if pools:
+        json.dump({"pools": pools}, out, indent=1)
+        out.write("\n")
+    else:
+        out.write('{"pools":[]}\n')
+os.chmod(tmp, 0o644)
+os.replace(tmp, sys.argv[1])
+PY
+rm -rf "$EXT_PARTS"
 # Never reload a configuration nginx refuses: the one in memory keeps serving.
 nginx -t 2>/tmp/xtrapool-nginx-test.log || { cat /tmp/xtrapool-nginx-test.log >&2; die "nginx refuse sa configuration ; rien n'a été rechargé, le site en place continue de répondre."; }
 
