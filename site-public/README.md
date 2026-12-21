@@ -177,6 +177,30 @@ Constaté sur le serveur d'Olivier le 18/12/2026 : `https://xtrapool.net/lataris
 
 Non essayé : les pages avec les valeurs du réseau principal (grands nombres) ; un autre navigateur que Chrome ; `ui_site_check.py` et les autres scripts de contrôle du site, non relancés sur cette version (ils demandent le laboratoire Bitcoin).
 
+## FIZZY : une pool sur une autre machine (21/12/2026)
+
+FIZZY (FZY) se mine en HTTP avec le mineur de son projet, sur la pool de son projet (`fizzy_pool.py`). Cette pool tourne avec son nœud et son portefeuille sur une machine du réseau local (`Installer_Fizzy.md`) ; le serveur relaie le port des mineurs et trois adresses en lecture seule. Le site l'affiche comme Lataris, à partir de `external.json` (type `fizzy-pool`) :
+
+| Source | Contenu |
+| --- | --- |
+| `/fizzy/stats` | Le `/pool/stats` de la pool : puissance par algorithme, mineurs, machines, frais, paiement minimum, confirmations, frais de transaction du réseau, 15 derniers blocs, 15 derniers paiements, dû, en attente, payé |
+| `/fizzy/node` | Le `/info` du nœud : hauteur, difficulté des deux algorithmes |
+| `/fizzy/miner/ADRESSE` | Le `/pool/miner/…` de la pool : puissance par algorithme, machines une par une, dû, en attente, payé, 10 derniers paiements |
+
+Une chaîne, deux algorithmes (RandomX et FIZZYHASH), chacun avec sa difficulté : **chaque puissance est donnée deux fois, jamais additionnée**.
+
+- **Accueil** : une ligne, deux pastilles d'algorithme, deux puissances de pool et deux puissances de réseau dans le même ordre. Mineurs et blocs trouvés entrent dans les compteurs. Effort : « — », la pool ne publie pas le travail du tour. « Blocks 24 h » est compté dans les 15 blocs listés (« 15+ » s'ils ont tous moins de 24 heures).
+- **Page `#fizzy`** : huit indicateurs, l'adresse de la pool telle que le mineur la prend (`http://HÔTE:PORT`), la marche à suivre dans FIZZY HQ, la ligne de commande `python fizzy_miner.py --pool … --address … --worker … --algo rx`, le lien vers la page GitHub du projet, les limites, les derniers blocs (algorithme, état) et les derniers paiements (montant reçu, frais du réseau). Un bandeau si la pool a ses paiements arrêtés.
+- **« My miner »** : « FIZZY — PPLNS » ; huit indicateurs, le tableau des machines (en ligne ou non, puissance par algorithme, parts, dernière part) et les paiements. Une adresse doit avoir la forme `FZY` + 40 chiffres hexadécimaux.
+
+D'où vient chaque valeur : tout vient de la pool et du nœud, sauf le port des mineurs et la durée visée d'un bloc (1 200 s par algorithme), écrits par `install.sh` dans `external.json`. Puissance du réseau : difficulté ÷ 1 200 s, une estimation.
+
+Limites, dites sur la page : seul le mineur du projet, publié pour Windows ; PPLNS seul, pas de port chiffré ; ni courbes ni calculateur ; les chiffres par machine repartent de zéro quand la pool redémarre.
+
+Essayé le 21/12/2026 avec `outils-labo/ui_fizzy_check.py` (laboratoire de `fzy_lab_up.sh` : vraie pool FIZZY sur chaîne privée, à travers les deux relais nginx ; API de Miningcore remplacée par `fzy_api_stub.py`) : 38 contrôles réussis, aucune erreur de console — ligne de l'accueil et compteurs comparés à `/fizzy/stats`, le tableau tient dans 1 180 px, les huit indicateurs, l'adresse et la commande, saisie reprise dans la commande, nom de machine inutilisable refusé, blocs et paiements comparés à la pool, « My miner » comparé à `/fizzy/miner/…`, adresse inconnue, saisie qui n'est pas une adresse (refusée, rien d'injecté), pool Miningcore toujours proposée, calculateur sans FIZZY, largeur d'un téléphone. Regardé sur captures : accueil, page FIZZY, « My miner ». Pool arrêtée : « statistics unavailable », commande gardée, aucune erreur de script. Lataris simulée à côté : les deux lignes et les deux pages s'affichent.
+
+Non essayé : les valeurs du réseau principal ; un autre navigateur que Chrome ; `ui_lataris_check.py` et les autres scripts de contrôle du site, non relancés (ils demandent leurs laboratoires) ; le serveur d'Olivier.
+
 ## Commandes préremplies et indicateurs de l'accueil (18/12/2026)
 
 Deux idées reprises de l'analyse de koboldpool.com.
@@ -319,4 +343,4 @@ Deux blocs Litecoin n'ont pas été acceptés pendant la préparation des donné
 | `index.html` | Structure de la page. |
 | `style.css` | Apparence (un seul thème, sombre), courbes. |
 | `app.js` | Lecture de `site.json`, de l'API et de `external.json`, pages, courbes, calculateur, mise à jour. |
-| `external.json` | Liste vide des pools à côté de Miningcore ; `install.sh` la remplace là où `ltr-pool` existe. |
+| `external.json` | Liste vide des pools à côté de Miningcore ; `install.sh` la remplace là où `ltr-pool` existe ou là où `--fizzy-upstream` a été donné. |
