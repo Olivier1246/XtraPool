@@ -40,7 +40,7 @@ mineur --> VPS :3343 (nginx, limite par adresse) --> tunnel WireGuard --> passer
 
 | Réglage | Valeur |
 | --- | --- |
-| Modèle | Debian ou Ubuntu. Les scripts ont été essayés sous Ubuntu 24.04 avec Python 3.13 ; le projet annonce Python 3.12. Le script affiche la version trouvée et refait tous ses contrôles avec elle |
+| Modèle | Debian ou Ubuntu. Les scripts ont été essayés sous Ubuntu 24.04 avec Python 3.13, puis relancés avec Python 3.14.6 ; le projet annonce Python 3.12. Le script affiche la version trouvée et refait tous ses contrôles avec elle |
 | Type | Non privilégié |
 | Processeur, mémoire, disque | 2 cœurs, 2 Go, 8 Go : mon estimation. Mesuré sur le laboratoire : environ 290 Mo pour le nœud et autant pour la pool |
 | Réseau | Adresse fixe, celle de la fiche |
@@ -63,7 +63,7 @@ Ce qu'il fait, dans l'ordre :
 1. Installe les paquets (`git`, `build-essential`, `cmake`, `python3`…).
 2. Copie les programmes FIZZY dans `/opt/fizzy/app`, au commit `7f65bb5` (étiquette `v2.1.0`), celui qui a été relu et essayé.
 3. Compile les deux bibliothèques pour Linux : `libfizzyhash.so` depuis le source du projet, `libfizzyrx.so` avec RandomX v1.2.1 de tevador.
-4. Contrôle, avant de démarrer quoi que ce soit : valeur de référence officielle de RandomX, hachage du bloc d'origine du réseau principal, contrôle d'intégrité du projet, puis l'auto-test du projet (59 contrôles sur une chaîne privée, une quinzaine de secondes).
+4. Contrôle, avant de démarrer quoi que ce soit : valeur de référence officielle de RandomX, hachage du bloc d'origine du réseau principal, contrôle d'intégrité du projet, puis l'auto-test du projet (59 contrôles sur une chaîne privée, une quinzaine de secondes). Un de ces contrôles, « 2.1 batch stops at a block with bad work », échoue par hasard environ une fois sur 40 (voir « Essayé, non essayé ») : quand il est le seul à échouer, le script relance l'auto-test, trois essais au plus. Tout autre échec arrête le script au premier essai.
 5. Crée le compte `fizzy` et le service `fizzy-node`, qui écoute sur `127.0.0.1:8645`.
 
 Le nœud suit la chaîne en interrogeant ses pairs : rien à ouvrir sur la box. Il ne détient aucune clé.
@@ -198,6 +198,9 @@ Essayé le 21/12/2026 sur le laboratoire (Ubuntu 24.04, Python 3.13.18, nginx 1.
 | Essai | Résultat |
 | --- | --- |
 | `install-node.sh`, première fois et relances | Compilation, 59 contrôles du projet réussis ; relancé, il ne recompile pas |
+| Les trois scripts relancés avec Python 3.14.6 à la place de 3.13 (installation déjà faite) | `install-node.sh` : 59 contrôles réussis ; `install-wallet.sh` : le portefeuille existant s'ouvre avec le mot de passe du fichier ; `install-pool.sh` : réglages réécrits. L'auto-test du projet lancé 4 fois de plus : 59 sur 59 à chaque fois ; les 33 blocs réels relus : acceptés |
+| Le contrôle « 2.1 batch stops at a block with bad work » de l'auto-test | Échec vu le 21/12/2026 au premier lancement réel (conteneur, Python 3.14.4), les 58 autres réussis. Cause lue dans `test_all.py` et mesurée : le test inverse un bit du nonce d'un bloc miné à la difficulté 20 et attend un refus, or l'en-tête modifié satisfait encore la cible 99 fois sur 4 000 (Python 3.13) et 111 fois sur 4 000 (Python 3.14), soit environ une fois sur 40. Le nœud a alors raison d'accepter le bloc. Sans rapport avec la version de Python |
+| La relance de l'auto-test dans `install-node.sh` (boucle du script jouée seule, auto-test remplacé par une doublure) | Réussite directe : un seul lancement ; ce contrôle seul en échec une ou deux fois : relance puis suite ; trois fois : arrêt ; un autre contrôle en échec, les deux à la fois, ou un arrêt sans résultat : arrêt au premier essai |
 | Les 33 premiers blocs réels du réseau principal relus par les programmes installés | Tous acceptés, même dernier bloc que le nœud officiel |
 | `--ref` vers un commit sans programme de pool | Refusé avant tout changement |
 | `--ref` vers un commit qui échoue aux contrôles | Programmes d'avant remis, fichiers identiques |
@@ -221,7 +224,7 @@ Non essayé :
 - **Le réseau principal** : la synchronisation avec le nœud officiel, un bloc, un paiement réels.
 - **Le VPS, le tunnel, la passerelle**, Caddy à côté, et `install.sh` en entier avec ces options.
 - **Un mineur Windows** vers cette pool.
-- Python 3.12 ou une autre version que 3.13 ; Debian ; Ubuntu 26.04.
+- Python 3.12 ; avec Python 3.14, une première installation entière au laboratoire (les scripts y ont été relancés sur une installation faite avec 3.13) ; Debian ; Ubuntu 26.04.
 - Les délais quand le tunnel est coupé (2 s pour le site, 5 s pour les mineurs : réglés, non mesurés).
 - La charge : nombre de mineurs, plusieurs jours de marche, un bloc orphelin, une réorganisation.
 - Un arrêt brutal du conteneur juste après un paiement : d'après le code, la pool pourrait le refaire au redémarrage.

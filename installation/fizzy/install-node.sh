@@ -113,7 +113,7 @@ python3 - <<'PY' || die "python3 : version 3.9 au moins, avec hashlib.scrypt et 
 import sys, hashlib, ctypes
 assert sys.version_info >= (3, 9) and hasattr(hashlib, "scrypt")
 PY
-info "python3 : $(python3 -c 'import platform; print(platform.python_version())') (le projet annonce 3.12 ; ce script a été essayé avec 3.13)"
+info "python3 : $(python3 -c 'import platform; print(platform.python_version())') (le projet annonce 3.12 ; ce script a été essayé avec 3.13 et 3.14)"
 grep -qw aes /proc/cpuinfo 2>/dev/null || info "ATTENTION : le processeur n'annonce pas AES ; RandomX fonctionnera en logiciel, plus lentement."
 
 say "Programmes FIZZY"
@@ -235,12 +235,36 @@ if [ "$SKIP_SELFTEST" -eq 1 ]; then
     info "auto-test du projet : sauté (--skip-selftest)"
 else
     info "auto-test du projet (test_all.py, chaîne privée sur 127.0.0.1, une quinzaine de secondes)…"
-    if as_node python3 test_all.py > /tmp/fizzy-selftest.log 2>&1; then
-        info "auto-test : $(grep -v '^ALL OK$' /tmp/fizzy-selftest.log | grep -c ' OK$') contrôles réussis, aucun échec"
-    else
-        grep -v ' OK$' /tmp/fizzy-selftest.log | tail -n 20 | sed 's/^/   /'
-        die "l'auto-test du projet échoue (journal complet : /tmp/fizzy-selftest.log). Rien n'est démarré."
-    fi
+    # One check of test_all.py fails by chance: it flips one bit of the nonce of a block mined
+    # at difficulty 20 and expects the node to refuse it for lack of work, but the changed
+    # header still meets that very low target about once in 40 runs (measured: 99 of 4000
+    # headers with Python 3.13, 111 of 4000 with 3.14). Then the node rightly accepts the
+    # block and the check says FAILED. The test is run again only when that check is the
+    # only one that failed; any other failure stops here at once.
+    RANDOM_CHECK='2.1 batch stops at a block with bad work'
+    SELFTEST_LOG=/tmp/fizzy-selftest.log
+    SELFTEST_TRIES=3
+    attempt=1
+    while :; do
+        if as_node python3 test_all.py > "$SELFTEST_LOG" 2>&1; then
+            info "auto-test : $(grep -v '^ALL OK$' "$SELFTEST_LOG" | grep -c ' OK$') contrôles réussis, aucun échec"
+            break
+        fi
+        FAILED_CHECKS="$(grep -E '[^ ] +FAILED$' "$SELFTEST_LOG" | sed -E 's/ +FAILED$//' || true)"
+        if [ "$FAILED_CHECKS" = "$RANDOM_CHECK" ] && [ "$attempt" -lt "$SELFTEST_TRIES" ]; then
+            cp -f "$SELFTEST_LOG" "$SELFTEST_LOG.essai$attempt"
+            info "essai $attempt : seul le contrôle « $RANDOM_CHECK » échoue. Il échoue par hasard environ"
+            info "une fois sur 40 (un bit du nonce est inversé à la difficulté 20 du test, et le bloc reste parfois valable)."
+            info "Nouvel essai (journal de celui-ci : $SELFTEST_LOG.essai$attempt)…"
+            attempt=$((attempt + 1))
+            continue
+        fi
+        grep -v ' OK$' "$SELFTEST_LOG" | tail -n 20 | sed 's/^/   /'
+        if [ "$FAILED_CHECKS" = "$RANDOM_CHECK" ]; then
+            die "le contrôle « $RANDOM_CHECK » échoue $SELFTEST_TRIES fois de suite : ce n'est plus le hasard (journal : $SELFTEST_LOG). Rien n'est démarré."
+        fi
+        die "l'auto-test du projet échoue (journal complet : $SELFTEST_LOG). Rien n'est démarré."
+    done
 fi
 
 # The controls passed: what was kept of the previous programs is no longer needed.
