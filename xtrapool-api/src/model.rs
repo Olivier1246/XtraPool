@@ -608,12 +608,24 @@ pub fn fizzy_entries(
         .is_some_and(|b| whole(b.get("time")) + 86_400 > ctx.now);
     let mut out = Vec::new();
     for (key, name, slug) in ALGOS {
+        // The pool counts its miners and machines once, both algorithms together. An
+        // algorithm nobody mines gets none of them; when both are mined at once the same
+        // count goes to both, which is then too high: the pool says no more.
+        let hashrate = number(stats.get("hashrate").and_then(|h| h.get(key)));
+        let mined = hashrate > 0.0;
         let mut pool = pool_part(
             ctx,
-            number(stats.get("hashrate").and_then(|h| h.get(key))),
-            whole(stats.get("miners")),
+            hashrate,
+            if mined { whole(stats.get("miners")) } else { 0 },
         );
-        pool.insert("workers".into(), json!(whole(stats.get("workers"))));
+        pool.insert(
+            "workers".into(),
+            json!(if mined {
+                whole(stats.get("workers"))
+            } else {
+                0
+            }),
+        );
         let mine: Vec<u64> = blocks
             .iter()
             .filter(|b| text(b.get("algo")) == key)
@@ -971,6 +983,7 @@ mod tests {
         assert_eq!(rx["pool"]["hashrate"], 1_500);
         assert_eq!(fz["pool"]["hashrate"], 22_000);
         assert_eq!(rx["pool"]["miners"], 4);
+        assert_eq!(fz["pool"]["workers"], 9);
         assert_eq!(rx["pool"]["blocks_24h"], 0);
         assert_eq!(fz["pool"]["blocks_24h"], 1);
         assert_eq!(rx["pool"]["last_block_at"], iso(NOW - 90_000));
@@ -981,6 +994,15 @@ mod tests {
         assert_eq!(fz["connect"][0]["algo"], "fizzy");
         // The finder of a block is one miner: not in these documents.
         assert!(!fz.to_string().contains("FZYminer"));
+        // Seen on the server on 21/12/2026: one miner on RandomX, and the idle algorithm
+        // announced that miner too.
+        let one = json!({ "miners": 1, "workers": 1, "hashrate": { "rx": 8_690.2, "fizzy": 0.0 } });
+        let idle = fizzy_entries(&ext, &one, None, &ctx(NOW));
+        assert_eq!(idle[0].doc["pool"]["miners"], 1);
+        assert_eq!(idle[0].doc["pool"]["workers"], 1);
+        assert_eq!(idle[1].doc["pool"]["hashrate"], 0);
+        assert_eq!(idle[1].doc["pool"]["miners"], 0);
+        assert_eq!(idle[1].doc["pool"]["workers"], 0);
         // Without the node, the pool's own difficulty where it has one.
         let alone = fizzy_entries(&ext, &stats, None, &ctx(NOW));
         assert_eq!(alone[0].doc["network"]["difficulty"], 1_000_000);

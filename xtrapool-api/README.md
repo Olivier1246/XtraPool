@@ -28,7 +28,7 @@ Les noms de champs sont ceux du format « miningboard-pool-v1 » (site MiningBoa
 | --- | --- | --- |
 | Monnaies de Miningcore | `GET /api/pools` de Miningcore (127.0.0.1:4000) ; la liste des blocs d'une pool, seulement si son dernier bloc a moins de 24 h | Les pools d'une monnaie (solo, PPLNS) sont additionnées, et détaillées une à une sous `modes` |
 | Lataris | `/stats` de `ltr-pool`, et `/pool` de `xtrapool-ltr` s'il répond | `pool.miners` est le nombre de connexions : `ltr-pool` ne compte rien d'autre |
-| FIZZY | `/pool/stats` de la pool, `/node/info` de son nœud | Un document par algorithme, jamais additionnés |
+| FIZZY | `/pool/stats` de la pool, `/node/info` de son nœud | Un document par algorithme, jamais additionnés. La pool ne compte ses mineurs qu'une fois pour les deux algorithmes : un algorithme dont la puissance est 0 annonce 0 mineur ; si les deux sont minés en même temps, le même nombre figure dans les deux documents et il est alors trop grand |
 
 Seules les monnaies que le site affiche sont publiées : une monnaie décochée dans l'administration disparaît de l'API, une pool retirée du site aussi.
 
@@ -86,7 +86,11 @@ Bitcoin Core 31.1 et Bitcoin Cash Node 29.1.0 en chaînes privées, Miningcore `
 | Chrome (`outils-labo/ui_api_check.py`) | 22 contrôles réussis, aucune erreur de console : page « API », 1180 px et 390 px, liens des monnaies, autres pages ; depuis un autre site, `/api/v1/…` et `/api/pools` lisibles, `/`, `/site.json`, `/external.json` non lisibles, écriture refusée |
 | Tests du service | 15 réussis |
 
-**Non essayé** : le serveur d'Olivier ; Caddy devant nginx pour ces routes ; l'unité systemd et son compte (le laboratoire n'a pas systemd : le programme y tourne en `root`) ; FIZZY avec une vraie pool (essayé par les tests seulement, sur les champs que le site lit déjà) ; le service `xtrapool-ltr` comme seconde source ; Monero et Zecnero ; l'outil de vérification de MiningBoard, qui demande une adresse publique ; le refus par nginx des deux lignes d'en-têtes.
+**Sur le serveur d'Olivier, le 21/12/2026** (après la mise à jour, lu depuis l'extérieur, à travers Caddy) : service `active` ; la liste et les sept documents répondent 200 (`btc`, `bch`, `xmr`, `zmr`, `ltr`, `fzy-randomx`, `fzy-fizzyhash`) ; POST, PUT et DELETE répondent 403 ; une monnaie inconnue 404 ; un seul `Access-Control-Allow-Origin: *` sur `/api/v1/pools` et sur `/api/pools`, aucun sur `/` ni sur `/site.json` ; documents Monero et Zecnero complets ; chiffres FIZZY égaux à ceux que la pool publie. Défaut trouvé ce jour-là et corrigé : avec un seul mineur, sur RandomX, le document `fzy-fizzyhash` annonçait lui aussi 1 mineur.
+
+**Outil de vérification de MiningBoard** : appelé directement le 21/12/2026, il répond « 422 Invalid nonce » : il demande un jeton que seule leur page d'inscription donne. Il n'a donc rien vérifié ; la vérification se fait depuis leur page.
+
+**Non essayé** : le correctif des mineurs FIZZY sur le serveur ; les deux algorithmes de FIZZY minés en même temps ; le service `xtrapool-ltr` comme seconde source ; le refus par nginx des deux lignes d'en-têtes ; un arrêt d'une source sur le serveur.
 
 ## Fichiers
 
