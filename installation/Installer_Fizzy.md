@@ -229,7 +229,7 @@ Lu dans le code (nœud, pool, portefeuille, mineur, contrôle d'intégrité, par
 Deux conséquences pour ce montage :
 
 - La pool voit tous les mineurs sous l'adresse 127.0.0.1 (le relais du conteneur). Le blocage des fausses parts ne s'applique donc à personne, et ne peut pas non plus bloquer tous les mineurs d'un coup. La limite par adresse reste celle du VPS.
-- **Un nœud resté sur une chaîne isolée ne doit pas être mis à jour en gardant sa chaîne** : si l'écart dépasse 50 blocs, la 2.2.0 refuse de rejoindre la chaîne officielle ; et à la hauteur 100, elle refuse ses propres blocs. D'où le point 3 ci-dessous.
+- **Un nœud resté sur une chaîne isolée ne doit pas être mis à jour en gardant sa chaîne** : si l'écart dépasse 50 blocs, la 2.2.0 refuse de rejoindre la chaîne officielle ; et à la hauteur 100, elle refuse ses propres blocs. D'où le point 2 ci-dessous.
 
 ### Procédure
 
