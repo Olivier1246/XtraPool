@@ -81,6 +81,8 @@ Calcul : `hashrate × 86 400 ÷ (difficulté × 2³²)` donne le nombre moyen de
 | `site.json` | Nom de la pool, monnaies affichées, mode de minage de chaque pool, nom d'hôte de connexion | le service d'administration |
 | `/api/...` | Statistiques, historique, blocs, paiements, mineurs | Miningcore (API publique, lecture seule) |
 
+Depuis le 22/12/2026, `site.json` peut porter une clé `external` : les choix faits dans l'administration pour les pools à côté de Miningcore, par identifiant de pool. `"shown": false` retire la pool du site (accueil, page, « My miner ») ; `payoutEvery`, `minPayout` et `maturityBlocks` remplacent, pour l'affichage, les valeurs de `external.json`. Sans cette clé, ou avec un choix mal formé, le site affiche `external.json` tel quel. Essais : `xtrapool-admin/README.md`, « Pools à côté de Miningcore ».
+
 Le site lit ces deux sources, sur sa propre adresse, plus deux autres là où une pool tourne à côté de Miningcore (voir « Lataris »). Il se met à jour toutes les 30 secondes ; la mise à jour est sautée pendant qu'un champ de la page est en cours de saisie.
 
 Routes de l'API utilisées par les nouvelles parties :

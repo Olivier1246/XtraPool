@@ -1199,31 +1199,14 @@ api_off() {
         systemctl disable --now --quiet xtrapool-api 2>/dev/null || true
     fi
 }
-if [ "$NO_PUBLIC_API" -eq 1 ]; then
-    api_off
-    info "API publique non servie (--no-public-api) ; les routes de lecture ne sont pas ouvertes aux pages d'autres sites"
-elif [ "$WANT_API" -eq 0 ]; then
-    api_off
-elif ! command -v cargo >/dev/null; then
-    api_off
-    info "cargo absent (installation faite avec --binary) : API publique non servie"
-elif ! (cd "$REPO/xtrapool-api" && cargo build --release --quiet); then
-    api_off
-    info "ATTENTION : compilation de xtrapool-api en échec ; API publique non servie"
-else
-    if cmp -s "$REPO/xtrapool-api/target/release/xtrapool-api" /usr/local/bin/xtrapool-api; then
-        info "déjà à jour : /usr/local/bin/xtrapool-api"
-    else
-        install -m 0755 -o root -g root "$REPO/xtrapool-api/target/release/xtrapool-api" /usr/local/bin/xtrapool-api
-        info "installé : /usr/local/bin/xtrapool-api"
-    fi
-    id xtrapool-api >/dev/null 2>&1 || { useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin xtrapool-api; info "compte xtrapool-api créé"; }
-    install -d -m 0755 -o root -g root /etc/xtrapool
-    # Where each document of a pool beside Miningcore is read on this machine: the very
-    # addresses its relay of $LOCATIONS uses. No secret in this file.
-    XP_LTR_STATS="$([ "$WANT_LATARIS" -eq 1 ] && echo "${LTR_STATS_PORT:-}" || true)" \
-    XP_FIZZY="$([ "$WANT_FIZZY" -eq 1 ] && echo "${FIZZY_UPSTREAM:-}" || true)" \
-    python3 - "$API_SETTINGS" <<'PY'
+install -d -m 0755 -o root -g root /etc/xtrapool
+# Where each document of a pool beside Miningcore is read on this machine: the very
+# addresses its relay of $LOCATIONS uses. No secret in this file. Written at every run,
+# also where the public API is not served: the administration service reads it too, to
+# show those pools.
+XP_LTR_STATS="$([ "$WANT_LATARIS" -eq 1 ] && echo "${LTR_STATS_PORT:-}" || true)" \
+XP_FIZZY="$([ "$WANT_FIZZY" -eq 1 ] && echo "${FIZZY_UPSTREAM:-}" || true)" \
+python3 - "$API_SETTINGS" <<'PY'
 import json, os, sys
 sources = {}
 ltr, fizzy = os.environ["XP_LTR_STATS"], os.environ["XP_FIZZY"]
@@ -1248,6 +1231,25 @@ with open(tmp, "w") as out:
 os.chmod(tmp, 0o644)
 os.replace(tmp, sys.argv[1])
 PY
+if [ "$NO_PUBLIC_API" -eq 1 ]; then
+    api_off
+    info "API publique non servie (--no-public-api) ; les routes de lecture ne sont pas ouvertes aux pages d'autres sites"
+elif [ "$WANT_API" -eq 0 ]; then
+    api_off
+elif ! command -v cargo >/dev/null; then
+    api_off
+    info "cargo absent (installation faite avec --binary) : API publique non servie"
+elif ! (cd "$REPO/xtrapool-api" && cargo build --release --quiet); then
+    api_off
+    info "ATTENTION : compilation de xtrapool-api en échec ; API publique non servie"
+else
+    if cmp -s "$REPO/xtrapool-api/target/release/xtrapool-api" /usr/local/bin/xtrapool-api; then
+        info "déjà à jour : /usr/local/bin/xtrapool-api"
+    else
+        install -m 0755 -o root -g root "$REPO/xtrapool-api/target/release/xtrapool-api" /usr/local/bin/xtrapool-api
+        info "installé : /usr/local/bin/xtrapool-api"
+    fi
+    id xtrapool-api >/dev/null 2>&1 || { useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin xtrapool-api; info "compte xtrapool-api créé"; }
     install -m 0644 -o root -g root "$HERE/systemd/xtrapool-api.service" /etc/systemd/system/xtrapool-api.service
     if [ "$HAVE_SYSTEMD" -eq 1 ]; then
         systemctl daemon-reload

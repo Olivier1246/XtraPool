@@ -30,7 +30,7 @@ Les noms de champs sont ceux du format « miningboard-pool-v1 » (site MiningBoa
 | Lataris | `/stats` de `ltr-pool`, et `/pool` de `xtrapool-ltr` s'il répond | `pool.miners` est le nombre de connexions : `ltr-pool` ne compte rien d'autre |
 | FIZZY | `/pool/stats` de la pool, `/node/info` de son nœud | Un document par algorithme, jamais additionnés. La pool ne compte ses mineurs qu'une fois pour les deux algorithmes : un algorithme dont la puissance est 0 annonce 0 mineur ; si les deux sont minés en même temps, le même nombre figure dans les deux documents et il est alors trop grand |
 
-Seules les monnaies que le site affiche sont publiées : une monnaie décochée dans l'administration disparaît de l'API, une pool retirée du site aussi.
+Seules les monnaies que le site affiche sont publiées : une monnaie décochée dans l'administration disparaît de l'API, une pool retirée du site aussi. Depuis le 22/12/2026 cela vaut pour Lataris et FIZZY : masquée dans l'administration (clé `external` de `site.json`), une pool quitte la liste à la lecture suivante, et les valeurs annoncées qui y sont choisies (`minPayout`) remplacent celles de `external.json`.
 
 Un champ que la pool ne peut pas donner exactement est absent plutôt que deviné :
 
@@ -90,7 +90,9 @@ Bitcoin Core 31.1 et Bitcoin Cash Node 29.1.0 en chaînes privées, Miningcore `
 
 **Outil de vérification de MiningBoard** : appelé directement le 21/12/2026, il répond « 422 Invalid nonce » : il demande un jeton que seule leur page d'inscription donne. Il n'a donc rien vérifié ; la vérification se fait depuis leur page.
 
-**Non essayé** : le correctif des mineurs FIZZY sur le serveur ; les deux algorithmes de FIZZY minés en même temps ; le service `xtrapool-ltr` comme seconde source ; le refus par nginx des deux lignes d'en-têtes ; un arrêt d'une source sur le serveur.
+**Sur le serveur d'Olivier, le 21/12/2026, après la mise à jour** : `fzy-fizzyhash` annonce `"miners":0,"workers":0`, `fzy-randomx` `"miners":1,"workers":1`.
+
+**Non essayé** : les deux algorithmes de FIZZY minés en même temps ; le service `xtrapool-ltr` comme seconde source ; le refus par nginx des deux lignes d'en-têtes ; un arrêt d'une source sur le serveur.
 
 ## Fichiers
 

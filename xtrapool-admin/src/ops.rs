@@ -91,6 +91,21 @@ pub struct Settings {
     /// (`logging.logBaseDirectory` and `logging.logFile`).
     #[serde(default)]
     pub miningcore_log: Option<String>,
+    /// The list of the pools that run beside Miningcore (Lataris, FIZZY), written by the
+    /// installer for the website. Read only; a missing file means no such pool.
+    #[serde(default = "default_external_file")]
+    pub external_file: String,
+    /// The settings of the public API, written by the installer: where each of those
+    /// pools is read on this machine. Read only.
+    #[serde(default = "default_api_settings")]
+    pub api_settings: String,
+}
+
+fn default_external_file() -> String {
+    "/var/www/xtrapool/external.json".into()
+}
+fn default_api_settings() -> String {
+    "/etc/xtrapool/api.json".into()
 }
 
 fn default_coins_file() -> String {
@@ -163,6 +178,44 @@ pub struct State {
     )]
     pub stratum_host: Option<String>,
     pub coins: BTreeMap<String, CoinState>,
+    /// What the operator chose for the pools that run beside Miningcore, by pool id. A
+    /// pool without an entry is shown, with the values the installer wrote.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub external: BTreeMap<String, ExternalChoice>,
+}
+
+/// The operator's choices for one pool that runs beside Miningcore. They only change what
+/// the website and the public API say: the pool itself keeps running as it is.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct ExternalChoice {
+    /// Listed on the website and in the public API.
+    pub shown: bool,
+    /// What the website announces for the payments, in place of the installer's values.
+    #[serde(
+        rename = "payoutEvery",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub payout_every: Option<String>,
+    #[serde(rename = "minPayout", default, skip_serializing_if = "Option::is_none")]
+    pub min_payout: Option<f64>,
+    #[serde(
+        rename = "maturityBlocks",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub maturity_blocks: Option<u64>,
+}
+
+impl Default for ExternalChoice {
+    fn default() -> Self {
+        ExternalChoice {
+            shown: true,
+            payout_every: None,
+            min_payout: None,
+            maturity_blocks: None,
+        }
+    }
 }
 
 impl State {
@@ -200,6 +253,7 @@ pub fn load_state(settings: &Settings, model: &Model) -> Result<State, String> {
             pool_name: settings.default_pool_name.clone(),
             stratum_host: None,
             coins: BTreeMap::new(),
+            external: BTreeMap::new(),
         },
         Err(e) => return Err(format!("lecture de {} : {e}", settings.state_file)),
     };
@@ -276,8 +330,18 @@ pub fn site_json(settings: &Settings, model: &Model, state: &State) -> String {
         "tlsFingerprint": crate::tls::fingerprint(settings),
         "updated": unix_now(),
         "coins": coins,
+        // Pools beside Miningcore: only what the operator changed from the page.
+        "external": state.external,
     });
     serde_json::to_string_pretty(&doc).unwrap_or_default() + "\n"
+}
+
+/// Saves a state that leaves Miningcore's configuration as it is (a choice about a pool
+/// beside Miningcore): the state file, then the website's file. Nothing is restarted.
+pub fn save_site_only(settings: &Settings, model: &Model, wanted: &State) -> Result<(), String> {
+    let state_text = serde_json::to_string_pretty(wanted).unwrap_or_default() + "\n";
+    write_atomic(&settings.state_file, &state_text)
+        .and_then(|_| write_atomic(&settings.site_file, &site_json(settings, model, wanted)))
 }
 
 pub fn config_text(config: &Value) -> String {

@@ -256,9 +256,26 @@
       && Number.isInteger(p.port) && p.port > 0 && p.port < 65536;
   }
 
+  /**
+   * A pool of external.json with what the operator chose for it in the administration
+   * (site.json, "external"): null when the pool is hidden, else the pool with the values
+   * the site is to announce in place of the installer's.
+   */
+  function withChoice(pool, choices) {
+    const c = choices && typeof choices === 'object' && Object.prototype.hasOwnProperty.call(choices, pool.id) ? choices[pool.id] : null;
+    if (!c || typeof c !== 'object') return pool;
+    if (c.shown === false) return null;
+    const out = { ...pool };
+    if (typeof c.payoutEvery === 'string' && /^[a-z0-9 ]{1,40}$/.test(c.payoutEvery)) out.payoutEvery = c.payoutEvery;
+    if (typeof c.minPayout === 'number' && Number.isFinite(c.minPayout) && c.minPayout > 0) out.minPayout = c.minPayout;
+    if (Number.isInteger(c.maturityBlocks) && c.maturityBlocks > 0) out.maturityBlocks = c.maturityBlocks;
+    return out;
+  }
+
   async function loadExternal() {
     const declared = await getJSON('external.json').catch(() => null);
-    const list = declared && Array.isArray(declared.pools) ? declared.pools.filter(validExternal) : [];
+    const list = (declared && Array.isArray(declared.pools) ? declared.pools.filter(validExternal) : [])
+      .map((p) => withChoice(p, S.site.external)).filter(Boolean);
     S.ext = list.filter((p) => !coinByKey(p.id)).slice(0, 8);
     const object = (value) => (value && typeof value === 'object' ? value : null);
     const [answers, services] = await Promise.all([
