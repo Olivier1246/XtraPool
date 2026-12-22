@@ -13,7 +13,7 @@ Choix d'Olivier (21/12/2026) :
 
 Valeurs par défaut des scripts, toutes modifiables par option : port des mineurs 3343, paiement à partir de 1 FZY, relais du conteneur sur le port 8656. Les 10 confirmations avant de créditer un bloc sont fixées par le programme de la pool.
 
-**Tout a été essayé sur le laboratoire, sur une chaîne privée. Rien n'a été essayé sur un conteneur Proxmox, sous systemd, à travers le tunnel, ni sur le réseau principal** : voir « Essayé, non essayé ».
+**Les essais ont été faits sur le laboratoire, sur une chaîne privée.** Depuis, le montage a servi sur le réseau principal chez Olivier (21 et 22/12/2026), où un incident est survenu le 22/12/2026 : voir « Mise à jour vers FIZZY 2.2.0 » et « Essayé, non essayé ».
 
 ## Le chemin d'un mineur
 
@@ -63,7 +63,7 @@ Ce qu'il fait, dans l'ordre :
 1. Installe les paquets (`git`, `build-essential`, `cmake`, `python3`…).
 2. Copie les programmes FIZZY dans `/opt/fizzy/app`, au commit `41c4ea6` (étiquette `v2.2.0`), celui qui a été relu et essayé. Avant le 22/12/2026 : `7f65bb5` (`v2.1.0`).
 3. Compile les deux bibliothèques pour Linux : `libfizzyhash.so` depuis le source du projet, `libfizzyrx.so` avec RandomX v1.2.1 de tevador.
-4. Contrôle, avant de démarrer quoi que ce soit : valeur de référence officielle de RandomX, hachage du bloc d'origine du réseau principal, contrôle d'intégrité du projet, puis l'auto-test du projet (59 contrôles sur une chaîne privée, une quinzaine de secondes). Un de ces contrôles, « 2.1 batch stops at a block with bad work », échoue par hasard environ une fois sur 40 (voir « Essayé, non essayé ») : quand il est le seul à échouer, le script relance l'auto-test, trois essais au plus. Tout autre échec arrête le script au premier essai.
+4. Contrôle, avant de démarrer quoi que ce soit : valeur de référence officielle de RandomX, hachage du bloc d'origine du réseau principal, contrôle d'intégrité du projet, puis l'auto-test du projet (91 contrôles en 2.2.0, 59 en 2.1.0, sur une chaîne privée, une quinzaine de secondes). Un de ces contrôles, « 2.1 batch stops at a block with bad work », échoue par hasard environ une fois sur 40 (voir « Essayé, non essayé ») : quand il est le seul à échouer, le script relance l'auto-test, trois essais au plus. Tout autre échec arrête le script au premier essai.
 5. Crée le compte `fizzy` et le service `fizzy-node`, qui écoute sur `127.0.0.1:8645`.
 
 Le nœud suit la chaîne en interrogeant ses pairs : rien à ouvrir sur la box. Il ne détient aucune clé.
@@ -333,10 +333,10 @@ Constaté sur le réseau principal les 21 et 22/12/2026, d'après les sorties d'
 
 Non essayé :
 
-- **Un conteneur Proxmox, systemd lui-même** (démarrage, redémarrage automatique, arrêt par `systemctl`), `ufw` actif.
+- Au laboratoire : systemd lui-même (démarrage, redémarrage automatique, arrêt par `systemctl`) et `ufw` actif. Chez Olivier les services ont tourné sous systemd, sans que leurs arrêts et redémarrages m'aient été rapportés.
 - **La procédure de mise à jour vers la 2.2.0 sur le réseau principal** : la synchronisation d'un nœud 2.2.0 avec le nœud officiel, et les blocs réels au-delà du 33ᵉ relus par les programmes (les points de contrôle 100 et 120 du code ont seulement été comparés à la liste publiée par le nœud officiel : identiques).
 - Le nœud officiel annonçait la version 2.2.1 le 22/12/2026 ; le dépôt du projet s'arrêtait à l'étiquette `v2.2.0`. Cette 2.2.1 n'a pas été lue.
-- **Le VPS, le tunnel, la passerelle**, Caddy à côté, et `install.sh` en entier avec ces options.
+- Au laboratoire : le VPS, le tunnel, la passerelle, Caddy à côté, et `install.sh` en entier avec ces options (faits par Olivier sur ses machines ; les sorties de ces étapes ne m'ont pas été envoyées).
 - Python 3.12 ; avec Python 3.14, une première installation entière au laboratoire (les scripts y ont été relancés sur une installation faite avec 3.13) ; Debian ; Ubuntu 26.04.
 - Les délais quand le tunnel est coupé (2 s pour le site, 5 s pour les mineurs : réglés, non mesurés).
 - La charge : nombre de mineurs, plusieurs jours de marche, un bloc orphelin, une réorganisation.
