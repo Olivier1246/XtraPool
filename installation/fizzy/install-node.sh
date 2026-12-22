@@ -29,8 +29,11 @@ set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 FIZZY_REPO="https://github.com/brucebogue35-web/FIZZY"
-# Tag v2.1.0, the commit that was read and tried. Another one is not known to this script.
-FIZZY_COMMIT="7f65bb569187b7387695118c30c333b0f0fe5cdb"
+# Tag v2.2.0 (security release of 22/12/2026: new seed addresses, checkpoints at blocks 100
+# and 120, reorganisations limited to 50 blocks). Its changes to the node, the pool, the wallet,
+# the miner and the file check since v2.1.0 were read, and it was tried. Another commit is
+# not known to this script. Tried before: v2.1.0, 7f65bb569187b7387695118c30c333b0f0fe5cdb.
+FIZZY_COMMIT="41c4ea6d4f08126181fa689ac4fbceca84a893bc"
 REVIEWED_COMMIT="$FIZZY_COMMIT"
 RANDOMX_REPO="https://github.com/tevador/RandomX"
 # Tag v1.2.1. With it the 33 first mainnet blocks give the hashes the network published.
@@ -53,7 +56,7 @@ usage() {
 Usage: install-node.sh [options]          (as root)
 
   --ref COMMIT       FIZZY commit to install, 40 hexadecimal characters
-                     (default: the one this script was tried with, tag v2.1.0).
+                     (default: the one this script was tried with, tag v2.2.0).
                      Any other commit has NOT been read: its self-test still runs.
   --listen ADDRESS   Address the node listens on (default 127.0.0.1: only programs of
                      this machine reach it, which is all the pool needs). The node's port
@@ -343,7 +346,7 @@ fi
 say "Terminé"
 info "Suivre le nœud   : journalctl -u fizzy-node -f"
 info "État du nœud     : curl -s $LOCAL/info"
-info "La hauteur doit rejoindre celle du réseau : curl -s http://118.82.235.248:8645/tip"
+info "La hauteur doit rejoindre celle du réseau : curl -s http://fizzycoin-cpu.ddns.net:8645/tip"
 if [ "$NODE_HOST" != 127.0.0.1 ]; then
     info "ATTENTION : le nœud écoute sur $NODE_HOST sans identifiant. Limiter le port $NODE_PORT par le pare-feu."
 fi

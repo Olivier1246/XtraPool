@@ -45,7 +45,7 @@ Usage: install-wallet.sh [--import FILE]          (as root)
                   instead of creating one. It must be encrypted; its password is asked
   -h, --help      This help
 
-The password is asked on the terminal (8 characters at least, the rule of the FIZZY
+The password is asked on the terminal (10 characters at least for a new wallet, the rule of the FIZZY
 wallet), or read from the FIZZY_WALLET_PASSWORD environment variable.
 EOF
 }
@@ -105,7 +105,13 @@ ask_password() {   # $1: 1 = ask twice (new password)
             [ "$PASSWORD" = "$AGAIN" ] || die "les deux saisies diffèrent. Rien n'a été créé."
         fi
     fi
-    [ "${#PASSWORD}" -ge 8 ] || die "mot de passe trop court : 8 caractères au moins."
+    # FIZZY 2.2.0 asks 10 characters for a new wallet (8 before). A wallet made earlier keeps
+    # its password: only the creation is held to the new length.
+    if [ "$1" -eq 1 ]; then
+        [ "${#PASSWORD}" -ge 10 ] || die "mot de passe trop court : 10 caractères au moins pour un nouveau portefeuille."
+    else
+        [ "${#PASSWORD}" -ge 8 ] || die "mot de passe trop court : 8 caractères au moins."
+    fi
     case "$PASSWORD" in *$'\n'*|*$'\r'*) die "le mot de passe ne peut pas contenir de retour à la ligne." ;; esac
 }
 

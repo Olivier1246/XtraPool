@@ -1,6 +1,6 @@
 # Installer FIZZY (FZY) : nœud, portefeuille de la pool, pool sur XtraPool
 
-État au 21/12/2026. Trois scripts pour la machine du nœud, et deux options du script d'installation de la pool pour le serveur. Étude préalable : `Etude_Fizzy.md`.
+État au 22/12/2026 (FIZZY 2.2.0 ; première version du 21/12/2026 pour FIZZY 2.1.0). Trois scripts pour la machine du nœud, et deux options du script d'installation de la pool pour le serveur. Étude préalable : `Etude_Fizzy.md`.
 
 Choix d'Olivier (21/12/2026) :
 
@@ -13,7 +13,7 @@ Choix d'Olivier (21/12/2026) :
 
 Valeurs par défaut des scripts, toutes modifiables par option : port des mineurs 3343, paiement à partir de 1 FZY, relais du conteneur sur le port 8656. Les 10 confirmations avant de créditer un bloc sont fixées par le programme de la pool.
 
-**Tout a été essayé sur le laboratoire, sur une chaîne privée. Rien n'a été essayé sur un conteneur Proxmox, sous systemd, à travers le tunnel, ni sur le réseau principal** : voir « Essayé, non essayé ».
+**Les essais ont été faits sur le laboratoire, sur une chaîne privée.** Depuis, le montage a servi sur le réseau principal chez Olivier (21 et 22/12/2026), où un incident est survenu le 22/12/2026 : voir « Mise à jour vers FIZZY 2.2.0 » et « Essayé, non essayé ».
 
 ## Le chemin d'un mineur
 
@@ -61,9 +61,9 @@ chmod +x install-node.sh install-wallet.sh install-pool.sh
 Ce qu'il fait, dans l'ordre :
 
 1. Installe les paquets (`git`, `build-essential`, `cmake`, `python3`…).
-2. Copie les programmes FIZZY dans `/opt/fizzy/app`, au commit `7f65bb5` (étiquette `v2.1.0`), celui qui a été relu et essayé.
+2. Copie les programmes FIZZY dans `/opt/fizzy/app`, au commit `41c4ea6` (étiquette `v2.2.0`), celui qui a été relu et essayé. Avant le 22/12/2026 : `7f65bb5` (`v2.1.0`).
 3. Compile les deux bibliothèques pour Linux : `libfizzyhash.so` depuis le source du projet, `libfizzyrx.so` avec RandomX v1.2.1 de tevador.
-4. Contrôle, avant de démarrer quoi que ce soit : valeur de référence officielle de RandomX, hachage du bloc d'origine du réseau principal, contrôle d'intégrité du projet, puis l'auto-test du projet (59 contrôles sur une chaîne privée, une quinzaine de secondes). Un de ces contrôles, « 2.1 batch stops at a block with bad work », échoue par hasard environ une fois sur 40 (voir « Essayé, non essayé ») : quand il est le seul à échouer, le script relance l'auto-test, trois essais au plus. Tout autre échec arrête le script au premier essai.
+4. Contrôle, avant de démarrer quoi que ce soit : valeur de référence officielle de RandomX, hachage du bloc d'origine du réseau principal, contrôle d'intégrité du projet, puis l'auto-test du projet (91 contrôles en 2.2.0, 59 en 2.1.0, sur une chaîne privée, une quinzaine de secondes). Un de ces contrôles, « 2.1 batch stops at a block with bad work », échoue par hasard environ une fois sur 40 (voir « Essayé, non essayé ») : quand il est le seul à échouer, le script relance l'auto-test, trois essais au plus. Tout autre échec arrête le script au premier essai.
 5. Crée le compte `fizzy` et le service `fizzy-node`, qui écoute sur `127.0.0.1:8645`.
 
 Le nœud suit la chaîne en interrogeant ses pairs : rien à ouvrir sur la box. Il ne détient aucune clé.
@@ -72,10 +72,11 @@ Contrôle de la synchronisation :
 
 ```bash
 curl -s http://127.0.0.1:8645/info
-curl -s http://118.82.235.248:8645/tip
+curl -s http://127.0.0.1:8645/tip
+curl -s http://fizzycoin-cpu.ddns.net:8645/tip
 ```
 
-La hauteur (`height`) de la première réponse doit rejoindre celle de la seconde, qui vient du nœud officiel. Attendre ce point avant l'étape 4.
+La hauteur (`height`) de la première réponse doit rejoindre celle de la troisième, qui vient du nœud officiel, et les deux dernières réponses doivent donner **le même `hash`**. Une même hauteur avec un autre `hash`, ou `"peers": []` dans la première réponse, veut dire que le nœud est seul sur sa propre chaîne (voir « Mise à jour vers FIZZY 2.2.0 »). L'adresse du nœud officiel a changé le 22/12/2026 ; l'ancienne était `118.82.235.248`. Attendre ce point avant l'étape 4.
 
 ## 3. Le portefeuille de la pool : `install-wallet.sh`
 
@@ -83,7 +84,7 @@ La hauteur (`height`) de la première réponse doit rejoindre celle de la second
 ./install-wallet.sh
 ```
 
-Il demande le mot de passe deux fois (8 caractères au moins), puis :
+Il demande le mot de passe deux fois (10 caractères au moins depuis FIZZY 2.2.0 ; un portefeuille créé avant garde le sien), puis :
 
 | Fichier | Contenu | Droits |
 | --- | --- | --- |
@@ -181,7 +182,111 @@ Nom de machine : lettres, chiffres, `_ . -`. Un espace ressort codé (`bureau%20
 
 À sauvegarder régulièrement : `/var/lib/fizzy-pool/state/pool_state.json`. C'est le seul registre de ce qui est dû aux mineurs.
 
-Un commit autre que `7f65bb5` n'a pas été relu. Le script le signale et ne le met en service que si tous les contrôles réussissent, mais ces contrôles ne remplacent pas une relecture.
+Un commit autre que `41c4ea6` n'a pas été relu. Le script le signale et ne le met en service que si tous les contrôles réussissent, mais ces contrôles ne remplacent pas une relecture.
+
+## Mise à jour vers FIZZY 2.2.0 (22/12/2026)
+
+### Ce qui s'est passé
+
+Le projet a déplacé son nœud de départ le 22/12/2026 (versions 2.1.1 puis 2.2.0). La version 2.1.0 ne connaît que l'ancienne adresse : le nœud du conteneur s'est retrouvé sans pair et la pool a continué de miner seule, sur sa propre suite de blocs.
+
+Constaté le 22/12/2026 vers 16 h UTC :
+
+| | Nœud du conteneur (par `https://xtrapool.net/fizzy/node`) | Nœud officiel (`fizzycoin-cpu.ddns.net:8645`) |
+| --- | --- | --- |
+| Version | 2.1.0 | 2.2.1 |
+| Hauteur | 91 | 145 |
+| Pairs | aucun | — |
+| Bloc 35 | le même des deux côtés | |
+| Blocs 77 à 91 | absents de la chaîne officielle | |
+| Travail cumulé | 498 562 397 | 541 213 346 |
+
+Le point exact de séparation, entre les blocs 36 et 77, n'a pas été lu (le relais ne publie pas la liste des blocs du nœud).
+
+| Compte | Registre de la pool | Chaîne officielle |
+| --- | --- | --- |
+| Payé au mineur `FZYc8d7…6260` | 1 976,09 FZY | 814,96 FZY reçus |
+| En attente | 494,67 FZY | — |
+| Portefeuille de la pool `FZYab31…c294` | — | 358,15 FZY, 16 paiements émis |
+
+Les blocs minés après la séparation, et les paiements faits dessus, n'existent que sur la chaîne isolée. Sur la chaîne officielle, il y a 1 173,11 FZY en tout sur les deux adresses.
+
+### Ce que change la 2.2.0
+
+Lu dans le code (nœud, pool, portefeuille, mineur, contrôle d'intégrité, paramètres) :
+
+| Sujet | Changement |
+| --- | --- |
+| Nœuds de départ | `fizzycoin-cpu.ddns.net:8645` et `118.82.143.142:8645` |
+| Points de contrôle | Les blocs 100 et 120 de la chaîne officielle sont inscrits dans le code : une chaîne qui en diffère est refusée |
+| Réorganisation | 50 blocs au plus (2 000 avant). Au-delà, le pair est écarté une heure |
+| Paiements | Après une réorganisation, les transferts des blocs remplacés retournent en file d'attente (2.1.1) |
+| Pool | Une adresse IP qui envoie 30 fausses parts en 5 minutes est bloquée 15 minutes ; `/pool/unlock` se verrouille 5 minutes après 5 mots de passe faux |
+| Portefeuille | 10 caractères au moins pour un nouveau mot de passe |
+| Contrôle d'intégrité | Une signature invalide fait échouer le contrôle ; il dit si le signataire est l'adresse officielle |
+| Règles de la chaîne, bloc d'origine, frais de 2 % | Inchangés |
+
+Deux conséquences pour ce montage :
+
+- La pool voit tous les mineurs sous l'adresse 127.0.0.1 (le relais du conteneur). Le blocage des fausses parts ne s'applique donc à personne, et ne peut pas non plus bloquer tous les mineurs d'un coup. La limite par adresse reste celle du VPS.
+- **Un nœud resté sur une chaîne isolée ne doit pas être mis à jour en gardant sa chaîne** : si l'écart dépasse 50 blocs, la 2.2.0 refuse de rejoindre la chaîne officielle ; et à la hauteur 100, elle refuse ses propres blocs. D'où le point 2 ci-dessous.
+
+### Procédure
+
+Rien à faire sur le VPS ni sur la passerelle. Dans le conteneur, en `root` :
+
+1. **Arrêter le mineur** sous Windows, puis la pool et le nœud :
+
+```bash
+systemctl stop fizzy-pool
+systemctl stop fizzy-node
+```
+
+2. **Mettre de côté** la chaîne isolée et le registre de la pool :
+
+```bash
+mkdir -p /root/fizzy-avant-2.2.0
+grep -o 'FZY[0-9a-f]\{40\}' /var/lib/fizzy-pool/state/pool_state.json | sort | uniq -c
+mv /var/lib/fizzy/chain/chain.jsonl /root/fizzy-avant-2.2.0/
+mv /var/lib/fizzy-pool/state/pool_state.json /root/fizzy-avant-2.2.0/
+```
+
+La ligne `grep` liste les adresses du registre. Le registre n'est à mettre de côté que si elle ne montre que l'adresse de la pool, la vôtre et celle de l'auteur du projet : avec un autre mineur dedans, le garder (dernière ligne à ne pas lancer) et me le dire.
+
+3. **Mettre à jour le nœud** avec le nouveau `install-node.sh` (copié depuis votre dossier `fizzy`) :
+
+```bash
+./install-node.sh
+```
+
+Il passe les programmes à la 2.2.0, refait les contrôles (91 contrôles du projet) et redémarre le nœud, qui retélécharge la chaîne officielle.
+
+4. **Contrôler la chaîne** : même `height` et même `hash` des deux côtés.
+
+```bash
+curl -s http://127.0.0.1:8645/tip
+curl -s http://fizzycoin-cpu.ddns.net:8645/tip
+curl -s http://127.0.0.1:8645/info
+```
+
+La troisième réponse doit donner `"version": "2.2.0"` et au moins un pair dans `peers`.
+
+5. **Redémarrer la pool**, seulement après le point 4 :
+
+```bash
+systemctl start fizzy-pool
+curl -s http://127.0.0.1:8655/pool/stats
+```
+
+Attendu : `"version": "2.2.0"`, `"payouts": true`, compteurs à zéro.
+
+6. Relancer le mineur.
+
+Si le registre est gardé (point 2) : les blocs en attente sont comparés à la chaîne et passent à « orphaned » ; les blocs déjà payés restent affichés comme payés, bien que ces paiements n'existent pas sur la chaîne officielle. Rien n'est payé à tort (essayé au laboratoire).
+
+Les 358,15 FZY du portefeuille de la pool sur la chaîne officielle ne sont dus à personne d'après un registre neuf : ils restent dans le portefeuille.
+
+Le mineur Windows 2.1.0 continue de fonctionner avec la pool en 2.2.0 : entre les deux versions, `fizzy_miner.py` ne diffère que par un texte d'aide.
 
 ## Ce que cette pool ne fait pas
 
@@ -202,6 +307,12 @@ Essayé le 21/12/2026 sur le laboratoire (Ubuntu 24.04, Python 3.13.18, nginx 1.
 | Le contrôle « 2.1 batch stops at a block with bad work » de l'auto-test | Échec vu le 21/12/2026 au premier lancement réel (conteneur, Python 3.14.4), les 58 autres réussis. Cause lue dans `test_all.py` et mesurée : le test inverse un bit du nonce d'un bloc miné à la difficulté 20 et attend un refus, or l'en-tête modifié satisfait encore la cible 99 fois sur 4 000 (Python 3.13) et 111 fois sur 4 000 (Python 3.14), soit environ une fois sur 40. Le nœud a alors raison d'accepter le bloc. Sans rapport avec la version de Python |
 | La relance de l'auto-test dans `install-node.sh` (boucle du script jouée seule, auto-test remplacé par une doublure) | Réussite directe : un seul lancement ; ce contrôle seul en échec une ou deux fois : relance puis suite ; trois fois : arrêt ; un autre contrôle en échec, les deux à la fois, ou un arrêt sans résultat : arrêt au premier essai |
 | Les 33 premiers blocs réels du réseau principal relus par les programmes installés | Tous acceptés, même dernier bloc que le nœud officiel |
+| Passage de FIZZY 2.1.0 à 2.2.0 (22/12/2026) : `install-node.sh --ref`, puis sans option une fois le script mis à jour | Bibliothèques recompilées, 91 contrôles du projet réussis, signataire officiel reconnu ; portefeuille existant ouvert ; pool 2.2.0 démarrée avec l'ancien registre, paiements actifs |
+| Pool 2.2.0 par le port des mineurs, deux adresses, les deux algorithmes | Parts acceptées, blocs trouvés, paiements automatiques ; `/pool/unlock`, `/addpeer`, `/info`, `/netpeers` : 404 par les deux relais |
+| Chaîne privée du laboratoire arrivée à la hauteur 100 sous la 2.2.0 | Bloc refusé : « checkpoint mismatch at height 100 ». Le laboratoire doit donc rester sous 100 blocs avec cette version |
+| Chaîne mise de côté, ancien registre gardé | La pool repart ; rien n'est payé à tort |
+| Chaîne et registre mis de côté | La pool repart à zéro, paiements actifs, nouveaux blocs en attente |
+| `install-wallet.sh`, nouveau portefeuille avec 9 puis 10 caractères | Refusé ; créé. L'ancien portefeuille remis en place s'ouvre toujours |
 | `--ref` vers un commit sans programme de pool | Refusé avant tout changement |
 | `--ref` vers un commit qui échoue aux contrôles | Programmes d'avant remis, fichiers identiques |
 | `install-wallet.sh` : création, relance, fichier du mot de passe faux, `--import`, refus | Conformes ; le compte du nœud ne peut lire ni le portefeuille ni le mot de passe |
@@ -218,12 +329,14 @@ Essayé le 21/12/2026 sur le laboratoire (Ubuntu 24.04, Python 3.13.18, nginx 1.
 | Site : `outils-labo/ui_fizzy_check.py`, Chrome sans affichage | 38 contrôles réussis, aucune erreur de console ; captures regardées |
 | Pool arrêtée | Accueil « statistics unavailable », page gardant la commande, reste du site intact |
 
+Constaté sur le réseau principal les 21 et 22/12/2026, d'après les sorties d'Olivier et les relais du site : un mineur Windows (paquet 2.1.0) connecté par `http://xtrapool.net:3343`, parts acceptées, blocs trouvés à partir du bloc 35, et 16 paiements émis par le portefeuille de la pool sur la chaîne officielle (814,96 FZY reçus par le mineur). Tout le trajet VPS, tunnel, passerelle, conteneur a donc servi, sous systemd, avec Python 3.14.4.
+
 Non essayé :
 
-- **Un conteneur Proxmox, systemd lui-même** (démarrage, redémarrage automatique, arrêt par `systemctl`), `ufw` actif.
-- **Le réseau principal** : la synchronisation avec le nœud officiel, un bloc, un paiement réels.
-- **Le VPS, le tunnel, la passerelle**, Caddy à côté, et `install.sh` en entier avec ces options.
-- **Un mineur Windows** vers cette pool.
+- Au laboratoire : systemd lui-même (démarrage, redémarrage automatique, arrêt par `systemctl`) et `ufw` actif. Chez Olivier les services ont tourné sous systemd, sans que leurs arrêts et redémarrages m'aient été rapportés.
+- **La procédure de mise à jour vers la 2.2.0 sur le réseau principal** : la synchronisation d'un nœud 2.2.0 avec le nœud officiel, et les blocs réels au-delà du 33ᵉ relus par les programmes (les points de contrôle 100 et 120 du code ont seulement été comparés à la liste publiée par le nœud officiel : identiques).
+- Le nœud officiel annonçait la version 2.2.1 le 22/12/2026 ; le dépôt du projet s'arrêtait à l'étiquette `v2.2.0`. Cette 2.2.1 n'a pas été lue.
+- Au laboratoire : le VPS, le tunnel, la passerelle, Caddy à côté, et `install.sh` en entier avec ces options (faits par Olivier sur ses machines ; les sorties de ces étapes ne m'ont pas été envoyées).
 - Python 3.12 ; avec Python 3.14, une première installation entière au laboratoire (les scripts y ont été relancés sur une installation faite avec 3.13) ; Debian ; Ubuntu 26.04.
 - Les délais quand le tunnel est coupé (2 s pour le site, 5 s pour les mineurs : réglés, non mesurés).
 - La charge : nombre de mineurs, plusieurs jours de marche, un bloc orphelin, une réorganisation.
