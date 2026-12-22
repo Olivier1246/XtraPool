@@ -306,15 +306,10 @@ async fn refresh(
 
     let result = miningcore_group(settings, &site, &ctx).await;
     settle(groups, "miningcore", result, at, failing);
-    let listed: Vec<&Value> = external
-        .get("pools")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .take(16)
-        .collect();
+    // A pool the operator hid in the administration is left out like one taken off the list.
+    let listed = model::chosen_pools(&external, &site);
     let mut keys = BTreeSet::from(["miningcore".to_string()]);
-    for ext in listed {
+    for ext in &listed {
         let Some(id) = ext.get("id").and_then(Value::as_str) else {
             continue;
         };

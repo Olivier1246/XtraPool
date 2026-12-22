@@ -452,6 +452,31 @@ pub async fn service_status(settings: &Settings) -> Option<ServiceStatus> {
         .then(|| parse_service_status(&String::from_utf8_lossy(&output.stdout)))
 }
 
+/// Asks systemd for the state of any unit of this machine. Reading a unit's state needs
+/// no privilege. `None` when systemctl does not answer or does not know the unit.
+pub async fn unit_status(unit: &str) -> Option<ServiceStatus> {
+    let mut command = tokio::process::Command::new("systemctl");
+    command
+        .args([
+            "show",
+            unit,
+            "--property=LoadState,ActiveState,SubState,ActiveEnterTimestamp,MemoryCurrent",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(5), command.output())
+        .await
+        .ok()?
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    // systemd answers for a unit it has never heard of, with "LoadState=not-found".
+    let known = !text
+        .lines()
+        .any(|line| line.trim() == "LoadState=not-found");
+    (output.status.success() && known).then(|| parse_service_status(&text))
+}
+
 pub fn memory_text(bytes: u64) -> String {
     let mib = bytes as f64 / (1024.0 * 1024.0);
     if mib >= 1024.0 {

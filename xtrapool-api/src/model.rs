@@ -89,6 +89,65 @@ pub fn host_name(s: &str) -> Option<&str> {
     ok.then_some(s)
 }
 
+/// The pools of external.json to publish, with what the operator chose for each in the
+/// administration (`external` of site.json): a hidden pool is left out, and the values the
+/// site is to announce replace the installer's. A choice that is not well formed changes
+/// nothing.
+pub fn chosen_pools(external: &Value, site: &Value) -> Vec<Value> {
+    let choices = site.get("external").and_then(Value::as_object);
+    external
+        .get("pools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(16)
+        .filter_map(|pool| {
+            let choice = pool
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| choices?.get(id))
+                .and_then(Value::as_object);
+            let Some(choice) = choice else {
+                return Some(pool.clone());
+            };
+            if choice.get("shown") == Some(&Value::Bool(false)) {
+                return None;
+            }
+            let mut out = pool.clone();
+            let Some(fields) = out.as_object_mut() else {
+                return Some(pool.clone());
+            };
+            if let Some(every) = choice
+                .get("payoutEvery")
+                .and_then(Value::as_str)
+                .filter(|t| {
+                    !t.is_empty()
+                        && t.len() <= 40
+                        && t.chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == ' ')
+                })
+            {
+                fields.insert("payoutEvery".into(), json!(every));
+            }
+            if let Some(minimum) = choice
+                .get("minPayout")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && *v > 0.0)
+            {
+                fields.insert("minPayout".into(), json!(minimum));
+            }
+            if let Some(blocks) = choice
+                .get("maturityBlocks")
+                .and_then(Value::as_u64)
+                .filter(|v| *v > 0)
+            {
+                fields.insert("maturityBlocks".into(), json!(blocks));
+            }
+            Some(out)
+        })
+        .collect()
+}
+
 /// A path of the site, as external.json gives them: "/lataris/miner/".
 fn site_path(value: Option<&Value>) -> Option<&str> {
     let s = text(value);
@@ -957,6 +1016,52 @@ mod tests {
         assert_eq!(empty["pool"]["miners"], 0);
         assert_eq!(empty["pool"]["blocks_24h"], 0);
         assert!(empty["pool"].get("last_block_at").is_none());
+    }
+
+    #[test]
+    fn the_operators_choices_hide_a_pool_or_change_what_it_announces() {
+        let external = json!({ "pools": [
+            { "id": "lataris", "symbol": "LTR", "minPayout": 10, "payoutEvery": "once a day" },
+            { "id": "fizzy", "symbol": "FZY" },
+            "odd"
+        ] });
+        let ids = |pools: &[Value]| -> Vec<String> {
+            pools
+                .iter()
+                .filter_map(|p| p.get("id").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        };
+        // Without choices, or with a site.json of an earlier version: the list as it is.
+        for site in [
+            json!({}),
+            json!({ "external": {} }),
+            json!({ "external": "no" }),
+            Value::Null,
+        ] {
+            let pools = chosen_pools(&external, &site);
+            assert_eq!(ids(&pools), ["lataris", "fizzy"], "{site}");
+            assert_eq!(pools[0]["minPayout"], 10);
+        }
+        let site = json!({ "external": {
+            "lataris": { "shown": true, "minPayout": 25.5, "payoutEvery": "twice a day", "maturityBlocks": 1200 },
+            "fizzy": { "shown": false }
+        } });
+        let pools = chosen_pools(&external, &site);
+        assert_eq!(ids(&pools), ["lataris"]);
+        assert_eq!(pools[0]["minPayout"], 25.5);
+        assert_eq!(pools[0]["payoutEvery"], "twice a day");
+        assert_eq!(pools[0]["maturityBlocks"], 1200);
+        assert_eq!(pools[0]["symbol"], "LTR");
+        // A choice that is not well formed changes nothing; only an explicit false hides.
+        let odd = json!({ "external": {
+            "lataris": { "shown": "false", "minPayout": -1, "payoutEvery": "<b>", "maturityBlocks": 0 },
+            "fizzy": { "shown": 0 }
+        } });
+        let pools = chosen_pools(&external, &odd);
+        assert_eq!(ids(&pools), ["lataris", "fizzy"]);
+        assert_eq!(pools[0]["minPayout"], 10);
+        assert_eq!(pools[0]["payoutEvery"], "once a day");
+        assert!(pools[0].get("maturityBlocks").is_none());
     }
 
     #[test]

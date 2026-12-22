@@ -9,6 +9,7 @@
 
 mod coins;
 mod define;
+mod external;
 mod kaspa;
 mod live;
 mod nodes;
@@ -20,14 +21,14 @@ mod zecnero;
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
-use axum::extract::{Form, Query, Request, State as AxumState};
+use axum::extract::{Form, Path, Query, Request, State as AxumState};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use nodes::Family;
-use ops::{DrainInfo, Outcome, Settings, State};
+use ops::{DrainInfo, ExternalChoice, Outcome, Settings, State};
 use rules::{next_state, CoinState, Model};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -129,11 +130,13 @@ button.warn{background:transparent;color:var(--warn);border-color:var(--warn)} b
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(12rem,1fr));gap:.9rem}
 .tile,.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1rem 1.15rem}
 .tile{display:flex;flex-direction:column;gap:.15rem} .tile .label{color:var(--muted);font-size:.85rem} .tile .value{font-size:1.3rem;font-weight:700} .tile .value.num{font-size:1.75rem;line-height:1.2}
+.kv tbody th{font-weight:400;color:var(--muted);width:46%}
 .card>h2:first-child{margin-top:0} .card table{background:transparent;border:0;border-radius:0} .card th:first-child,.card td:first-child{padding-left:0}
 .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(19rem,1fr));gap:1.1rem;align-items:start} .cols>*{min-width:0}
 .grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:.9rem}
 .coin{display:flex;align-items:center;gap:.65rem} .coin small{display:block;color:var(--muted);font-weight:400;font-size:.78rem}
 .badge{width:2rem;height:2rem;border-radius:50%;flex:none;display:inline-flex;align-items:center;justify-content:center;font-size:.6rem;font-weight:800;background:#8fa3ba;color:#0b1420}
+.tag{display:inline-block;border:1px solid var(--field);border-radius:999px;padding:0 .5rem;font-size:.72rem;color:var(--muted);font-weight:600;white-space:nowrap}
 .badge.k-bitcoin{background:#f7931a;color:#1a1205} .badge.k-litecoin{background:#5b84c4;color:#08111f} .badge.k-dogecoin{background:#d9bd4a;color:#1c1703} .badge.k-monero{background:#ff7a33;color:#1f0c02} .badge.k-ravencoin{background:#7d8ff5;color:#0a0d24} .badge.k-kaspa{background:#4fd1b5;color:#04201a} .badge.k-zcash{background:#f4c542;color:#1d1602}
 .badge.c0{background:#e58fb0;color:#2a0916} .badge.c1{background:#9ad17a;color:#0e2105} .badge.c2{background:#c8a2f0;color:#1d0b33} .badge.c3{background:#f0a45d;color:#261203} .badge.c4{background:#7cc7e8;color:#06202c} .badge.c5{background:#d6d06a;color:#211f03}
 h1 .badge{width:2.75rem;height:2.75rem;font-size:.75rem;vertical-align:middle;margin-right:.5rem}
@@ -589,6 +592,8 @@ async fn dashboard(
         .unwrap_or(false);
     let no_coin = view.model.pools.is_empty();
 
+    // The pools that run beside Miningcore are asked while the rest is read.
+    let ext_readings = read_external(&app.settings);
     // Every reading at once: the page must not wait for them one after the other.
     let (served, ledger, control) = tokio::join!(
         live::pools(&app.settings),
@@ -757,6 +762,63 @@ async fn dashboard(
         ));
     }
 
+    // The pools beside Miningcore, in the same list: what their own programs answer. The
+    // box only shows or hides them on the website; this service cannot stop them.
+    let ext_readings = collect_external(ext_readings).await;
+    let mut ext_miners = 0u64;
+    for (pool, reading) in &ext_readings {
+        let line = external::summary(pool, reading);
+        ext_miners += line.miners;
+        let shown = view.state.external.get(&pool.id).is_none_or(|c| c.shown);
+        let (word, place) = match pool.kind {
+            external::Kind::Ltr => ("La pool répond", "ltr-pool, sur ce serveur"),
+            external::Kind::Fizzy => ("Le relais répond", "pool du projet, sur une autre machine"),
+        };
+        let node = match &reading.stats {
+            Ok(_) => format!(
+                r#"<span class="ok-t">{word}</span><div class="muted num">hauteur {}</div>"#,
+                live::count_text(line.height)
+            ),
+            Err(e) => {
+                alerts.push(format!(
+                    "{} : la pool ne répond pas ({}).",
+                    esc(&pool.label),
+                    esc(e)
+                ));
+                format!(
+                    r#"<span class="bad-t">Ne répond pas</span><div class="muted">{}</div>"#,
+                    esc(e)
+                )
+            }
+        };
+        let live_cells = if line.answers {
+            format!(
+                r#"<td class="num">{}</td><td class="num">{}</td>"#,
+                line.miners,
+                esc(&line.power)
+            )
+        } else {
+            r#"<td class="muted">—</td><td class="muted">—</td>"#.to_string()
+        };
+        let due = match &line.due {
+            Some(text) => format!(r#"<td class="num">{}</td>"#, esc(text)),
+            None if line.answers => {
+                r#"<td class="muted">se lit dans le conteneur</td>"#.to_string()
+            }
+            None => r#"<td class="muted">—</td>"#.to_string(),
+        };
+        rows.push_str(&format!(
+            r#"<tr><td><input type="checkbox" name="ext_{id}" value="on" aria-label="{label} affichée sur le site"{checked}></td>
+<th scope="row"><div class="coin">{badge}<div>{label} <span class="tag">à côté de Miningcore</span><small>{place}</small></div></div></th>
+<td>{node}</td>{live_cells}{due}<td><span class="muted">—</span></td><td><a href="/admin/external/{id}">Voir</a></td></tr>"#,
+            id = esc(&pool.id),
+            label = esc(&pool.label),
+            checked = if shown { " checked" } else { "" },
+            badge = badge(&pool.id, &pool.symbol),
+        ));
+    }
+    total_miners += ext_miners;
+
     // Pool wallets: what each can spend now, against what the pool owes.
     let mut wallet_rows = String::new();
     for (coin, answer) in &balances {
@@ -867,15 +929,26 @@ async fn dashboard(
 <p class="muted">Lu auprès du portefeuille de chaque monnaie, sans rien signer ni envoyer.</p>"#
         )
     };
-    let coins_table = if view.model.coins.is_empty() {
+    let ext_note = if ext_readings.is_empty() {
+        ""
+    } else {
+        r#"<p class="muted">Pour les pools à côté de Miningcore, la case ne fait qu'afficher ou masquer la pool sur le site et dans l'API publique : le port des mineurs reste ouvert et la pool continue de tourner. Leurs frais et leurs paiements ne se règlent pas ici.</p>"#
+    };
+    let ext_marker = if ext_readings.is_empty() {
+        ""
+    } else {
+        r#"<input type="hidden" name="ext_present" value="1">"#
+    };
+    let coins_table = if view.model.coins.is_empty() && ext_readings.is_empty() {
         String::new()
     } else {
         format!(
             r#"<section><div class="row" style="justify-content:space-between"><h2 style="margin:0">Monnaies</h2>
 <span class="muted">Décocher une monnaie la retire du site et arrête son minage ; ce qui est dû continue d'être payé.</span></div>
 <form method="post" action="/admin/preview"><input type="hidden" name="csrf" value="{csrf}">
-<input type="hidden" name="pool_name" value="{name}"><input type="hidden" name="stratum_host" value="{host}">
-<div class="scroll" style="margin-top:.75rem"><table style="min-width:54rem"><thead><tr><th scope="col">Active</th><th scope="col">Monnaie</th><th scope="col">Nœud, vu par Miningcore</th><th scope="col">Mineurs</th><th scope="col">Puissance</th><th scope="col">Dû aux mineurs</th><th scope="col">Chiffré</th><th scope="col"><br></th></tr></thead><tbody>{rows}</tbody></table></div>
+<input type="hidden" name="pool_name" value="{name}"><input type="hidden" name="stratum_host" value="{host}">{ext_marker}
+<div class="scroll" style="margin-top:.75rem"><table style="min-width:54rem"><thead><tr><th scope="col">Active</th><th scope="col">Monnaie</th><th scope="col">Nœud ou pool</th><th scope="col">Mineurs</th><th scope="col">Puissance</th><th scope="col">Dû aux mineurs</th><th scope="col">Chiffré</th><th scope="col"><br></th></tr></thead><tbody>{rows}</tbody></table></div>
+{ext_note}
 <p><button type="submit" class="ghost">Vérifier les changements</button></p></form></section>"#,
             csrf = esc(&csrf),
             name = esc(&view.state.pool_name),
@@ -893,7 +966,7 @@ async fn dashboard(
 <section class="tiles" aria-label="État général">
 <div class="tile"><span class="label">Miningcore</span>{core_tile}<a href="/admin/miningcore">État et journal</a></div>
 <div class="tile"><span class="label">Paiements</span>{pay_tile}<a href="/admin/miningcore#paiements">Suspendre ou reprendre</a></div>
-<div class="tile"><span class="label">Mineurs connectés</span><div class="value num">{total_miners}</div><span class="muted">sur {coin_count} monnaie(s), {pool_count} pool(s)</span></div>
+<div class="tile"><span class="label">Mineurs connectés</span><div class="value num">{total_miners}</div><span class="muted">sur {coin_count} monnaie(s), {pool_count} pool(s){ext_tile}</span></div>
 <div class="tile"><span class="label">Blocs en attente</span><div class="value num">{total_pending}</div><span class="muted">à créditer après leurs confirmations</span></div>
 </section>
 {alerts_html}
@@ -903,6 +976,11 @@ async fn dashboard(
         clock = utc_clock(),
         again = if fixed { "?fixe=1" } else { "" },
         csrf = esc(&csrf),
+        ext_tile = if ext_readings.is_empty() {
+            String::new()
+        } else {
+            format!(" · dont {ext_miners} sur les pools à côté de Miningcore")
+        },
         coin_count = view.model.coins.len(),
         pool_count = view.model.pools.len(),
     );
@@ -1013,10 +1091,24 @@ async fn wanted_state(
     if !coins.is_empty() && !coins.values().any(|s| *s == CoinState::On) {
         return Err("Au moins une monnaie doit rester active.".into());
     }
+    // The pools beside Miningcore: only a form that lists them can show or hide one.
+    let mut external = view.state.external.clone();
+    if form.get("ext_present").is_some_and(|v| v == "1") {
+        for pool in external::declared(&app.settings) {
+            let ticked = form
+                .get(&format!("ext_{}", pool.id))
+                .is_some_and(|v| v == "on");
+            if ticked != external.get(&pool.id).is_none_or(|c| c.shown) {
+                external.entry(pool.id).or_default().shown = ticked;
+            }
+        }
+        external.retain(|_, choice| *choice != ExternalChoice::default());
+    }
     Ok(State {
         pool_name: name,
         stratum_host,
         coins,
+        external,
     })
 }
 
@@ -1071,6 +1163,24 @@ fn changes(app: &App, view: &View, wanted: &State) -> Vec<String> {
                 esc(&app.settings.label(&view.model, coin)),
                 before.label_fr(),
                 after.label_fr()
+            ));
+        }
+    }
+    for pool in external::declared(&app.settings) {
+        let shown = |state: &State| state.external.get(&pool.id).is_none_or(|c| c.shown);
+        let word = |on: bool| {
+            if on {
+                "affichée sur le site"
+            } else {
+                "masquée sur le site"
+            }
+        };
+        if shown(&view.state) != shown(wanted) {
+            list.push(format!(
+                "{} : {} → {} (la pool continue de tourner)",
+                esc(&pool.label),
+                word(shown(&view.state)),
+                word(shown(wanted))
             ));
         }
     }
@@ -1142,6 +1252,20 @@ async fn preview(
                 r#"<input type="hidden" name="coin_{}" value="on">"#,
                 esc(coin)
             ));
+        }
+    }
+    if form.get("ext_present").is_some_and(|v| v == "1") {
+        hidden.push_str(r#"<input type="hidden" name="ext_present" value="1">"#);
+        for pool in external::declared(&app.settings) {
+            if form
+                .get(&format!("ext_{}", pool.id))
+                .is_some_and(|v| v == "on")
+            {
+                hidden.push_str(&format!(
+                    r#"<input type="hidden" name="ext_{}" value="on">"#,
+                    esc(&pool.id)
+                ));
+            }
         }
     }
     let items: String = list.iter().map(|c| format!("<li>{c}</li>")).collect();
@@ -1234,6 +1358,439 @@ async fn apply(
         outcome.ok, outcome.restarted, outcome.rolled_back, outcome.seconds, wanted.coins
     );
     outcome_page(&outcome)
+}
+
+/// The ports and local addresses of the pools that run beside Miningcore, for the page
+/// of the node accesses. Shown for information: nothing of it is set from here.
+async fn external_ports_section(settings: &Settings) -> String {
+    let readings = collect_external(read_external(settings)).await;
+    let api = external::api_listen(settings);
+    if readings.is_empty() && api.is_none() {
+        return String::new();
+    }
+    let answer = |from: &Option<String>, what: &str, ok: bool| match from {
+        Some(address) => format!(
+            r#"<div><span class="num">{}</span> <span class="muted">{what}</span> · <span class="{}">{}</span></div>"#,
+            esc(address),
+            if ok { "ok-t" } else { "bad-t" },
+            if ok { "répond" } else { "ne répond pas" }
+        ),
+        None => format!(r#"<div class="muted">{what} : adresse inconnue</div>"#),
+    };
+    let mut rows = String::new();
+    for (pool, reading) in &readings {
+        let (stats_word, service_word) = match pool.kind {
+            external::Kind::Ltr => ("statistiques de ltr-pool", "service xtrapool-ltr"),
+            external::Kind::Fizzy => ("relais vers la pool", "relais vers le nœud"),
+        };
+        let mut read_on = answer(&reading.stats_from, stats_word, reading.stats.is_ok());
+        if let Some(service) = &reading.service {
+            read_on.push_str(&answer(
+                &reading.service_from,
+                service_word,
+                service.is_ok(),
+            ));
+        }
+        let (place, detail) = external::place(pool);
+        rows.push_str(&format!(
+            r#"<tr><th scope="row"><div class="coin">{badge}<div><a href="/admin/external/{id}">{label}</a><small>{algorithm}</small></div></div></th>
+<td><span class="num">{port}</span><div class="muted">ouvert aux mineurs</div></td><td>{read_on}</td><td>{place}<div class="muted">{detail}</div></td><td class="muted">{set_by}</td></tr>"#,
+            badge = badge(&pool.id, &pool.symbol),
+            id = esc(&pool.id),
+            label = esc(&pool.label),
+            algorithm = esc(&pool.algorithm),
+            port = pool.port,
+            set_by = esc(external::set_by(pool)),
+        ));
+    }
+    if let Some(listen) = api {
+        // Its address is written at every installation, also where it is not served.
+        let answers = tokio::time::timeout(
+            Duration::from_secs(1),
+            tokio::net::TcpStream::connect(listen.as_str()),
+        )
+        .await
+        .is_ok_and(|connected| connected.is_ok());
+        rows.push_str(&format!(
+            r#"<tr><th scope="row"><div class="coin">{badge}<div>API publique<small>xtrapool-api</small></div></div></th>
+<td class="muted">aucun</td><td><span class="num">{}</span> · <span class="{}">{}</span></td><td>Ce serveur</td><td class="muted">installation/install.sh</td></tr>"#,
+            esc(&listen),
+            if answers { "ok-t" } else { "muted" },
+            if answers { "répond" } else { "ne répond pas (non servie ?)" },
+            badge = badge("api", "API"),
+        ));
+    }
+    let reserved: Vec<String> = readings.iter().map(|(p, _)| p.port.to_string()).collect();
+    let note = if reserved.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<p class="muted">Ports réservés à ces pools : {}. Une monnaie de Miningcore ne peut pas les prendre, même pendant que la pool est arrêtée.</p>"#,
+            reserved.join(", ")
+        )
+    };
+    format!(
+        r#"<section><div class="row" style="justify-content:space-between"><h2 style="margin:0">Pools à côté de Miningcore</h2><span class="tag">pour information, rien ne se modifie ici</span></div>
+<div class="scroll" style="margin-top:.75rem"><table style="min-width:54rem"><thead><tr><th scope="col">Pool</th><th scope="col">Port des mineurs</th><th scope="col">Lue sur</th><th scope="col">Où elle tourne</th><th scope="col">Se règle par</th></tr></thead><tbody>{rows}</tbody></table></div>{note}</section>"#
+    )
+}
+
+/// The pool beside Miningcore an address names, or the page that says there is none.
+fn external_pool(app: &App, id: &str) -> Result<external::Pool, Box<Response>> {
+    external::declared(&app.settings)
+        .into_iter()
+        .find(|pool| pool.id == id)
+        .ok_or_else(|| {
+            Box::new(message_page(
+                StatusCode::NOT_FOUND,
+                "Pool inconnue",
+                "bad",
+                "Cette pool n'est pas dans la liste écrite par l'installation.",
+            ))
+        })
+}
+
+/// One pool that runs beside Miningcore: what its programs answer, read only, and what
+/// the website says of it.
+async fn external_page(
+    AxumState(app): AxumState<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(csrf) = session_csrf(&app, &headers) else {
+        return Redirect::to("/admin/login").into_response();
+    };
+    let view = match load_view(&app) {
+        Ok(v) => v,
+        Err(e) => {
+            return message_page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Configuration illisible",
+                "bad",
+                &e,
+            )
+        }
+    };
+    let pool = match external_pool(&app, &id) {
+        Ok(pool) => pool,
+        Err(page) => return *page,
+    };
+    let reading = external::read(&pool, &external::sources(&app.settings)).await;
+    let line = external::summary(&pool, &reading);
+    let choice = view
+        .state
+        .external
+        .get(&pool.id)
+        .cloned()
+        .unwrap_or_default();
+
+    let state_tile = match &reading.stats {
+        Ok(_) => r#"<div class="value ok-t">Répond</div>"#.to_string(),
+        Err(e) => format!(
+            r#"<div class="value bad-t">Ne répond pas</div><div class="muted">{}</div>"#,
+            esc(e)
+        ),
+    };
+    let figure = |text: String| {
+        if line.answers {
+            text
+        } else {
+            "—".to_string()
+        }
+    };
+    let miners_label = match pool.kind {
+        external::Kind::Ltr => "Connexions",
+        external::Kind::Fizzy => "Mineurs connectés",
+    };
+
+    let mut cards = String::new();
+    if line.answers {
+        for section in external::sections(&pool, &reading) {
+            let rows: String = section
+                .rows
+                .iter()
+                .map(|row| {
+                    let class = match row.tone {
+                        external::Tone::Plain => "num",
+                        external::Tone::Ok => "ok-t",
+                        external::Tone::Warn => "warn-t",
+                        external::Tone::Bad => "bad-t",
+                    };
+                    let remark = if row.remark.is_empty() {
+                        String::new()
+                    } else {
+                        format!(r#"<div class="muted">{}</div>"#, esc(&row.remark))
+                    };
+                    format!(
+                        r#"<tr><th scope="row">{}</th><td><span class="{class}">{}</span>{remark}</td></tr>"#,
+                        esc(&row.label),
+                        esc(&row.value)
+                    )
+                })
+                .collect();
+            let note = if section.note.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<p class="muted">{}</p>"#, esc(&section.note))
+            };
+            cards.push_str(&format!(
+                r#"<div class="card"><h2>{}</h2><table class="kv"><tbody>{rows}</tbody></table>{note}</div>"#,
+                esc(&section.title)
+            ));
+        }
+    }
+    let units = external::units(&pool);
+    if !units.is_empty() {
+        let mut rows = String::new();
+        for unit in units {
+            let cell = match live::unit_status(unit).await {
+                Some(status) => format!(
+                    r#"<span class="{}">{}</span><div class="muted">depuis {}</div>"#,
+                    if status.active.starts_with("active") {
+                        "ok-t"
+                    } else {
+                        "warn-t"
+                    },
+                    esc(&status.active),
+                    esc(&status.since)
+                ),
+                None => r#"<span class="muted">absent de ce serveur, ou état illisible</span>"#
+                    .to_string(),
+            };
+            rows.push_str(&format!(
+                r#"<tr><th scope="row"><code>{}</code></th><td>{cell}</td></tr>"#,
+                esc(unit)
+            ));
+        }
+        cards.push_str(&format!(
+            r#"<div class="card"><h2>Services sur ce serveur</h2><table class="kv"><tbody>{rows}</tbody></table><p class="muted">État lu auprès de systemd. Cette page ne peut ni les arrêter ni les redémarrer.</p></div>"#
+        ));
+    }
+
+    let announced = if pool.kind == external::Kind::Ltr {
+        let installed = |value: Option<String>| {
+            value
+                .map(|v| format!("valeur de l'installation : {}", esc(&v)))
+                .unwrap_or_else(|| "aucune valeur d'installation".to_string())
+        };
+        format!(
+            r#"<p class="muted">Ce que le site annonce aux mineurs. Ces trois valeurs ne changent rien aux paiements réels : elles doivent seulement dire ce que fait le payeur. Un champ vidé reprend la valeur de l'installation.</p>
+<div class="grid3">
+<label>Rythme des paiements (en anglais, minuscules)<input type="text" name="payout_every" maxlength="40" value="{every}"><span class="muted">{every_hint}</span></label>
+<label>Paiement minimum annoncé ({symbol})<input type="text" name="min_payout" inputmode="decimal" value="{minimum}"><span class="muted">{minimum_hint}</span></label>
+<label>Maturité annoncée (blocs)<input type="text" name="maturity_blocks" inputmode="numeric" value="{maturity}"><span class="muted">{maturity_hint}</span></label>
+</div>"#,
+            symbol = esc(&pool.symbol),
+            every = esc(choice
+                .payout_every
+                .as_deref()
+                .or(pool.payout_every.as_deref())
+                .unwrap_or_default()),
+            every_hint = installed(pool.payout_every.clone()),
+            minimum = choice
+                .min_payout
+                .or(pool.min_payout)
+                .map(live::amount_text)
+                .unwrap_or_default(),
+            minimum_hint = installed(pool.min_payout.map(live::amount_text)),
+            maturity = choice
+                .maturity_blocks
+                .or(pool.maturity_blocks)
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+            maturity_hint = installed(pool.maturity_blocks.map(|v| v.to_string())),
+        )
+    } else {
+        r#"<p class="muted">Cette pool publie elle-même son paiement minimum et ses confirmations : il n'y a rien d'autre à annoncer ici.</p>"#.to_string()
+    };
+    let elsewhere: String = external::elsewhere(&pool)
+        .iter()
+        .map(|(what, place)| {
+            format!(
+                r#"<tr><th scope="row">{}</th><td>{}</td></tr>"#,
+                esc(what),
+                esc(place)
+            )
+        })
+        .collect();
+    let title = format!("Monnaie {}", pool.label);
+    let body = format!(
+        r#"<header><div><h1>{badge}{label}</h1><p class="muted"><a href="/admin/">Tableau de bord</a> · pool à côté de Miningcore · {algorithm} · lu à <span class="num">{clock}</span> UTC</p></div>
+<div class="row"><a class="btn ghost" href="/admin/external/{id}">Actualiser</a></div></header>
+<section class="tiles" aria-label="État">
+<div class="tile"><span class="label">Pool</span>{state_tile}</div>
+<div class="tile"><span class="label">Puissance</span><div class="value num">{power}</div></div>
+<div class="tile"><span class="label">{miners_label}</span><div class="value num">{miners}</div></div>
+<div class="tile"><span class="label">Hauteur</span><div class="value num">{height}</div></div>
+</section>
+<section class="cols">{cards}</section>
+<section class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Affichage sur le site</h2><span class="{shown_class}">{shown_text}</span></div>
+<form method="post" action="/admin/external/{id}"><input type="hidden" name="csrf" value="{csrf}">
+<p><label class="cap check"><input type="checkbox" name="shown" value="on"{checked}> Afficher {label} sur le site public et dans l'API publique</label></p>
+<p class="muted">Décochée, la pool disparaît du site et de l'API publique ; le port des mineurs reste ouvert et la pool continue de tourner.</p>
+{announced}
+<p><button type="submit">Enregistrer</button></p></form></section>
+<section class="card"><h2>Se règle ailleurs</h2><table class="kv"><tbody>{elsewhere}</tbody></table></section>"#,
+        badge = badge(&pool.id, &pool.symbol),
+        label = esc(&pool.label),
+        algorithm = esc(&pool.algorithm),
+        clock = utc_clock(),
+        id = esc(&pool.id),
+        power = esc(&figure(line.power.clone())),
+        miners = figure(live::count_text(line.miners)),
+        height = figure(live::count_text(line.height)),
+        shown_class = if choice.shown { "ok-t" } else { "warn-t" },
+        shown_text = if choice.shown {
+            "Affichée"
+        } else {
+            "Masquée"
+        },
+        csrf = esc(&csrf),
+        checked = if choice.shown { " checked" } else { "" },
+    );
+    page(&title, &body).into_response()
+}
+
+/// What the form of a pool's page asks for, checked: the choice to keep. A value equal
+/// to the installer's is not kept, so that a later installation is followed again.
+fn external_choice(
+    pool: &external::Pool,
+    form: &HashMap<String, String>,
+) -> Result<ExternalChoice, String> {
+    let typed = |name: &str| form.get(name).map(|v| v.trim()).unwrap_or_default();
+    let mut choice = ExternalChoice {
+        shown: typed("shown") == "on",
+        ..ExternalChoice::default()
+    };
+    if pool.kind != external::Kind::Ltr {
+        return Ok(choice);
+    }
+    let every = typed("payout_every");
+    if !every.is_empty() {
+        if !external::valid_payout_every(every) {
+            return Err("Rythme des paiements : 40 caractères au plus, lettres minuscules sans accent, chiffres et espaces (exemple : once a day).".into());
+        }
+        if pool.payout_every.as_deref() != Some(every) {
+            choice.payout_every = Some(every.to_string());
+        }
+    }
+    let minimum = typed("min_payout")
+        .replace(['\u{202f}', '\u{a0}', ' '], "")
+        .replace(',', ".");
+    if !minimum.is_empty() {
+        let value = minimum
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1e9)
+            .ok_or("Paiement minimum annoncé : nombre positif attendu.")?;
+        if pool.min_payout != Some(value) {
+            choice.min_payout = Some(value);
+        }
+    }
+    let maturity = typed("maturity_blocks").replace(['\u{202f}', '\u{a0}', ' '], "");
+    if !maturity.is_empty() {
+        let value = maturity
+            .parse::<u64>()
+            .ok()
+            .filter(|v| (1..=1_000_000).contains(v))
+            .ok_or("Maturité annoncée : nombre entier de blocs attendu, de 1 à 1 000 000.")?;
+        if pool.maturity_blocks != Some(value) {
+            choice.maturity_blocks = Some(value);
+        }
+    }
+    Ok(choice)
+}
+
+async fn external_save(
+    AxumState(app): AxumState<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let Some(csrf) = session_csrf(&app, &headers) else {
+        return Redirect::to("/admin/login").into_response();
+    };
+    if !csrf_ok(&csrf, &form) {
+        return message_page(
+            StatusCode::FORBIDDEN,
+            "Requête refusée",
+            "bad",
+            "Jeton de formulaire invalide.",
+        );
+    }
+    let Ok(_guard) = app.apply_lock.try_lock() else {
+        return message_page(
+            StatusCode::CONFLICT,
+            "Changement déjà en cours",
+            "bad",
+            "Un autre changement est en cours d'application. Réessayez dans une minute.",
+        );
+    };
+    let view = match load_view(&app) {
+        Ok(v) => v,
+        Err(e) => {
+            return message_page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Configuration illisible",
+                "bad",
+                &e,
+            )
+        }
+    };
+    let pool = match external_pool(&app, &id) {
+        Ok(pool) => pool,
+        Err(page) => return *page,
+    };
+    let choice = match external_choice(&pool, &form) {
+        Ok(choice) => choice,
+        Err(e) => {
+            return message_page(
+                StatusCode::BAD_REQUEST,
+                "Changement refusé",
+                "bad",
+                &format!("{e} Rien n'a été changé."),
+            )
+        }
+    };
+    let mut wanted = view.state.clone();
+    if choice == ExternalChoice::default() {
+        wanted.external.remove(&pool.id);
+    } else {
+        wanted.external.insert(pool.id.clone(), choice.clone());
+    }
+    let back = format!(
+        r#"<p><a href="/admin/external/{}">Retour à {}</a></p>"#,
+        esc(&pool.id),
+        esc(&pool.label)
+    );
+    if wanted == view.state {
+        let body = format!(
+            r#"<h1>Aucun changement</h1><div class="note ok">La saisie est identique à ce qui est en place.</div>{back}"#
+        );
+        return page("Aucun changement", &body).into_response();
+    }
+    // Miningcore's configuration is not concerned: only the state and the website's file.
+    match ops::save_site_only(&app.settings, &view.model, &wanted) {
+        Ok(()) => {
+            eprintln!("external: {} {:?}", pool.id, choice);
+            let body = format!(
+                r#"<h1>Changements appliqués</h1><div class="note ok">{} : {} sur le site et dans l'API publique. Miningcore n'a pas été redémarré, et la pool elle-même n'a pas été touchée. Le site en tient compte à sa prochaine lecture, l'API publique en une minute environ.</div>{back}"#,
+                esc(&pool.label),
+                if choice.shown {
+                    "affichée"
+                } else {
+                    "masquée"
+                },
+            );
+            page("Changements appliqués", &body).into_response()
+        }
+        Err(e) => message_page(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Changements non appliqués",
+            "bad",
+            &format!("Enregistrement impossible : {e}."),
+        ),
+    }
 }
 
 /// The access to the node and to the wallet of every coin, as one list. Each line is its
@@ -1380,6 +1937,7 @@ async fn nodes_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Re
             coin = esc(coin),
         ));
     }
+    let ext_section = external_ports_section(&app.settings).await;
     let list = if rows.is_empty() {
         r#"<div class="note">Aucune monnaie n'est encore déclarée.</div>"#.to_string()
     } else {
@@ -1391,6 +1949,7 @@ async fn nodes_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Re
         r#"<header><div><h1>Accès aux nœuds</h1><p class="muted">Où Miningcore joint le nœud et le portefeuille de chaque monnaie. Chaque ligne se modifie et s'applique seule. Les mots de passe et les jetons ne sont jamais affichés : un champ laissé vide garde celui en place.</p></div></header>
 <div class="note warn"><strong class="warn-t">« Appliquer » interroge d'abord le nœud et le portefeuille de la ligne.</strong> S'ils ne répondent pas, rien n'est changé et aucun mineur n'est coupé. Sinon Miningcore est redémarré, ce qui déconnecte tous les mineurs, de quelques secondes à une minute environ ; en cas d'échec, l'accès précédent est rétabli. Saisie identique : rien n'est redémarré.</div>
 {list}
+{ext_section}
 <details class="card"><summary>Ce qu'il faut savoir par famille de monnaie</summary>
 <p class="muted"><strong>Bitcoin, Litecoin, Dogecoin et leurs familles.</strong> Le portefeuille de la pool est celui du nœud : le réglage vaut pour les deux. Avec une connexion chiffrée, le certificat du nœud doit être reconnu par ce serveur.</p>
 <p class="muted"><strong>Monero et sa famille.</strong> Le portefeuille est un service à part, et ni lui ni le nœud ne peuvent être protégés par leur option <code>--rpc-login</code> : Miningcore ne sait pas s'y identifier. Ils ne doivent être joignables que par ce serveur.</p>
@@ -2109,6 +2668,48 @@ Le certificat est privé : un mineur chiffre sa connexion (option <code>--tls</c
     )
 }
 
+/// The pool beside Miningcore that a port belongs to, by the installer's list: such a
+/// port stays reserved even while that pool is stopped.
+fn reserved_port(settings: &Settings, port: u16) -> Option<String> {
+    external::declared(settings)
+        .into_iter()
+        .find(|pool| pool.port == port)
+        .map(|pool| pool.label)
+}
+
+/// Asks every pool beside Miningcore at once; the answers are awaited where they are used.
+fn read_external(
+    settings: &Settings,
+) -> Vec<(external::Pool, tokio::task::JoinHandle<external::Reading>)> {
+    let sources = Arc::new(external::sources(settings));
+    external::declared(settings)
+        .into_iter()
+        .map(|pool| {
+            let (asked, sources) = (pool.clone(), sources.clone());
+            (
+                pool,
+                tokio::spawn(async move { external::read(&asked, &sources).await }),
+            )
+        })
+        .collect()
+}
+
+async fn collect_external(
+    asked: Vec<(external::Pool, tokio::task::JoinHandle<external::Reading>)>,
+) -> Vec<(external::Pool, external::Reading)> {
+    let mut out = Vec::new();
+    for (pool, task) in asked {
+        let reading = task.await.unwrap_or_else(|e| external::Reading {
+            stats: Err(format!("lecture interrompue : {e}")),
+            service: None,
+            stats_from: None,
+            service_from: None,
+        });
+        out.push((pool, reading));
+    }
+    out
+}
+
 /// True when nothing on this server listens on the port yet.
 fn port_is_free(listen: &str, port: u16) -> bool {
     let address = if listen == "*" { "0.0.0.0" } else { listen };
@@ -2179,6 +2780,12 @@ async fn coin_new_save(
         Err(e) => return back(&e),
     };
     for mode in new.solo.iter().chain(new.pplns.iter()) {
+        if let Some(owner) = reserved_port(&app.settings, mode.port) {
+            return back(&format!(
+                "Le port {} est celui de la pool {owner}, qui tourne à côté de Miningcore. Rien n'a été changé.",
+                mode.port
+            ));
+        }
         if !port_is_free(&new.listen, mode.port) {
             return back(&format!(
                 "Le port {} est déjà utilisé sur ce serveur. Rien n'a été changé.",
@@ -2279,6 +2886,14 @@ async fn coin_new_save(
             return back(&format!("{unchanged} : {e}"));
         }
         for (pool, _, port) in tls::ports(&twins, &new.coin) {
+            if let Some(owner) = u16::try_from(port)
+                .ok()
+                .and_then(|p| reserved_port(&app.settings, p))
+            {
+                return back(&format!(
+                    "{unchanged} : pool {pool}, le port chiffré {port} est celui de la pool {owner}, qui tourne à côté de Miningcore."
+                ));
+            }
             if !u16::try_from(port).is_ok_and(|p| port_is_free(&new.listen, p)) {
                 return back(&format!(
                     "{unchanged} : pool {pool}, le port chiffré {port} est déjà utilisé sur ce serveur."
@@ -3049,6 +3664,14 @@ async fn coin_difficulty_save(
     let taken: Vec<u16> = used.iter().map(|(_, port)| *port).collect();
     match coins::set_ports(&mut wanted_added, &coin, &form, &taken) {
         Ok((lines, opened)) => {
+            if let Some((port, owner)) = opened
+                .iter()
+                .find_map(|port| reserved_port(&app.settings, *port).map(|owner| (port, owner)))
+            {
+                return refused(&format!(
+                    "Le port de minage {port} est celui de la pool {owner}, qui tourne à côté de Miningcore. Rien n'a été changé."
+                ));
+            }
             if let Some(port) = opened.iter().find(|port| !port_is_free("*", **port)) {
                 return refused(&format!(
                     "Le port de minage {port} est déjà utilisé sur ce serveur par un autre programme. Rien n'a été changé."
@@ -3147,6 +3770,14 @@ async fn coin_difficulty_save(
         }
         let open_now: Vec<u32> = tls::ports(&added, &coin).iter().map(|p| p.2).collect();
         for (pool, _, port) in tls::ports(&wanted_added, &coin) {
+            if let Some(owner) = u16::try_from(port)
+                .ok()
+                .and_then(|p| reserved_port(&app.settings, p))
+            {
+                return refused(&format!(
+                    "Pool {pool} : le port chiffré {port} est celui de la pool {owner}, qui tourne à côté de Miningcore. Rien n'a été changé."
+                ));
+            }
             let free =
                 open_now.contains(&port) || u16::try_from(port).is_ok_and(|p| port_is_free("*", p));
             if !free {
@@ -4071,6 +4702,10 @@ async fn serve(path: &str) -> Result<(), String> {
             "/admin/coins/edit",
             get(coin_edit_page).post(coin_difficulty_save),
         )
+        .route(
+            "/admin/external/{id}",
+            get(external_page).post(external_save),
+        )
         .route("/admin/settings", get(settings_page))
         .route("/admin/miningcore", get(miningcore_page))
         .route("/admin/miningcore/restart", post(miningcore_restart))
@@ -4147,6 +4782,109 @@ mod tests {
         assert!(!csrf_ok("token", &HashMap::new()));
     }
 
+    #[test]
+    fn the_form_of_a_pool_beside_miningcore_keeps_only_what_differs_from_the_installation() {
+        let listed = serde_json::json!({ "pools": [
+            { "id": "lataris", "kind": "ltr-pool", "label": "Lataris", "symbol": "LTR",
+              "stats": "/lataris/stats", "port": 3341, "payoutEvery": "once a day",
+              "minPayout": 10, "maturityBlocks": 1000 },
+            { "id": "fizzy", "kind": "fizzy-pool", "label": "FIZZY", "symbol": "FZY",
+              "stats": "/fizzy/stats", "port": 3343 }
+        ] });
+        let pools = external::pools_from(&listed);
+        let form = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        // The page as it is shown, sent back untouched: nothing to keep.
+        let same = form(&[
+            ("shown", "on"),
+            ("payout_every", "once a day"),
+            ("min_payout", "10"),
+            ("maturity_blocks", "1000"),
+        ]);
+        assert_eq!(
+            external_choice(&pools[0], &same),
+            Ok(ExternalChoice::default())
+        );
+        // Emptied fields go back to the installer's values.
+        assert_eq!(
+            external_choice(&pools[0], &form(&[("shown", "on")])),
+            Ok(ExternalChoice::default())
+        );
+        let changed = form(&[
+            ("payout_every", " twice a day "),
+            ("min_payout", "12,5"),
+            ("maturity_blocks", "1 200"),
+        ]);
+        assert_eq!(
+            external_choice(&pools[0], &changed),
+            Ok(ExternalChoice {
+                shown: false,
+                payout_every: Some("twice a day".into()),
+                min_payout: Some(12.5),
+                maturity_blocks: Some(1200),
+            })
+        );
+        for (field, refused) in [
+            ("payout_every", "Once A Day"),
+            ("payout_every", "<b>daily</b>"),
+            ("min_payout", "0"),
+            ("min_payout", "-3"),
+            ("min_payout", "dix"),
+            ("maturity_blocks", "0"),
+            ("maturity_blocks", "12.5"),
+            ("maturity_blocks", "1000001"),
+        ] {
+            assert!(
+                external_choice(&pools[0], &form(&[(field, refused)])).is_err(),
+                "{field} {refused}"
+            );
+        }
+        // FIZZY publishes those values itself: only the box counts.
+        let fizzy = form(&[
+            ("shown", "on"),
+            ("min_payout", "dix"),
+            ("payout_every", "<b>"),
+        ]);
+        assert_eq!(
+            external_choice(&pools[1], &fizzy),
+            Ok(ExternalChoice::default())
+        );
+        assert!(!external_choice(&pools[1], &form(&[])).unwrap().shown);
+    }
+
+    #[test]
+    fn the_choices_for_pools_beside_miningcore_are_saved_and_given_to_the_site() {
+        let mut state = State {
+            pool_name: "XtraPool".into(),
+            stratum_host: None,
+            coins: BTreeMap::new(),
+            external: BTreeMap::new(),
+        };
+        // A state without any choice is written as before this version, and one written
+        // before this version is read.
+        let text = serde_json::to_string(&state).unwrap();
+        assert!(!text.contains("external"), "{text}");
+        assert_eq!(serde_json::from_str::<State>(&text).unwrap(), state);
+        state.external.insert(
+            "lataris".into(),
+            ExternalChoice {
+                shown: false,
+                min_payout: Some(12.5),
+                ..ExternalChoice::default()
+            },
+        );
+        let text = serde_json::to_string(&state).unwrap();
+        assert!(
+            text.contains(r#""external":{"lataris":{"shown":false,"minPayout":12.5}}"#),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<State>(&text).unwrap(), state);
+    }
+
     fn example_settings() -> ops::Settings {
         serde_json::from_str(include_str!("../admin.example.json")).unwrap()
     }
@@ -4193,6 +4931,7 @@ mod tests {
             pool_name: "XtraPool".into(),
             stratum_host: None,
             coins: BTreeMap::new(),
+            external: BTreeMap::new(),
         };
         let typed = |v: &str| HashMap::from([("stratum_host".to_string(), v.to_string())]);
 

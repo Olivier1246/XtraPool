@@ -796,6 +796,58 @@ Essais sur le laboratoire, à travers nginx :
 
 Non couvert : les monnaies à service de portefeuille séparé autres que les familles Monero et Kaspa (Beam, Conceal).
 
+## Pools à côté de Miningcore : Lataris, FIZZY (22/12/2026)
+
+Demande d'Olivier du 21/12/2026 : voir dans l'administration les monnaies qui ne passent pas par Miningcore. Ses choix : voir, et afficher ou masquer sur le site ; dans la liste « Monnaies » ; leurs mineurs comptés dans la tuile, pas leur puissance ; leurs ports dans « Accès aux nœuds », pour information.
+
+### Ce que le service fait, et ce qu'il ne fait pas
+
+Il **lit**. La liste de ces pools est celle que l'installation écrit pour le site (`external.json`) ; l'adresse locale où lire chacune est celle que l'installation écrit pour l'API publique (`/etc/xtrapool/api.json`, clé `sources`). Le service interroge ces adresses comme le font le site et l'API publique : la pool elle-même (`ltr-pool`, ou le relais de la pool FIZZY), et le second document quand il existe (service `xtrapool-ltr`, ou nœud FIZZY). Sans ces deux fichiers, rien n'apparaît et les pages sont celles d'avant.
+
+Il **ne peut pas** changer ces pools : leurs frais, leurs paiements, leur nœud et leur portefeuille se règlent où elles tournent. Chaque page le dit dans un encadré « Se règle ailleurs ». Il ne peut ni arrêter ni redémarrer leurs services : aucune permission n'a été ajoutée.
+
+Ce qu'il **change** ne touche que ce que le site et l'API publique disent :
+
+| Choix | Où | Effet |
+| --- | --- | --- |
+| Afficher ou masquer la pool | case de la liste « Monnaies » (puis « Vérifier les changements »), ou page de la pool | Masquée : la pool disparaît du site et de l'API publique. Le port des mineurs reste ouvert, la pool continue de tourner, et l'administration continue de la lire |
+| Rythme des paiements, paiement minimum, maturité annoncés | page de la pool, Lataris seulement | Remplacent les valeurs écrites par l'installation. Elles ne changent rien aux paiements réels |
+
+Ces choix sont gardés dans `state.json` (clé `external`, absente tant qu'aucun choix n'est fait) et écrits dans `site.json` sous la même clé. Une valeur égale à celle de l'installation n'est pas gardée : une installation ultérieure qui la change est alors suivie. Un champ vidé reprend la valeur de l'installation. Miningcore n'est jamais redémarré pour un tel choix.
+
+### Dans les pages
+
+- **Tableau de bord** : une ligne par pool dans « Monnaies », marquée « à côté de Miningcore », avec « La pool répond » ou « Le relais répond », la hauteur, les mineurs et la puissance. FIZZY donne une puissance par algorithme miné, et ce qui est dû et en attente. Pour Lataris, ce qui est dû « se lit dans le conteneur » : `ltr-pool` ne tient pas le portefeuille. Une pool qui ne répond pas est signalée en tête de page. La tuile « Mineurs connectés » ajoute leurs mineurs et dit combien.
+- **Page d'une pool** (`/admin/external/<id>`, lien « Voir ») : quatre tuiles, puis « Pool », « Réseau », « Paiements », tels que les programmes de la pool les donnent ; pour Lataris, l'état des services `lataris-pool` et `xtrapool-ltr` lu auprès de systemd ; le formulaire « Affichage sur le site » ; « Se règle ailleurs ».
+- **Accès aux nœuds** : un tableau « Pools à côté de Miningcore », pour information : port des mineurs, adresses locales lues et si elles répondent, où la pool tourne, ce qui la règle, et l'adresse locale de l'API publique, avec « répond » ou « ne répond pas (non servie ?) ».
+- **Ajouter une monnaie, réglages d'une monnaie** : un port de minage (ou un port chiffré) égal à celui d'une de ces pools est refusé en nommant la pool, même pendant qu'elle est arrêtée. Avant cette version il était refusé seulement si un programme l'écoutait à ce moment.
+
+### Écart avec la maquette validée
+
+Le bouton de la page d'une pool s'appelle « Enregistrer » et non « Vérifier les changements » : rien n'est redémarré, il n'y a donc pas d'étape de vérification. La page ajoute l'état des services de Lataris et une tuile « Hauteur ».
+
+### Essais du 22/12/2026 (laboratoire)
+
+Bitcoin Core 31.1 et Bitcoin Cash Node 29.1.0 en chaînes privées, Miningcore `xtrapool-6`, vraie `ltr-pool` (regtest) avec son nœud et le service `xtrapool-ltr`, relais FIZZY joué par `outils-labo/ext_fizzy_stub.py` (les deux documents que la vraie pool et son nœud donnaient sur le serveur le 21/12/2026), site joué par `outils-labo/ext_lab_site.py`, vraie `xtrapool-api`. Contrôle dans Chrome sans affichage : `outils-labo/ui_admin_external_check.py`, 44 contrôles réussis.
+
+| Essai | Résultat |
+| --- | --- |
+| Liste « Monnaies » | Lataris et FIZZY après les monnaies de Miningcore, marquées, cochées ; tuile : mineurs additionnés, avec leur part |
+| Page Lataris renvoyée telle quelle | « Aucun changement », `state.json` identique |
+| Rythme « Once A Day » | Refusé (400), rien d'enregistré |
+| « twice a day », 12,5 LTR, 1 200 blocs | Appliqué sans redémarrage ; `state.json` et `site.json` portent les trois valeurs ; la page Lataris du site les annonce ; le document `ltr` de l'API publique suit en moins d'une minute |
+| FIZZY décochée dans la liste | Aperçu : « affichée sur le site → masquée sur le site », « Aucun redémarrage nécessaire » ; appliqué ; FIZZY disparaît de l'accueil du site, son adresse `#fizzy` n'affiche plus de page, elle quitte la liste de l'API publique en moins d'une minute ; son relais répond toujours ; l'administration l'affiche toujours, case décochée |
+| Formulaire « Réglages de la pool » renvoyé tel quel | « Aucun changement », FIZZY reste masquée : un formulaire qui ne liste pas ces pools ne change pas leur état |
+| Port de minage de Bitcoin mis à 3341, puis 3343 | Refusé : « celui de la pool Lataris », « celui de la pool FIZZY » (3343 n'était écouté par aucun programme du laboratoire) ; le port de Bitcoin est inchangé |
+| Retour : FIZZY recochée depuis sa page, champs de Lataris vidés | `state.json` redevient identique, octet pour octet, à celui du départ ; l'API publique relit les deux pools et le minimum de l'installation |
+| Relais FIZZY arrêté | Tableau de bord : « À voir · FIZZY : la pool ne répond pas » ; page : « Ne répond pas » avec la raison, les autres tuiles à « — » ; rien d'autre n'est gêné |
+| Pool FIZZY qui annonce ses paiements suspendus (`paused`) | « Paiements : suspendus », avec la note de la pool |
+| Réglages sans les deux fichiers | Aucune ligne, aucun tableau, aucune case ; `/admin/external/lataris` : 404 |
+| Pool inconnue ; écran de 390 px | 404 « Pool inconnue » ; pas de défilement horizontal |
+| Tests du service | 122 réussis |
+
+**Non essayé** : le serveur d'Olivier ; `install.sh` en entier après le déplacement de l'écriture de `/etc/xtrapool/api.json` (ces lignes ont été jouées seules) ; l'état des services lu auprès de systemd (le laboratoire n'a pas systemd : la page y affiche « absent de ce serveur, ou état illisible ») ; la lecture du relais FIZZY à travers le tunnel par le compte `xtrapool-admin` ; une vraie pool FIZZY (jouée par ses deux documents réels) ; nginx et Caddy devant ces pages.
+
 ## Durée réelle d'un redémarrage
 
 Mesuré le 08/12/2026 : le port de minage rouvre en **5,9 s sans mineur connecté, mais en 64 s avec 50 mineurs connectés**. Le fork réserve ses ports de façon exclusive et doit attendre que le système libère les anciennes connexions ; c'est voulu et documenté par lui (`docs/configuration.md`, « Stratum listener reservation »), sans réglage pour le raccourcir. Tout changement appliqué depuis cette page (case à cocher ou accès à un nœud) coupe donc le minage **environ une minute** en conditions réelles. Les 7 à 8 secondes indiquées dans `Specification_activation_monnaies.md` avaient été mesurées sans mineur.
@@ -839,6 +891,8 @@ printf '%s\n' 'votre mot de passe' | ./xtrapool-admin hash-password
 | `stratum_tls_pfx` | Fichier PKCS#12 (certificat et clé privée) des ports de minage chiffrés (facultatif ; par défaut `stratum-tls.pfx` dans le dossier de `miningcore_config`). Son empreinte se lit dans le fichier voisin `stratum-tls.fingerprint`. Miningcore doit pouvoir lire le premier. |
 | `payout_database` | Compte PostgreSQL qui peut suspendre et reprendre les paiements, et rien d'autre (facultatif) : `host`, `port`, `user`, `password`, `database`. Le script d'installation le crée (`xtrapool_admin_pay`) et l'ajoute aux réglages, y compris sur une installation existante. Absent, la page montre l'état des paiements sans pouvoir le changer. |
 | `miningcore_log` | Fichier journal de Miningcore (facultatif ; par défaut celui que nomme la configuration de référence, `logging.logBaseDirectory` et `logging.logFile`). Le compte du service doit pouvoir le lire. |
+| `external_file` | Liste des pools à côté de Miningcore, écrite par l'installation pour le site (facultatif ; par défaut `/var/www/xtrapool/external.json`). Lue seulement. |
+| `api_settings` | Réglages de l'API publique, écrits par l'installation (facultatif ; par défaut `/etc/xtrapool/api.json`) : le service y lit où interroger chacune de ces pools. Lus seulement. |
 | `state_file` | Fichier d'état du service. |
 | `site_file` | Fichier public pour le site. |
 | `coin_labels` | Noms affichés des monnaies (facultatif). |
@@ -919,6 +973,7 @@ Par construction :
 | `src/coins.rs` | Monnaies ajoutées depuis la page : fichier `pools.json`, famille de chaque monnaie, contrôle du formulaire, construction des pools, modification des difficultés d'un port. Tests unitaires. |
 | `src/define.rs` | Monnaies définies depuis la page : fichier `coins.custom.json`, modèle, algorithmes proposés, contrôle du formulaire, réglage `coinTemplates`. Tests unitaires. |
 | `src/live.rs` | Ce que le tableau de bord lit : chiffres de l'API de Miningcore et de la base, solde des portefeuilles, contrôle des paiements, état du service, fin du journal. Tests unitaires. |
+| `src/external.rs` | Pools à côté de Miningcore : liste de l'installation, adresses locales, lecture de leurs programmes, lignes des pages. Tests unitaires sur des réponses réelles. |
 | `src/tls.rs` | Ports de minage chiffrés : certificat, jumeaux des ports. Tests unitaires. |
 | `src/main.rs` | Serveur web, sessions, pages et leur style. |
 | `admin.example.json` | Modèle de réglages. |

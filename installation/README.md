@@ -258,6 +258,8 @@ Essais du 21/12/2026 (laboratoire, cette partie du script jouée seule par `outi
 
 Le script ne touche ni au proxy frontal (Caddy), ni à un autre fichier de nginx que ceux-là.
 
+Depuis le 22/12/2026, `/etc/xtrapool/api.json` est écrit à chaque passage, y compris avec `--no-public-api` ou quand `xtrapool-api` ne peut pas être compilé : l'administration y lit où interroger Lataris et FIZZY (`xtrapool-admin/README.md`, « Pools à côté de Miningcore »). Ce fichier ne contient aucun secret et n'ouvre rien : sans le service `xtrapool-api`, personne d'autre ne le lit. Essayé seul sur le laboratoire (les lignes déplacées, avec et sans ces deux pools) ; le script entier n'a pas été rejoué.
+
 Contrôle après la mise à jour :
 
 ```bash

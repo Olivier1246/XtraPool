@@ -1,0 +1,1031 @@
+//! The pools that run beside Miningcore (Lataris with `ltr-pool`, FIZZY with its project's
+//! pool): which ones the installer declared, where each is read on this machine, and what
+//! its own program says of it.
+//!
+//! Everything here is a read. This service cannot change those pools: their fee, their
+//! payments, their node and their wallet are set where they run. What the operator can
+//! change from the page (shown or not, what the website announces) is kept in this
+//! service's state and written to `site.json` (see `ops::ExternalChoice`).
+
+use crate::live;
+use crate::ops::{self, Settings};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// Lataris: `ltr-pool`, on this machine.
+    Ltr,
+    /// FIZZY: the project's pool, on another machine, read through a relay.
+    Fizzy,
+}
+
+/// One pool as the installer declared it in `external.json`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pool {
+    pub id: String,
+    pub kind: Kind,
+    pub label: String,
+    pub symbol: String,
+    pub algorithm: String,
+    /// The port miners connect to on this machine.
+    pub port: u16,
+    /// Paths of the website: the pool's own figures, and the optional second document.
+    pub stats: String,
+    pub service: Option<String>,
+    pub payout_every: Option<String>,
+    pub min_payout: Option<f64>,
+    pub maturity_blocks: Option<u64>,
+    pub max_per_ip: Option<u64>,
+    pub version: Option<String>,
+}
+
+fn site_path(value: Option<&Value>) -> Option<String> {
+    let path = value?.as_str()?;
+    let fine = path.starts_with('/')
+        && path.len() <= 61
+        && path[1..]
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '/' || c == '-')
+        && path.len() > 1;
+    fine.then(|| path.to_string())
+}
+
+/// The announced rhythm of the payments: what the website accepts to show.
+pub fn valid_payout_every(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 40
+        && text
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == ' ')
+}
+
+/// The pools of an `external.json` document. An entry the website would not show (unknown
+/// kind, odd id, no port) is left out here too; eight pools at most, as on the site.
+pub fn pools_from(doc: &Value) -> Vec<Pool> {
+    let mut out: Vec<Pool> = Vec::new();
+    for entry in doc
+        .get("pools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let text = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default();
+        let kind = match text("kind") {
+            "ltr-pool" => Kind::Ltr,
+            "fizzy-pool" => Kind::Fizzy,
+            _ => continue,
+        };
+        let id = text("id");
+        let id_fine = !id.is_empty()
+            && id.len() <= 32
+            && id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        let label = text("label");
+        let symbol = text("symbol");
+        let symbol_fine = !symbol.is_empty()
+            && symbol.len() <= 8
+            && symbol
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+        let port = entry
+            .get("port")
+            .and_then(Value::as_u64)
+            .filter(|p| (1..65536).contains(p));
+        let (Some(stats), Some(port)) = (site_path(entry.get("stats")), port) else {
+            continue;
+        };
+        if !id_fine || label.is_empty() || label.len() > 40 || !symbol_fine {
+            continue;
+        }
+        if out.iter().any(|p| p.id == id) {
+            continue;
+        }
+        out.push(Pool {
+            id: id.to_string(),
+            kind,
+            label: label.to_string(),
+            symbol: symbol.to_string(),
+            algorithm: text("algorithm").to_string(),
+            port: port as u16,
+            stats,
+            service: site_path(entry.get("pool")),
+            payout_every: entry
+                .get("payoutEvery")
+                .and_then(Value::as_str)
+                .filter(|t| valid_payout_every(t))
+                .map(str::to_string),
+            min_payout: entry
+                .get("minPayout")
+                .and_then(Value::as_f64)
+                .filter(|v| *v > 0.0),
+            maturity_blocks: entry
+                .get("maturityBlocks")
+                .and_then(Value::as_u64)
+                .filter(|v| *v > 0),
+            max_per_ip: entry.get("maxPerIp").and_then(Value::as_u64),
+            version: entry
+                .get("minerVersion")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        });
+        if out.len() == 8 {
+            break;
+        }
+    }
+    out
+}
+
+fn read_json(path: &str) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// The pools the installer declared. A missing or unreadable file: none.
+pub fn declared(settings: &Settings) -> Vec<Pool> {
+    read_json(&settings.external_file)
+        .map(|doc| pools_from(&doc))
+        .unwrap_or_default()
+}
+
+/// Where a path of the website is read on this machine.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    /// `IP:PORT`.
+    pub authority: String,
+    pub path: String,
+    /// The name sent as `Host`: `ltr-pool` only answers to "localhost".
+    pub host: String,
+}
+
+/// `http://IP:PORT/path` in two parts. Anything else is refused: these addresses are
+/// local ones written by the installer, never a name to resolve nor an encrypted one.
+pub fn split_url(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix("http://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(at) => (&rest[..at], &rest[at..]),
+        None => (rest, "/"),
+    };
+    let (host, port) = authority.rsplit_once(':')?;
+    let host_fine = host.parse::<std::net::Ipv4Addr>().is_ok();
+    let path_fine = path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/-_.".contains(c));
+    (host_fine && port.parse::<u16>().is_ok_and(|p| p > 0) && path_fine)
+        .then(|| (authority.to_string(), path.to_string()))
+}
+
+/// The `sources` of the public API's settings file: site path → local address.
+pub fn sources_from(doc: &Value) -> BTreeMap<String, Source> {
+    let mut out = BTreeMap::new();
+    for (path, entry) in doc
+        .get("sources")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        let Some((authority, local)) = entry.get("url").and_then(Value::as_str).and_then(split_url)
+        else {
+            continue;
+        };
+        let host = entry
+            .get("host")
+            .and_then(Value::as_str)
+            .filter(|h| {
+                !h.is_empty()
+                    && h.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+            })
+            .map(str::to_string)
+            .unwrap_or_else(|| authority.clone());
+        out.insert(
+            path.clone(),
+            Source {
+                authority,
+                path: local,
+                host,
+            },
+        );
+    }
+    out
+}
+
+pub fn sources(settings: &Settings) -> BTreeMap<String, Source> {
+    read_json(&settings.api_settings)
+        .map(|doc| sources_from(&doc))
+        .unwrap_or_default()
+}
+
+/// One `GET` in plain HTTP to a local address, answered within three seconds.
+pub async fn get(source: &Source) -> Result<Value, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let exchange = async {
+        let mut stream = tokio::net::TcpStream::connect(source.authority.as_str())
+            .await
+            .map_err(|e| format!("injoignable : {e}"))?;
+        let request = format!(
+            "GET {} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
+            source.path, source.host
+        );
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .map_err(|e| format!("envoi : {e}"))?;
+        let mut raw = Vec::new();
+        stream
+            .take(4 * 1024 * 1024)
+            .read_to_end(&mut raw)
+            .await
+            .map_err(|e| format!("lecture : {e}"))?;
+        Ok::<Vec<u8>, String>(raw)
+    };
+    let raw = tokio::time::timeout(Duration::from_secs(3), exchange)
+        .await
+        .map_err(|_| "pas de réponse en 3 s".to_string())??;
+    let (status, body) = ops::parse_http_response(&raw)?;
+    if status != 200 {
+        return Err(format!("réponse {status}"));
+    }
+    serde_json::from_slice(&body).map_err(|e| format!("réponse illisible : {e}"))
+}
+
+/// What a pool's programs answered just now.
+#[derive(Clone, Debug)]
+pub struct Reading {
+    /// The pool's own figures.
+    pub stats: Result<Value, String>,
+    /// The second document, where the installer declared one: `xtrapool-ltr` for Lataris,
+    /// the node for FIZZY.
+    pub service: Option<Result<Value, String>>,
+    /// Where each was asked, for the page of the node accesses.
+    pub stats_from: Option<String>,
+    pub service_from: Option<String>,
+}
+
+pub async fn read(pool: &Pool, sources: &BTreeMap<String, Source>) -> Reading {
+    let stats_source = sources.get(&pool.stats);
+    let service_source = pool.service.as_ref().and_then(|path| sources.get(path));
+    let ask = |source: Option<&Source>| {
+        let source = source.cloned();
+        async move {
+            match source {
+                Some(s) => get(&s).await,
+                None => Err("adresse locale inconnue (fichier de l'API publique absent ?)".into()),
+            }
+        }
+    };
+    let (stats, service) = tokio::join!(ask(stats_source), ask(service_source));
+    Reading {
+        stats,
+        service: pool.service.as_ref().map(|_| service),
+        stats_from: stats_source.map(|s| s.authority.clone()),
+        service_from: service_source.map(|s| s.authority.clone()),
+    }
+}
+
+/// A figure of those documents: `ltr-pool` writes its large numbers as text.
+pub fn number(value: Option<&Value>) -> f64 {
+    let n = match value {
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+        Some(Value::String(s)) => s.trim().parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
+    };
+    if n.is_finite() && n >= 0.0 {
+        n
+    } else {
+        0.0
+    }
+}
+
+fn whole(value: Option<&Value>) -> u64 {
+    number(value) as u64
+}
+
+fn at<'a>(doc: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    path.iter().try_fold(doc, |v, key| v.get(key))
+}
+
+/// `21/12/2026 10:11 UTC` from seconds since 1970.
+pub fn utc_text(seconds: u64) -> String {
+    let days = (seconds / 86_400) as i64;
+    let rest = seconds % 86_400;
+    // Civil date from a day count (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{day:02}/{month:02}/{year} {:02}:{:02} UTC",
+        rest / 3600,
+        rest % 3600 / 60
+    )
+}
+
+/// `3 j 14 h`, `5 h 12 min`, `12 min`.
+pub fn duration_text(seconds: u64) -> String {
+    let (days, hours, minutes) = (
+        seconds / 86_400,
+        seconds % 86_400 / 3600,
+        seconds % 3600 / 60,
+    );
+    if days > 0 {
+        format!("{days} j {hours} h")
+    } else if hours > 0 {
+        format!("{hours} h {minutes} min")
+    } else {
+        format!("{minutes} min")
+    }
+}
+
+/// The line of a pool in the dashboard's list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Summary {
+    pub answers: bool,
+    pub height: u64,
+    pub miners: u64,
+    /// `2,96 kH/s`, or one part per algorithm that is mined.
+    pub power: String,
+    /// What is owed to the miners, where the pool says it.
+    pub due: Option<String>,
+}
+
+pub fn summary(pool: &Pool, reading: &Reading) -> Summary {
+    let Ok(stats) = &reading.stats else {
+        return Summary::default();
+    };
+    match pool.kind {
+        Kind::Ltr => Summary {
+            answers: true,
+            height: whole(at(stats, &["job", "height"])),
+            miners: whole(at(stats, &["workers", "connected"])),
+            power: live::hashrate_text(
+                number(at(stats, &["hashrate", "hashes_per_second"])),
+                "H/s",
+            ),
+            // ltr-pool does not hold the wallet: what is owed is in the payer's journal.
+            due: None,
+        },
+        Kind::Fizzy => {
+            let parts: Vec<String> = [("rx", "RandomX"), ("fizzy", "FIZZYHASH")]
+                .iter()
+                .filter_map(|(key, name)| {
+                    let rate = number(at(stats, &["hashrate", key]));
+                    (rate > 0.0).then(|| format!("{} {name}", live::hashrate_text(rate, "H/s")))
+                })
+                .collect();
+            Summary {
+                answers: true,
+                height: whole(stats.get("height")),
+                miners: whole(stats.get("miners")),
+                power: if parts.is_empty() {
+                    live::hashrate_text(0.0, "H/s")
+                } else {
+                    parts.join(" · ")
+                },
+                due: Some(format!(
+                    "{} {} · {} en attente",
+                    live::amount_text(number(stats.get("owed"))),
+                    pool.symbol,
+                    live::amount_text(number(stats.get("pending")))
+                )),
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tone {
+    Plain,
+    Ok,
+    Warn,
+    Bad,
+}
+
+/// One line of a pool's page: what, its value, and a remark in small print.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub label: String,
+    pub value: String,
+    pub remark: String,
+    pub tone: Tone,
+}
+
+fn row(label: &str, value: String) -> Row {
+    Row {
+        label: label.to_string(),
+        value,
+        remark: String::new(),
+        tone: Tone::Plain,
+    }
+}
+
+fn remarked(label: &str, value: String, remark: String) -> Row {
+    Row {
+        remark,
+        ..row(label, value)
+    }
+}
+
+fn yes_no(label: &str, yes: bool, yes_text: &str, no_text: &str) -> Row {
+    Row {
+        tone: if yes { Tone::Ok } else { Tone::Warn },
+        ..row(label, if yes { yes_text } else { no_text }.to_string())
+    }
+}
+
+fn percent(value: f64) -> String {
+    format!("{} %", live::amount_text(value))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Section {
+    pub title: String,
+    pub rows: Vec<Row>,
+    /// Said under the table.
+    pub note: String,
+}
+
+/// What the page of a pool shows, from what its programs answered.
+pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
+    let empty = Value::Null;
+    let stats = reading.stats.as_ref().unwrap_or(&empty);
+    let service = reading
+        .service
+        .as_ref()
+        .and_then(|s| s.as_ref().ok())
+        .unwrap_or(&empty);
+    let count = |v: Option<&Value>| live::count_text(whole(v));
+    match pool.kind {
+        Kind::Ltr => {
+            let mut first = vec![
+                row("Port des mineurs", pool.port.to_string()),
+                row(
+                    "Frais de la pool",
+                    percent(number(stats.get("fee_bps")) / 100.0),
+                ),
+                remarked(
+                    "Puissance",
+                    live::hashrate_text(
+                        number(at(stats, &["hashrate", "hashes_per_second"])),
+                        "H/s",
+                    ),
+                    match whole(at(stats, &["hashrate", "minutes"])) {
+                        0 => String::new(),
+                        minutes => format!("estimée sur {minutes} minutes"),
+                    },
+                ),
+                remarked(
+                    "Connexions",
+                    count(at(stats, &["workers", "connected"])),
+                    pool.max_per_ip
+                        .map(|n| format!("{n} au plus par adresse IP"))
+                        .unwrap_or_default(),
+                ),
+                row(
+                    "Blocs trouvés / acceptés / refusés",
+                    format!(
+                        "{} / {} / {}",
+                        count(at(stats, &["blocks", "found"])),
+                        count(at(stats, &["blocks", "accepted"])),
+                        count(at(stats, &["blocks", "rejected"]))
+                    ),
+                ),
+                row(
+                    "Parts acceptées / refusées",
+                    format!(
+                        "{} / {}",
+                        count(at(stats, &["shares", "accepted"])),
+                        count(at(stats, &["shares", "rejected"]))
+                    ),
+                ),
+                row(
+                    "En marche depuis",
+                    duration_text(whole(stats.get("uptime_secs"))),
+                ),
+            ];
+            if let Some(version) = &pool.version {
+                first.insert(1, row("Programme", format!("ltr-pool {version}")));
+            }
+            let mut network = vec![row("Hauteur", count(at(stats, &["job", "height"])))];
+            let mut payments = Vec::new();
+            match &reading.service {
+                Some(Ok(_)) => {
+                    let measured = number(at(service, &["network", "hashesPerSecond"]));
+                    if measured > 0.0 {
+                        network.push(remarked(
+                            "Puissance du réseau",
+                            live::hashrate_text(measured, "H/s"),
+                            format!(
+                                "mesurée sur {} blocs",
+                                count(at(service, &["network", "blocks"]))
+                            ),
+                        ));
+                    }
+                    network.push(row(
+                        "Blocs de la pool sur 24 h",
+                        count(service.get("blocks24h")),
+                    ));
+                    let last = whole(at(service, &["lastBlock", "time"]));
+                    if last > 0 {
+                        network.push(remarked(
+                            "Dernier bloc de la pool",
+                            count(at(service, &["lastBlock", "height"])),
+                            utc_text(last),
+                        ));
+                    }
+                    payments.push(yes_no(
+                        "Le nœud répond",
+                        service
+                            .get("nodeAnswers")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        "oui",
+                        "non",
+                    ));
+                    let mut ledger = yes_no(
+                        "Journal des paiements",
+                        service
+                            .get("ledgerRead")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        "lu",
+                        "non lu",
+                    );
+                    let as_of = whole(service.get("paymentsAsOf"));
+                    if as_of > 0 {
+                        ledger.remark = format!("relevé du {}", utc_text(as_of));
+                    }
+                    payments.push(ledger);
+                    let maturity = whole(service.get("maturity"));
+                    if maturity > 0 {
+                        payments.push(row(
+                            "Maturité d'un bloc",
+                            format!("{} blocs", live::count_text(maturity)),
+                        ));
+                    }
+                }
+                Some(Err(e)) => payments.push(Row {
+                    tone: Tone::Bad,
+                    ..remarked("Service xtrapool-ltr", "ne répond pas".into(), e.clone())
+                }),
+                None => payments.push(remarked(
+                    "Service xtrapool-ltr",
+                    "non installé".into(),
+                    "sans lui : pas de chiffres par mineur ni de puissance mesurée".into(),
+                )),
+            }
+            vec![
+                Section { title: "Pool".into(), rows: first, note: String::new() },
+                Section { title: "Réseau".into(), rows: network, note: String::new() },
+                Section {
+                    title: "Paiements".into(),
+                    rows: payments,
+                    note: "Lecture seule. Ce qui est dû et ce qui a été envoyé se lisent dans le conteneur du portefeuille.".into(),
+                },
+            ]
+        }
+        Kind::Fizzy => {
+            let text =
+                |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or_default().to_string();
+            let first = vec![
+                row("Port des mineurs", pool.port.to_string()),
+                row(
+                    "Programme",
+                    format!("pool FIZZY {}", text(stats.get("version"))),
+                ),
+                row("Frais de la pool", percent(number(stats.get("fee")))),
+                row(
+                    "Puissance RandomX",
+                    live::hashrate_text(number(at(stats, &["hashrate", "rx"])), "H/s"),
+                ),
+                row(
+                    "Puissance FIZZYHASH",
+                    live::hashrate_text(number(at(stats, &["hashrate", "fizzy"])), "H/s"),
+                ),
+                row(
+                    "Mineurs / machines",
+                    format!(
+                        "{} / {}",
+                        count(stats.get("miners")),
+                        count(stats.get("workers"))
+                    ),
+                ),
+                row(
+                    "Parts acceptées / périmées / invalides",
+                    format!(
+                        "{} / {} / {}",
+                        count(at(stats, &["stats", "shares"])),
+                        count(at(stats, &["stats", "stale"])),
+                        count(at(stats, &["stats", "invalid"]))
+                    ),
+                ),
+                row(
+                    "Blocs trouvés / orphelins",
+                    format!(
+                        "{} / {}",
+                        count(at(stats, &["stats", "blocks"])),
+                        count(at(stats, &["stats", "orphaned"]))
+                    ),
+                ),
+            ];
+            let mut network = vec![row("Hauteur", count(stats.get("height")))];
+            // The node knows the difficulty of both algorithms; the pool, of those it mines.
+            let diffs = at(service, &["diffs"]).or_else(|| stats.get("diffs"));
+            for (key, name) in [("rx", "RandomX"), ("fizzy", "FIZZYHASH")] {
+                let value = whole(diffs.and_then(|d| d.get(key)));
+                if value > 0 {
+                    network.push(row(&format!("Difficulté {name}"), live::count_text(value)));
+                }
+            }
+            match &reading.service {
+                Some(Ok(_)) => {
+                    let peers = service
+                        .get("peers")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    network.push(Row {
+                        tone: if peers == 0 { Tone::Warn } else { Tone::Plain },
+                        ..row("Pairs du nœud", peers.to_string())
+                    });
+                    network.push(row(
+                        "Transactions en attente",
+                        count(service.get("mempool")),
+                    ));
+                    network.push(row("Version du nœud", text(service.get("version"))));
+                }
+                Some(Err(e)) => network.push(Row {
+                    tone: Tone::Bad,
+                    ..remarked("Nœud", "ne répond pas".into(), e.clone())
+                }),
+                None => {}
+            }
+            let on = stats
+                .get("payouts")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut switch = yes_no("Paiements", on, "activés", "suspendus");
+            switch.remark = text(stats.get("payout_note"));
+            let amount = |key: &str| {
+                format!(
+                    "{} {}",
+                    live::amount_text(number(stats.get(key))),
+                    pool.symbol
+                )
+            };
+            let payments = vec![
+                switch,
+                row("Paiement minimum", amount("payout_min")),
+                row(
+                    "Confirmations avant crédit",
+                    count(stats.get("confirmations")),
+                ),
+                row("Dû aux mineurs", amount("owed")),
+                row("En attente de confirmations", amount("pending")),
+                row("Déjà payé", amount("paid")),
+                remarked(
+                    "Frais de transaction du réseau",
+                    percent(number(stats.get("tx_fee"))),
+                    "retenus sur chaque paiement".into(),
+                ),
+            ];
+            vec![
+                Section {
+                    title: "Pool".into(),
+                    rows: first,
+                    note: String::new(),
+                },
+                Section {
+                    title: "Réseau".into(),
+                    rows: network,
+                    note: String::new(),
+                },
+                Section {
+                    title: "Paiements".into(),
+                    rows: payments,
+                    note: "Lecture seule : ces chiffres sont ceux que la pool publie.".into(),
+                },
+            ]
+        }
+    }
+}
+
+/// Where the settings this page cannot change are made: (what, where).
+pub fn elsewhere(pool: &Pool) -> Vec<(&'static str, &'static str)> {
+    match pool.kind {
+        Kind::Ltr => vec![
+            ("Frais de la pool", "Fichier /etc/lataris/pool.env de ce serveur, puis redémarrage du service lataris-pool."),
+            ("Paiements aux mineurs", "Dans le conteneur du portefeuille : payout.conf et ltr-payout.sh (Paiements_pool_Lataris.md)."),
+            ("Port des mineurs, relais du site", "installation/install.sh. Son option --no-lataris retire le relais : la pool n'est alors plus lue du tout."),
+        ],
+        Kind::Fizzy => vec![
+            ("Frais, paiement minimum, paiements", "Sur la machine de la pool : installation/fizzy/install-pool.sh (--fee, --payout)."),
+            ("Port des mineurs, relais vers la pool", "installation/install.sh : --fizzy-port, --fizzy-upstream. Son option --no-fizzy ferme le port des mineurs."),
+        ],
+    }
+}
+
+/// Where the pool runs, for the page of the node accesses.
+pub fn place(pool: &Pool) -> (&'static str, &'static str) {
+    match pool.kind {
+        Kind::Ltr => ("Ce serveur", "nœud et portefeuille : conteneur"),
+        Kind::Fizzy => ("Autre machine", "nœud, portefeuille et pool"),
+    }
+}
+
+/// What sets the pool's port and addresses, in a few words.
+pub fn set_by(pool: &Pool) -> &'static str {
+    match pool.kind {
+        Kind::Ltr => "/etc/lataris/pool.env et installation/install.sh",
+        Kind::Fizzy => "installation/install.sh : --fizzy-port, --fizzy-upstream",
+    }
+}
+
+/// Where the public API listens on this machine, from its settings file.
+pub fn api_listen(settings: &Settings) -> Option<String> {
+    let doc = read_json(&settings.api_settings)?;
+    let listen = doc.get("listen")?.as_str()?;
+    listen
+        .parse::<std::net::SocketAddr>()
+        .is_ok()
+        .then(|| listen.to_string())
+}
+
+/// The systemd units of a pool on this machine.
+pub fn units(pool: &Pool) -> &'static [&'static str] {
+    match pool.kind {
+        Kind::Ltr => &["lataris-pool.service", "xtrapool-ltr.service"],
+        Kind::Fizzy => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn external() -> Value {
+        json!({ "pools": [
+            { "id": "lataris", "kind": "ltr-pool", "label": "Lataris", "symbol": "LTR",
+              "algorithm": "RandomX-LTR", "stats": "/lataris/stats", "port": 3341,
+              "blockSeconds": 60, "maxPerIp": 4, "payoutEvery": "once a day", "minPayout": 10,
+              "maturityBlocks": 1000, "miner": "/lataris/miner/", "pool": "/lataris/pool",
+              "minerVersion": "0.1.1" },
+            { "id": "fizzy", "kind": "fizzy-pool", "label": "FIZZY", "symbol": "FZY",
+              "algorithm": "RandomX + FIZZYHASH", "stats": "/fizzy/stats", "pool": "/fizzy/node",
+              "miner": "/fizzy/miner/", "port": 3343, "blockSeconds": 1200 },
+            { "id": "odd", "kind": "something-else", "label": "Odd", "symbol": "ODD",
+              "stats": "/odd/stats", "port": 3999 },
+            { "id": "Bad Id", "kind": "ltr-pool", "label": "Bad", "symbol": "BAD",
+              "stats": "/bad/stats", "port": 3998 },
+            { "id": "away", "kind": "ltr-pool", "label": "Away", "symbol": "AWY",
+              "stats": "https://example.org/stats", "port": 3997 },
+            { "id": "lataris", "kind": "ltr-pool", "label": "Twice", "symbol": "LTR",
+              "stats": "/lataris/stats", "port": 3341 }
+        ] })
+    }
+
+    // The documents below are what the two pools answered on the server on 21/12/2026,
+    // cut down to the fields read here.
+    fn ltr_stats() -> Value {
+        json!({ "blocks": { "accepted": 29, "found": 29, "recent": [], "rejected": 0 },
+            "fee_bps": 100,
+            "hashrate": { "estimate": true, "hashes_per_second": "2959", "minutes": 10 },
+            "job": { "height": 10999 }, "network": "main",
+            "shares": { "accepted": 77871, "rejected": 527 }, "uptime_secs": 311901,
+            "workers": { "connected": 1 } })
+    }
+
+    fn ltr_service() -> Value {
+        json!({ "blocks": 29, "blocks24h": 4, "lastBlock": { "height": 10425, "time": 1797847899u64 },
+            "ledgerRead": true, "maturity": 1000,
+            "network": { "blocks": 60, "hashesPerSecond": 1237958.5666314678, "height": 10997 },
+            "nodeAnswers": true, "paymentsAsOf": 1797837331u64 })
+    }
+
+    fn fizzy_stats() -> Value {
+        json!({ "name": "FIZZY pool", "version": "2.1.0", "height": 90,
+            "hashrate": { "fizzy": 0.0, "rx": 11200.485 }, "miners": 1, "workers": 1,
+            "fee": 1.0, "payout_min": 1.0, "confirmations": 10, "tx_fee": 2.0,
+            "payouts": true, "payout_note": "", "diffs": { "rx": 21011223 },
+            "stats": { "shares": 3057, "stale": 9, "invalid": 0, "blocks": 50, "orphaned": 0 },
+            "owed": 0.0, "pending": 494.66578288, "paid": 1927.58714704 })
+    }
+
+    fn fizzy_node() -> Value {
+        json!({ "height": 72, "diffs": { "fizzy": 3723419, "rx": 7923696 }, "mempool": 1,
+            "peers": [], "version": "2.1.0" })
+    }
+
+    fn reading(stats: Value, service: Option<Value>) -> Reading {
+        Reading {
+            stats: Ok(stats),
+            service: service.map(Ok),
+            stats_from: None,
+            service_from: None,
+        }
+    }
+
+    fn value_of<'a>(sections: &'a [Section], title: &str, label: &str) -> &'a Row {
+        sections
+            .iter()
+            .find(|s| s.title == title)
+            .and_then(|s| s.rows.iter().find(|r| r.label == label))
+            .unwrap_or_else(|| panic!("no row « {label} » in « {title} »"))
+    }
+
+    #[test]
+    fn only_the_pools_the_website_would_show_are_kept() {
+        let pools = pools_from(&external());
+        assert_eq!(
+            pools.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["lataris", "fizzy"]
+        );
+        let ltr = &pools[0];
+        assert_eq!(
+            (ltr.kind, ltr.port, ltr.max_per_ip),
+            (Kind::Ltr, 3341, Some(4))
+        );
+        assert_eq!(ltr.service.as_deref(), Some("/lataris/pool"));
+        assert_eq!(ltr.payout_every.as_deref(), Some("once a day"));
+        assert_eq!(
+            (ltr.min_payout, ltr.maturity_blocks),
+            (Some(10.0), Some(1000))
+        );
+        assert_eq!(pools[1].kind, Kind::Fizzy);
+        assert_eq!(pools[1].payout_every, None);
+        assert!(pools_from(&json!({})).is_empty());
+        assert!(pools_from(&json!({ "pools": "no" })).is_empty());
+    }
+
+    #[test]
+    fn only_local_plain_addresses_are_read() {
+        assert_eq!(
+            split_url("http://127.0.0.1:47351/stats"),
+            Some(("127.0.0.1:47351".into(), "/stats".into()))
+        );
+        assert_eq!(
+            split_url("http://10.8.0.2:8656/pool/stats").unwrap().1,
+            "/pool/stats"
+        );
+        for refused in [
+            "https://127.0.0.1:47351/stats",
+            "http://example.org:80/stats",
+            "http://127.0.0.1/stats",
+            "http://127.0.0.1:0/stats",
+            "http://127.0.0.1:80/stats?x=1",
+            "http://127.0.0.1:80/a b",
+            "file:///etc/passwd",
+        ] {
+            assert_eq!(split_url(refused), None, "{refused}");
+        }
+        let sources = sources_from(&json!({ "sources": {
+            "/lataris/stats": { "url": "http://127.0.0.1:47351/stats", "host": "localhost" },
+            "/fizzy/stats": { "url": "http://10.8.0.2:8656/pool/stats" },
+            "/odd": { "url": "https://example.org/" },
+            "/host": { "url": "http://127.0.0.1:1/x", "host": "a\r\nb" }
+        } }));
+        assert_eq!(sources["/lataris/stats"].host, "localhost");
+        assert_eq!(sources["/fizzy/stats"].host, "10.8.0.2:8656");
+        assert!(!sources.contains_key("/odd"));
+        // A host that could break the request line is not sent.
+        assert_eq!(sources["/host"].host, "127.0.0.1:1");
+    }
+
+    #[test]
+    fn lataris_is_read_as_its_programs_answer() {
+        let pool = &pools_from(&external())[0];
+        let both = reading(ltr_stats(), Some(ltr_service()));
+        let line = summary(pool, &both);
+        assert_eq!((line.answers, line.height, line.miners), (true, 10999, 1));
+        // ltr-pool writes this figure as text.
+        assert_eq!(line.power, "3 kH/s");
+        assert_eq!(line.due, None);
+        let page = sections(pool, &both);
+        assert_eq!(value_of(&page, "Pool", "Frais de la pool").value, "1 %");
+        assert_eq!(value_of(&page, "Pool", "Programme").value, "ltr-pool 0.1.1");
+        assert_eq!(
+            value_of(&page, "Pool", "Connexions").remark,
+            "4 au plus par adresse IP"
+        );
+        assert_eq!(
+            value_of(&page, "Pool", "En marche depuis").value,
+            "3 j 14 h"
+        );
+        assert_eq!(
+            value_of(&page, "Réseau", "Puissance du réseau").value,
+            "1,2 MH/s"
+        );
+        let last = value_of(&page, "Réseau", "Dernier bloc de la pool");
+        assert_eq!(
+            (last.value.as_str(), last.remark.as_str()),
+            ("10\u{202f}425", "21/12/2026 10:11 UTC")
+        );
+        assert_eq!(
+            value_of(&page, "Paiements", "Le nœud répond").tone,
+            Tone::Ok
+        );
+        assert_eq!(
+            value_of(&page, "Paiements", "Journal des paiements").remark,
+            "relevé du 21/12/2026 07:15 UTC"
+        );
+
+        // Without the miner service, or when it does not answer, the pool is still shown.
+        let alone = sections(pool, &reading(ltr_stats(), None));
+        assert_eq!(
+            value_of(&alone, "Paiements", "Service xtrapool-ltr").value,
+            "non installé"
+        );
+        let silent = Reading {
+            service: Some(Err("injoignable".into())),
+            ..reading(ltr_stats(), None)
+        };
+        let row = value_of(
+            &sections(pool, &silent),
+            "Paiements",
+            "Service xtrapool-ltr",
+        )
+        .clone();
+        assert_eq!((row.value.as_str(), row.tone), ("ne répond pas", Tone::Bad));
+
+        let down = Reading {
+            stats: Err("injoignable".into()),
+            ..reading(json!({}), None)
+        };
+        assert_eq!(summary(pool, &down), Summary::default());
+    }
+
+    #[test]
+    fn fizzy_is_read_as_its_pool_and_node_answer() {
+        let pool = &pools_from(&external())[1];
+        let both = reading(fizzy_stats(), Some(fizzy_node()));
+        let line = summary(pool, &both);
+        assert_eq!((line.height, line.miners), (90, 1));
+        // Only the algorithm that is mined is named.
+        assert_eq!(line.power, "11,2 kH/s RandomX");
+        assert_eq!(line.due.as_deref(), Some("0 FZY · 494,66578288 en attente"));
+        let page = sections(pool, &both);
+        assert_eq!(
+            value_of(&page, "Pool", "Programme").value,
+            "pool FIZZY 2.1.0"
+        );
+        assert_eq!(
+            value_of(&page, "Pool", "Puissance FIZZYHASH").value,
+            "0 H/s"
+        );
+        // Both difficulties come from the node; the pool only has the one it mines.
+        assert_eq!(
+            value_of(&page, "Réseau", "Difficulté FIZZYHASH").value,
+            "3\u{202f}723\u{202f}419"
+        );
+        assert_eq!(value_of(&page, "Réseau", "Pairs du nœud").tone, Tone::Warn);
+        assert_eq!(value_of(&page, "Paiements", "Paiements").value, "activés");
+        assert_eq!(
+            value_of(&page, "Paiements", "Déjà payé").value,
+            "1\u{202f}927,58714704 FZY"
+        );
+
+        let mut paused = fizzy_stats();
+        paused["payouts"] = json!(false);
+        paused["payout_note"] = json!("wallet locked");
+        let page = sections(pool, &reading(paused, None));
+        let switch = value_of(&page, "Paiements", "Paiements");
+        assert_eq!(
+            (switch.value.as_str(), switch.remark.as_str(), switch.tone),
+            ("suspendus", "wallet locked", Tone::Warn)
+        );
+        assert_eq!(
+            value_of(&page, "Réseau", "Difficulté RandomX").value,
+            "21\u{202f}011\u{202f}223"
+        );
+
+        let idle = json!({ "hashrate": { "rx": 0.0, "fizzy": 0.0 } });
+        assert_eq!(summary(pool, &reading(idle, None)).power, "0 H/s");
+    }
+
+    #[test]
+    fn dates_and_durations_read_well() {
+        assert_eq!(utc_text(0), "01/01/1970 00:00 UTC");
+        assert_eq!(utc_text(1_709_164_799), "28/02/2024 23:59 UTC");
+        assert_eq!(utc_text(1_709_164_800), "29/02/2024 00:00 UTC");
+        assert_eq!(utc_text(1_797_847_899), "21/12/2026 10:11 UTC");
+        assert_eq!(duration_text(59), "0 min");
+        assert_eq!(duration_text(3 * 3600 + 12 * 60), "3 h 12 min");
+        assert_eq!(duration_text(311_901), "3 j 14 h");
+        assert!(valid_payout_every("once a day"));
+        for refused in [
+            "",
+            "Once a day",
+            "once/day",
+            "every <b>day</b>",
+            &"a".repeat(41),
+        ] {
+            assert!(!valid_payout_every(refused), "{refused}");
+        }
+    }
+}
