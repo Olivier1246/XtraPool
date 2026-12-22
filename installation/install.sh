@@ -464,6 +464,40 @@ else
     else
         info "unité miningcore.service installée (systemd inactif sur cette machine)"
     fi
+
+    # PostgreSQL must stop after Miningcore. Otherwise Miningcore cannot clear its payout
+    # ownership marker when both are stopped together (a reboot, or the automatic restarts
+    # that follow a system update), and it then refuses to start until an operator runs
+    # its recovery assistant: seen on the server on 22/12/2026. The fork ships the tool
+    # that orders the two units; it writes one drop-in, reloads systemd and restarts nothing.
+    ORDERING="$SRC/packaging/systemd/configure-postgresql-ordering.sh"
+    if [ "$HAVE_SYSTEMD" -eq 1 ] && [ -f "$ORDERING" ]; then
+        if ORDERED="$(bash "$ORDERING" 2>&1)"; then
+            info "$(printf '%s\n' "$ORDERED" | head -n 1)"
+        else
+            printf '%s\n' "$ORDERED" | sed 's/^/      /' >&2
+            info "ATTENTION : l'ordre d'arrêt entre Miningcore et PostgreSQL n'a pas pu être réglé (voir ci-dessus)."
+            info "            Sans lui, un redémarrage de la machine peut laisser Miningcore à l'arrêt : installation/README.md, « Miningcore refuse de démarrer »."
+        fi
+    fi
+
+    # Ubuntu restarts by itself the services that use a library it has just updated
+    # (needrestart, after the unattended upgrades). A PostgreSQL restarted under a running
+    # Miningcore leaves the same marker, so both are taken out of those automatic restarts:
+    # the updates are still installed, and the two services take them at their next restart,
+    # which the operator chooses. Nothing else of needrestart is changed.
+    if [ -d /etc/needrestart/conf.d ]; then
+        cat > /etc/needrestart/conf.d/xtrapool.conf <<'NEEDRESTART'
+# Written by XtraPool's installation/install.sh; rewritten at each run.
+# Miningcore and its database are never restarted by needrestart: restarting PostgreSQL
+# under a running Miningcore stops the pool until an operator recovers it by hand
+# (installation/README.md, "Miningcore refuse de démarrer").
+$nrconf{override_rc}{qr(^miningcore\.service$)} = 0;
+$nrconf{override_rc}{qr(^postgresql(@.+)?\.service$)} = 0;
+NEEDRESTART
+        chmod 0644 /etc/needrestart/conf.d/xtrapool.conf
+        info "needrestart : Miningcore et PostgreSQL ne sont plus redémarrés automatiquement après une mise à jour du système (/etc/needrestart/conf.d/xtrapool.conf)"
+    fi
 fi
 
 say "Configuration de référence de Miningcore"

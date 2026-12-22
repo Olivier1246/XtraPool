@@ -314,6 +314,73 @@ Essayé sur le laboratoire le 11/12/2026 : l'échec reproduit avec `xtrapool-1` 
 
 Non essayé : un Miningcore déjà installé, compilé pour .NET 10.0.15, sur une machine passée à .NET 10.0.16. D'après le fonctionnement de .NET, il continue de tourner (il accepte un .NET plus récent du même niveau 10.0) ; seule sa recompilation échoue.
 
+## Miningcore refuse de démarrer : marque de paiement restée dans la base (22/12/2026)
+
+### Ce qui est arrivé sur le serveur
+
+Le 22/12/2026 à 06:01, la mise à jour automatique de sécurité d'Ubuntu (`unattended-upgrade`) a remplacé les bibliothèques Kerberos. Dans la seconde qui a suivi, cinq services qui les utilisent ont été redémarrés ensemble, dont `miningcore` et `postgresql@18-main` (l'outil `needrestart` est installé sur ce serveur ; son nom n'apparaît pas dans le journal, mais c'est son rôle). PostgreSQL s'est arrêté à 06:01:34, Miningcore à 06:01:35 : Miningcore n'avait plus de base pour effacer sa marque « un processeur de paiements est en marche ». À son redémarrage il a trouvé cette marque et s'est arrêté (code 78), comme le fork le prévoit pour éviter un double paiement. Les huit pools de Miningcore sont restées arrêtées jusqu'à la remise en route à la main ; Lataris et FIZZY, qui ne passent pas par Miningcore, ont continué.
+
+Dans le journal de Miningcore :
+
+```
+[E] [PostgresPayoutManagerLease] RPC consumer diagnostic {"operation":"PostgresPayoutManagerLease.DisposeAsync","failure":"other",…}
+[W] [PostgresPayoutManagerLease] A durable payout-manager ownership marker remains without the advisory lock. Recorded owner: generation …, process …, token …
+```
+
+### Ce que le script fait maintenant
+
+1. **Ordre d'arrêt.** Il lance l'outil du fork (`packaging/systemd/configure-postgresql-ordering.sh`, dans `/opt/miningcore-src`) : PostgreSQL démarre avant Miningcore et s'arrête après lui. Un fichier, `/etc/systemd/system/miningcore.service.d/postgresql-ordering.conf` ; rien n'est redémarré. La documentation du fork demandait cette étape (`docs/systemd-postgresql-ordering.md`) ; le script ne la faisait pas avant le 22/12/2026. À refaire (relancer le script) après un changement de version majeure de PostgreSQL.
+2. **`needrestart`.** Il écrit `/etc/needrestart/conf.d/xtrapool.conf` : `miningcore.service` et les services `postgresql` ne sont plus redémarrés automatiquement après une mise à jour du système. Les mises à jour de sécurité sont toujours installées ; ces deux services les prennent à leur prochain redémarrage. Le reste de `needrestart`, et les autres services de la machine, ne sont pas touchés.
+
+Ce que cela couvre : un redémarrage de la machine, et un arrêt simultané des deux services. Ce que cela ne couvre pas : une coupure de courant, un arrêt forcé, un PostgreSQL arrêté ou redémarré à la main pendant que Miningcore tourne. Dans ces cas, la procédure ci-dessous reste nécessaire.
+
+**Redémarrer PostgreSQL à la main** (par exemple après une mise à jour de sécurité) se fait donc toujours dans cet ordre : `sudo systemctl stop miningcore`, puis `sudo systemctl restart postgresql@18-main`, puis `sudo systemctl start miningcore`.
+
+### Remise en route
+
+Procédure du fork (`docs/database.md`, « Recover payout-manager ownership safely »), telle qu'elle a été suivie le 22/12/2026.
+
+1. Arrêter le service et vérifier que l'ancien processus est mort (aucune ligne attendue) :
+
+```bash
+sudo systemctl stop miningcore
+pgrep -af Miningcore.dll
+```
+
+2. Vérifier qu'aucun paiement n'était en cours au moment de l'arrêt :
+
+```bash
+grep -iE "payout|payment|paid" /var/log/miningcore/*.log | tail -n 30
+```
+
+Le dernier cycle avant l'arrêt doit dire, pour chaque pool, qu'il n'y avait rien à payer ou que le paiement est terminé. **Si un paiement était en cours ou en erreur, ne pas continuer** : comparer d'abord le portefeuille de la monnaie et la base.
+
+3. Lancer l'assistant du fork. Il ne démarre ni minage ni portefeuille :
+
+```bash
+sudo bash -c 'set -a; . /etc/miningcore/miningcore.env; set +a; cd /opt/miningcore; exec runuser -u miningcore -- env LD_LIBRARY_PATH=/opt/miningcore STATE_DIRECTORY=/var/lib/miningcore /usr/bin/dotnet /opt/miningcore/Miningcore.dll -c /etc/miningcore/config.json --recover-payout-ownership'
+```
+
+Il affiche l'ancien propriétaire et les dix derniers lots de paiement. Choisir **3**, puis taper `STOPPED`, `CHECKED`, une référence d'incident, et `RELEASE` suivi du jeton que le journal donne après « token ». Garder le reçu affiché à la fin.
+
+4. Redémarrer et contrôler :
+
+```bash
+sudo systemctl start miningcore
+sleep 60; systemctl is-active miningcore; curl -s http://127.0.0.1:4000/api/pools | grep -o '"id": *"[a-z-]*"'
+```
+
+### Ce qui a été essayé
+
+| Essai | Résultat |
+| --- | --- |
+| Serveur, 22/12/2026 : les quatre étapes ci-dessus | Miningcore `active`, les huit pools servies |
+| Serveur, 22/12/2026 : l'outil du fork, en aperçu (`--dry-run`) puis pour de bon | Une seule base trouvée, `postgresql@18-main.service` ; fichier écrit ; `Wants` et `After` de `miningcore` la nomment ; Miningcore resté `active` |
+| Laboratoire : tests de l'outil fournis par le fork (`scripts/release/test-systemd-postgresql-ordering.sh`) | Réussis |
+| Laboratoire : le fichier de `needrestart` écrit par les lignes du script, lu par le vrai programme (`needrestart` 3.6, mode liste) | Lu sans erreur ; ses deux règles nomment `miningcore.service`, `postgresql@18-main.service` et `postgresql.service`, pas `nginx.service` ni `xtrapool-admin.service` |
+
+**Non essayé** : `install.sh` en entier avec ces deux étapes ; un second passage de l'outil du fork sur une machine déjà réglée, lancé par le script ; `needrestart` qui laisse réellement ces deux services en marche après une mise à jour (le laboratoire n'a pas systemd) ; un redémarrage de la machine après le réglage.
+
 ## Essais du script
 
 Essayé le 08/12/2026 sur le laboratoire (Ubuntu 24.04), sur un état remis à neuf :
