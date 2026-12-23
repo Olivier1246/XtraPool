@@ -9,6 +9,9 @@ import http.client, http.server, json, sys, urllib.parse
 
 PORT, UI_DIR, SITE_JSON, EXTERNAL_JSON, API_JSON = int(sys.argv[1]), *sys.argv[2:6]
 
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; "
+       "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+
 def forward(url, host=None):
     parts = urllib.parse.urlsplit(url)
     conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=10)
@@ -37,6 +40,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except OSError:
             return self._send(502, b'{"error":"unreachable"}')
         return super().do_GET()
+    def end_headers(self):
+        # The policy nginx sends with the website (installation/nginx/xtrapool.conf), so a
+        # page that needs more than it allows fails here as it would on the server.
+        self.send_header("Content-Security-Policy", CSP)
+        super().end_headers()
     def _send(self, status, body):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")

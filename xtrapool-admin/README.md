@@ -848,6 +848,36 @@ Bitcoin Core 31.1 et Bitcoin Cash Node 29.1.0 en chaînes privées, Miningcore `
 
 **Non essayé** : le serveur d'Olivier ; `install.sh` en entier après le déplacement de l'écriture de `/etc/xtrapool/api.json` (ces lignes ont été jouées seules) ; l'état des services lu auprès de systemd (le laboratoire n'a pas systemd : la page y affiche « absent de ce serveur, ou état illisible ») ; la lecture du relais FIZZY à travers le tunnel par le compte `xtrapool-admin` ; une vraie pool FIZZY (jouée par ses deux documents réels) ; nginx et Caddy devant ces pages.
 
+## Bandeau du site : message et paiements suspendus (23/12/2026)
+
+Le site public a un bandeau d'informations (voir `site-public/README.md`). Deux de ses informations viennent de ce service, par `site.json`.
+
+### Le message de l'opérateur
+
+Page « Réglages de la pool », bloc « Bandeau du site » : une case « Afficher un message », le message (une ligne, 200 caractères au plus), son importance (information ou avertissement) et une date de fin facultative, `JJ/MM/AAAA HH:MM` en heure UTC. La page rappelle l'heure UTC du moment.
+
+- Le changement passe par « Vérifier les changements » puis « Appliquer », comme le nom de la pool. Miningcore n'est pas redémarré.
+- Enregistré dans le fichier d'état (`notice` : `shown`, `text`, `level`, `until`). `site.json` ne reçoit `notice` que si la case est cochée et la date non passée.
+- Case décochée : le texte reste dans la page pour une prochaine fois, le site ne l'a plus. Champ vidé et case décochée : le message est supprimé.
+- Refusés, sans rien enregistrer : case cochée sans texte, texte de plus de 200 caractères, date illisible ou inexistante (31/02), date déjà passée au moment où elle est saisie.
+- Seul le formulaire de cette page change le message. Celui du tableau de bord (la liste des monnaies) le laisse tel quel.
+- Passé la date de fin, c'est le site qui cesse de l'afficher ; la page le signale par « date passée : il n'est plus affiché ».
+
+### Les paiements suspendus
+
+`site.json` porte `payoutsPaused` (vrai ou faux) : l'interrupteur des paiements de Miningcore, qui vaut pour toutes ses monnaies. Absent tant qu'il n'a pas pu être lu.
+
+- Suspendre ou reprendre depuis la page « Miningcore » récrit `site.json` aussitôt.
+- Le service relit l'interrupteur dans la base toutes les 60 secondes (première lecture 5 secondes après son démarrage) et récrit `site.json` s'il dit autre chose : le site suit donc aussi une suspension faite hors de ce service, par Miningcore lui-même sur un incident ou à la main dans la base.
+- Une lecture qui échoue ne change rien. Une application de changements en cours repousse l'écriture au tour suivant.
+- Cette lecture est une requête par minute sur la base de Miningcore, avec le compte déjà utilisé par le tableau de bord. Rien d'autre n'est écrit que `site.json`.
+
+### Essais du 23/12/2026 (laboratoire)
+
+Tests du service : 125 passés (3 nouveaux : lecture d'une date, formulaire du message, contenu de `site.json`). `cargo clippy` et `cargo fmt --check` sans remarque. Contrôle au navigateur `outils-labo/ui_news_check.py base` : 42 vérifications passées deux fois, état retrouvé identique ; le détail est dans `site-public/README.md`. Suspension faite dans la base hors du service : `site.json` l'a dit environ 25 secondes après.
+
+Non essayé : le serveur réel ; une suspension décidée par Miningcore lui-même (seul l'appel direct à la fonction de la base l'a été).
+
 ## Durée réelle d'un redémarrage
 
 Mesuré le 08/12/2026 : le port de minage rouvre en **5,9 s sans mineur connecté, mais en 64 s avec 50 mineurs connectés**. Le fork réserve ses ports de façon exclusive et doit attendre que le système libère les anciennes connexions ; c'est voulu et documenté par lui (`docs/configuration.md`, « Stratum listener reservation »), sans réglage pour le raccourcir. Tout changement appliqué depuis cette page (case à cocher ou accès à un nœud) coupe donc le minage **environ une minute** en conditions réelles. Les 7 à 8 secondes indiquées dans `Specification_activation_monnaies.md` avaient été mesurées sans mineur.

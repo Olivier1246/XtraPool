@@ -2,7 +2,8 @@
  *
  * Reads two things, both served from the same origin:
  *   site.json   written by the administration service: pool name, which coins are
- *               listed, and how each pool is mined right now;
+ *               listed, how each pool is mined right now, the operator's message for
+ *               the news ticker and whether the payments are suspended;
  *   /api/...    Miningcore's public, read-only API;
  *   external.json   written by the installer: pools that run beside Miningcore (Lataris'
  *               and FIZZY's own pool programs), each with the address of its statistics
@@ -21,6 +22,7 @@
 
   const view = document.getElementById('view');
   const banner = document.getElementById('banner');
+  const news = document.getElementById('news');
   const updated = document.getElementById('updated');
 
   /** site.json, pools by id, and the user's choices on the current page. */
@@ -30,6 +32,8 @@
     calc: { pool: '', rate: '', unit: null, reward: '' }, // what was typed in the calculator
     loadedAt: 0, error: '', coreError: '',
     ext: [], extStats: new Map(), extPool: new Map(),     // pools beside Miningcore, their statistics, their miner service
+    seen: null, apiDown: false,                           // the last site.json read, even when Miningcore's API did not answer
+    lastBlocks: [],                                       // the latest block of each coin, kept by the home page for the ticker
   };
 
   // ------------------------------------------------------------ small helpers
@@ -228,7 +232,14 @@
   const stratumHost = () => S.site.stratumHost || location.hostname || 'pool-address';
 
   async function loadCore() {
-    const [site, pools] = await Promise.all([getJSON('site.json'), getJSON('/api/pools')]);
+    // site.json is kept on its own: the ticker still gives the operator's message, and says
+    // that the pools are offline, while Miningcore's API does not answer.
+    const asked = [
+      getJSON('site.json').then((doc) => { S.seen = doc; return doc; }),
+      getJSON('/api/pools').then((doc) => { S.apiDown = false; return doc; }, (error) => { S.apiDown = true; throw error; }),
+    ];
+    await Promise.allSettled(asked);   // both answers are in before the first failure is reported
+    const [site, pools] = await Promise.all(asked);
     S.site = site;
     S.pools = new Map((pools.pools || []).map((p) => [p.id, p]));
     S.loadedAt = Date.now();
@@ -699,6 +710,18 @@
       const coin = coinOfPool(block.poolId);
       return coin ? symbolOf(coin) : '';
     };
+    // For the ticker: the latest block of each coin, the orphaned ones left out.
+    const latest = new Map();
+    for (const block of [...blocksOf.values()].filter(Boolean).flat().concat(extLive.flatMap((f) => f.recent))) {
+      const ext = extByKey(block.poolId);
+      const coin = ext ? null : coinOfPool(block.poolId);
+      const key = ext ? ext.id : coin ? coin.coin : '';
+      const at = Date.parse(block.created);
+      if (!key || block.status === 'orphaned' || !Number.isFinite(at)) continue;
+      const known = latest.get(key);
+      if (!known || at > known.at) latest.set(key, { key, at, created: block.created, height: Number(block.blockHeight) || 0, symbol: symbolFor(block) || key.toUpperCase() });
+    }
+    S.lastBlocks = [...latest.values()].sort((a, b) => b.at - a.at).slice(0, NEWS_BLOCKS);
 
     // Totals over the pools of the listed coins, as the API gives them.
     const all = coins.flatMap(apisOf);
@@ -1522,6 +1545,96 @@
     ];
   }
 
+  // ------------------------------------------------------------ news ticker
+  //
+  // A band under the header. On every page: the pools that are offline, the payments that
+  // are suspended and the operator's message (site.json, "notice"). On the home page, the
+  // latest block of each coin as well. Nothing to say: no band. It only moves when its text
+  // is wider than its box, stops under the pointer or the keyboard focus, and is laid out
+  // on several lines, still, for a visitor who asked their system for less motion.
+
+  const NEWS_BLOCKS = 6;
+  const NEWS_SPEED = 70;                          // pixels per second, about
+  const NEWS_DURATIONS = [15, 20, 30, 40, 60, 80, 120];   // seconds; the classes of style.css
+  const lessMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  let newsDrawn = '';
+
+  /** What the ticker says now: [{ key, cls, text }] and, for a block, href, height and created. */
+  function newsItems(home) {
+    const items = [];
+    const site = S.seen || S.site;
+    if (!site || !Array.isArray(site.coins)) return items;
+    const open = (coin) => coin.pools.filter((p) => p.stratum || p.minedVia);
+    const mined = site.coins.filter((c) => c.state === 'on' && open(c).length);
+    if (S.apiDown) {
+      // Miningcore's API does not answer: every pool it serves is counted offline.
+      if (mined.length) items.push({ key: 'core', cls: 'bad', text: (mined.length === 1 ? 'Pool offline: ' : 'Pools offline: ') + mined.map((c) => c.label).join(', ') });
+    } else if (S.site) {
+      for (const coin of mined) {
+        const apis = open(coin).map((p) => S.pools.get(p.id)).filter(Boolean);
+        if (!apis.length) items.push({ key: 'off-' + coin.coin, cls: 'bad', text: coin.label + ' pool offline' });
+        else if (apis.some((a) => a.networkStats && Number.isInteger(a.networkStats.connectedPeers) && a.networkStats.connectedPeers === 0)) {
+          items.push({ key: 'peers-' + coin.coin, cls: 'bad', text: coin.label + ': the node of the pool has no peer' });
+        }
+      }
+    }
+    const figures = S.site ? S.ext.map((ext) => ({ ext, f: extFigures(ext) })) : [];
+    for (const { ext, f } of figures) if (!f) items.push({ key: 'off-' + ext.id, cls: 'bad', text: ext.label + ' pool offline' });
+    if (site.payoutsPaused === true && mined.length) {
+      items.push({ key: 'paused', cls: 'warn', text: 'Payouts paused: ' + mined.map((c) => c.label).join(', ') + '. Balances keep being counted.' });
+    }
+    for (const { ext, f } of figures) if (f && f.payouts === false) items.push({ key: 'paused-' + ext.id, cls: 'warn', text: ext.label + ': payouts paused. Balances keep being counted.' });
+    const notice = site.notice;
+    if (notice && typeof notice === 'object' && typeof notice.text === 'string' && notice.text.trim() && notice.text.length <= 200
+      && (notice.until === null || notice.until === undefined || (Number.isFinite(notice.until) && notice.until * 1000 > Date.now()))) {
+      items.push({ key: 'notice', cls: notice.level === 'warn' ? 'warn' : 'note', text: notice.text.trim() });
+    }
+    if (home && S.site && !S.apiDown) {
+      for (const b of S.lastBlocks) items.push({ key: 'block-' + b.key, cls: '', text: b.symbol + ' block ', href: '#' + b.key, height: b.height, created: b.created });
+    }
+    return items;
+  }
+
+  function newsList(items, again) {
+    return el('ul', again ? { class: 'again', 'aria-hidden': 'true' } : {}, items.map((item) => {
+      const words = item.href
+        ? el('a', { href: item.href, tabindex: again ? '-1' : null }, item.text, el('span', { class: 'num' }, fmtNumber(item.height, 0)), ' found ',
+          el('span', { 'data-ago': item.created }, fmtAgo(item.created)))
+        : item.text;
+      return el('li', { class: item.cls || null }, el('span', { class: 'dot', 'aria-hidden': 'true' }), words);
+    }));
+  }
+
+  function drawNews(home, force) {
+    const items = newsItems(home);
+    if (!items.length) {
+      news.hidden = true;
+      news.replaceChildren();
+      newsDrawn = '';
+      return;
+    }
+    const drawn = JSON.stringify(items.map((i) => [i.key, i.cls, i.text, i.href || '', i.height || 0, i.created || '']));
+    if (drawn === newsDrawn && !force) {
+      // Same news: only the ages move on, without starting the band again.
+      for (const node of news.querySelectorAll('[data-ago]')) node.textContent = fmtAgo(node.getAttribute('data-ago'));
+      return;
+    }
+    newsDrawn = drawn;
+    const first = newsList(items, false);
+    const belt = el('div', { class: 'belt' }, first);
+    const box = el('div', { class: 'view' }, belt);
+    news.className = 'ticker' + (items.some((i) => i.cls === 'bad') ? ' alert' : '');
+    news.replaceChildren(el('div', { class: 'tag' }, 'News'), box);
+    news.hidden = false;
+    const width = first.scrollWidth;
+    if (width <= box.clientWidth) return;                    // everything fits: nothing moves
+    if (lessMotion && lessMotion.matches) { news.classList.add('still'); return; }
+    belt.append(newsList(items, true));
+    const wanted = width / NEWS_SPEED;
+    const seconds = NEWS_DURATIONS.reduce((best, d) => (Math.abs(d - wanted) < Math.abs(best - wanted) ? d : best));
+    news.classList.add('run', 'd' + seconds);
+  }
+
   // ------------------------------------------------------------ routing and refresh
 
   let renderSeq = 0;
@@ -1555,6 +1668,7 @@
       const current = link.dataset.nav === section;
       if (current) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
     }
+    drawNews(route === '', false);
     const notes = [];
     if (DEMO) notes.push('Demonstration: data recorded on the test lab. Test coins, without value.');
     const problem = S.coreError || S.error;
@@ -1578,6 +1692,12 @@
     render();
   }
 
+  // The band is measured against its box: measured again when the window changes, and when
+  // the visitor turns the reduction of motion on or off.
+  let newsTimer = 0;
+  const redrawNews = () => drawNews(location.hash.replace(/^#/, '') === '', true);
+  window.addEventListener('resize', () => { clearTimeout(newsTimer); newsTimer = setTimeout(redrawNews, 200); });
+  if (lessMotion && lessMotion.addEventListener) lessMotion.addEventListener('change', redrawNews);
   window.addEventListener('hashchange', () => { window.scrollTo(0, 0); render(); });
   render();
   if (!DEMO) setInterval(refresh, REFRESH_MS);

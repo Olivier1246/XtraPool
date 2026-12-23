@@ -203,6 +203,62 @@ Essayé le 21/12/2026 avec `outils-labo/ui_fizzy_check.py` (laboratoire de `fzy_
 
 Non essayé : les valeurs du réseau principal ; un autre navigateur que Chrome ; `ui_lataris_check.py` et les autres scripts de contrôle du site, non relancés (ils demandent leurs laboratoires) ; le serveur d'Olivier.
 
+## Bandeau d'informations (23/12/2026)
+
+Une bande sous le menu, « News ». Rien à dire : pas de bande.
+
+| Information | Pages | Couleur et forme | D'où elle vient |
+|---|---|---|---|
+| `Pools offline: …` | toutes | rouge, carré | l'API de Miningcore (`/api/pools`) ne répond pas : toutes ses monnaies ouvertes au minage sont comptées hors ligne |
+| `<monnaie> pool offline` | toutes | rouge, carré | une monnaie ouverte au minage dont aucune pool n'est dans `/api/pools` ; ou une pool à côté de Miningcore (Lataris, FIZZY) dont les statistiques ne répondent pas |
+| `<monnaie>: the node of the pool has no peer` | toutes | rouge, carré | `networkStats.connectedPeers` vaut 0 pour une pool de la monnaie |
+| `Payouts paused: …` | toutes | jaune, losange | `payoutsPaused` de `site.json`, écrit par l'administration (toutes les monnaies de Miningcore) ; `payouts` à faux dans les statistiques de la pool FIZZY |
+| message de l'opérateur | toutes | bleu ou jaune | `notice` de `site.json`, saisi dans « Réglages de la pool » de l'administration |
+| `<symbole> block <hauteur> found … ago` | accueil | vert, rond | le dernier bloc non orphelin de chaque monnaie, six au plus, du plus récent au plus ancien ; lien vers la page de la monnaie |
+
+L'ordre est celui du tableau. Le cadre est rouge dès qu'une ligne rouge est présente.
+
+**Défilement.** Le texte ne défile que s'il est plus large que son cadre ; il est alors écrit deux fois à la suite, la seconde copie étant cachée aux lecteurs d'écran et au clavier. Il s'arrête sous la souris et quand le clavier est sur un de ses liens. La durée d'un tour est choisie parmi sept classes de `style.css` (15 à 120 s) pour une vitesse d'environ 70 pixels par seconde : la politique de contenu du site interdit les styles posés dans la page. Pour un visiteur qui a demandé moins d'animations à son système, rien ne défile : le texte passe sur plusieurs lignes.
+
+**Rafraîchissement.** Toutes les 30 secondes, comme le reste de la page. Si les informations n'ont pas changé, seuls les âges (« 12 min ago ») sont récrits : le défilement ne repart pas du début.
+
+**Message de l'opérateur.** `notice` : `text` (200 caractères au plus), `level` (`info` ou `warn`), `until` (secondes Unix, ou `null`). Le texte est posé avec `textContent` : il n'est jamais lu comme du HTML. Passé `until`, le site ne l'affiche plus, à l'heure de l'ordinateur du visiteur.
+
+`site.json` est maintenant gardé même quand `/api/pools` ne répond pas : le bandeau donne alors le message de l'opérateur et dit que les pools sont hors ligne, y compris à la première visite.
+
+### Limites
+
+- Le nombre de pairs d'un nœud est celui que Miningcore publie. Pour la famille Bitcoin, Miningcore ne le relit que toutes les 10 minutes (`BitcoinJobManagerBase`) : mesuré au laboratoire, l'alerte est apparue environ 6 minutes après la coupure, et peut mettre jusqu'à 10 minutes.
+- Un nœud arrêté alors que Miningcore tourne encore : non essayé. Miningcore ne publie rien qui le dise ; ce cas n'est pas signalé par le bandeau.
+- Lataris : `ltr-pool` ne publie pas l'état de ses paiements ; leur suspension n'est pas signalée.
+- Quand `/api/pools` ne répond pas à la première visite, les pages de Lataris et de FIZZY ne s'affichent pas non plus, alors que ces pools tournent : comportement antérieur, inchangé.
+- Le dernier bloc d'une monnaie est affiché quel que soit son âge.
+- Pas de bouton de pause : l'arrêt se fait par la souris ou le clavier. Sur un écran tactile, non essayé.
+
+### Essais (23/12/2026, laboratoire)
+
+Laboratoire : Bitcoin et Bitcoin Cash en regtest sur Miningcore, Lataris réel en regtest, relais FIZZY simulé, `ext_lab_site.py` qui envoie la politique de contenu du vrai site, Chrome sans écran. `outils-labo/ui_news_check.py base` : 42 vérifications, passées deux fois, l'état de l'administration retrouvé identique.
+
+| Cas | Résultat |
+|---|---|
+| Accueil sans alerte | un bloc par monnaie (LTR, BTC, BCH), liens vers les pages, cadre gris |
+| Autre page sans alerte ni message | pas de bandeau |
+| Message avec `<b>` et `&` | affiché tel quel, aucun élément HTML créé |
+| Autre page avec message | le message seul, sans les blocs |
+| Fenêtre de 420 px | défile vers la gauche, seconde copie cachée, s'arrête sous la souris et au clavier |
+| Moins d'animations demandé | rien ne bouge, plusieurs lignes, tout dans le cadre |
+| Rafraîchissement de 30 s | le bandeau n'est pas redessiné |
+| Paiements suspendus depuis l'administration | `Payouts paused: Bitcoin, Bitcoin Cash. Balances keep being counted.` sur toutes les pages, avant le message ; retiré à la reprise |
+| Paiements suspendus dans la base, hors de l'administration | `site.json` l'a dit environ 25 s après ; bandeau à jour |
+| FIZZY dit ses paiements arrêtés | `FIZZY: payouts paused. Balances keep being counted.`, cadre gris |
+| Relais FIZZY arrêté | `FIZZY pool offline`, cadre rouge, sur toutes les pages ; plus de bloc FZY à l'accueil |
+| Nœuds Bitcoin coupés de leurs pairs | `Bitcoin: the node of the pool has no peer`, environ 6 minutes après |
+| Miningcore arrêté, première visite | `Pools offline: Bitcoin, Bitcoin Cash` et le message de l'opérateur |
+| Miningcore arrêté, page déjà ouverte | idem au rafraîchissement suivant, tableau des monnaies gardé ; retour à la normale après le redémarrage |
+| Console du navigateur | aucune erreur, aucun refus de la politique de contenu |
+
+Non essayé : le serveur réel, nginx et Caddy devant le site, Monero et Zecnero (leur nombre de pairs vient d'un autre code de Miningcore), un écran tactile, un autre navigateur que Chrome, `ui_site_check.py` et les autres contrôles plus anciens du site.
+
 ## Page « API » (21/12/2026)
 
 Quatrième entrée du menu, adresse `#api`. Elle décrit en anglais les routes de lecture : règles (lecture seule, `GET`, limite de débit, ouverture aux autres sites), la route unifiée `/api/v1/` avec la table de ses champs, les routes d'un mineur et celles des blocs et paiements d'une pool. Les exemples sont écrits avec l'adresse du site ouvert, la liste des monnaies est lue dans `/api/v1/pools` (la page s'affiche sans elle), et les exemples par pool prennent un identifiant de pool réel. Service, règles et essais : `xtrapool-api/README.md` ; contrôles dans Chrome : `outils-labo/ui_api_check.py` (22 contrôles réussis le 21/12/2026, à 1180 px et 390 px).

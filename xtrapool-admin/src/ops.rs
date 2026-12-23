@@ -182,6 +182,44 @@ pub struct State {
     /// pool without an entry is shown, with the values the installer wrote.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub external: BTreeMap<String, ExternalChoice>,
+    /// The message the operator wrote for the news ticker of the website.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<Notice>,
+}
+
+/// A message of the operator in the news ticker of the website.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Notice {
+    /// Given to the website. Unticked, the text stays here for a later use.
+    pub shown: bool,
+    pub text: String,
+    #[serde(default)]
+    pub level: NoticeLevel,
+    /// Unix time after which the website stops showing it. None: until it is unticked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum NoticeLevel {
+    #[default]
+    Info,
+    Warn,
+}
+
+pub const NOTICE_MAX_CHARS: usize = 200;
+
+/// One line of plain text, 1 to 200 characters.
+pub fn valid_notice_text(text: &str) -> bool {
+    (1..=NOTICE_MAX_CHARS).contains(&text.chars().count()) && !text.chars().any(char::is_control)
+}
+
+impl Notice {
+    /// Whether the website is to show it at `now` (Unix seconds).
+    pub fn live(&self, now: u64) -> bool {
+        self.shown && self.until.is_none_or(|until| until > now)
+    }
 }
 
 /// The operator's choices for one pool that runs beside Miningcore. They only change what
@@ -254,6 +292,7 @@ pub fn load_state(settings: &Settings, model: &Model) -> Result<State, String> {
             stratum_host: None,
             coins: BTreeMap::new(),
             external: BTreeMap::new(),
+            notice: None,
         },
         Err(e) => return Err(format!("lecture de {} : {e}", settings.state_file)),
     };
@@ -276,7 +315,7 @@ pub fn write_atomic(path: &str, contents: &str) -> Result<(), String> {
     std::fs::rename(&tmp, target).map_err(|e| format!("remplacement de {path} : {e}"))
 }
 
-fn unix_now() -> u64 {
+pub fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -287,6 +326,45 @@ fn unix_now() -> u64 {
 /// whether it can be mined directly, through a parent pool, or not at all right now.
 /// It holds nothing secret: only what the website shows anyway.
 pub fn site_json(settings: &Settings, model: &Model, state: &State) -> String {
+    site_json_at(settings, model, state, payouts_flag(settings), unix_now())
+}
+
+// What is known of Miningcore's payout switch: 0 not read yet, 1 payments run, 2 suspended.
+static PAYOUTS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Records what the payout switch of Miningcore was just read as, for the website's file.
+pub fn set_payouts_flag(paused: bool) {
+    PAYOUTS.store(
+        if paused { 2 } else { 1 },
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// What the website's file on disk says of the payout switch, if it says anything.
+pub fn site_payouts_flag(settings: &Settings) -> Option<bool> {
+    let text = std::fs::read_to_string(&settings.site_file).ok()?;
+    serde_json::from_str::<Value>(&text).ok()?["payoutsPaused"].as_bool()
+}
+
+/// The payout switch as last read; before any reading, what the file on disk already says,
+/// so that rewriting the file never drops what a miner is being told.
+pub fn payouts_flag(settings: &Settings) -> Option<bool> {
+    match PAYOUTS.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => site_payouts_flag(settings),
+    }
+}
+
+/// `site_json` with the two things it does not find in the state: whether Miningcore's
+/// payments are suspended (None: not known, the key is left out) and the time.
+pub fn site_json_at(
+    settings: &Settings,
+    model: &Model,
+    state: &State,
+    payouts_paused: Option<bool>,
+    now: u64,
+) -> String {
     let coins: Vec<Value> = model
         .coins
         .iter()
@@ -324,7 +402,7 @@ pub fn site_json(settings: &Settings, model: &Model, state: &State) -> String {
             })
         })
         .collect();
-    let doc = json!({
+    let mut doc = json!({
         "poolName": state.pool_name,
         "stratumHost": state.shown_stratum_host(settings),
         "tlsFingerprint": crate::tls::fingerprint(settings),
@@ -333,6 +411,15 @@ pub fn site_json(settings: &Settings, model: &Model, state: &State) -> String {
         // Pools beside Miningcore: only what the operator changed from the page.
         "external": state.external,
     });
+    // The news ticker of the website: the operator's message while it is to be shown, and
+    // whether the payments of the pools Miningcore serves are suspended.
+    if let Some(notice) = state.notice.as_ref().filter(|n| n.live(now)) {
+        doc["notice"] =
+            json!({ "text": notice.text, "level": notice.level, "until": notice.until });
+    }
+    if let Some(paused) = payouts_paused {
+        doc["payoutsPaused"] = json!(paused);
+    }
     serde_json::to_string_pretty(&doc).unwrap_or_default() + "\n"
 }
 

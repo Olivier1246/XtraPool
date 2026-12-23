@@ -533,7 +533,7 @@ Ce que fait la configuration :
 | `/admin/` | Transmis à xtrapool-admin pour les adresses autorisées, 403 pour les autres |
 | port 80 | Redirigé vers HTTPS |
 
-Réduction de la surface exposée : HTTP/2, HTTP/3, résolveur DNS, tickets de session TLS, `alias`, `map` et les modules annexes ne sont pas utilisés. La plupart des avis de sécurité nginx de 2026 portent sur ces fonctions ; la liste est en tête du fichier. **Les mises à jour de sécurité automatiques d'Ubuntu doivent être actives** sur le serveur, **sauf pour PostgreSQL** : son redémarrage arrête la pool jusqu'à une intervention manuelle (point 3). PostgreSQL se met à jour à la main, Miningcore arrêté avant. Réglage non écrit ni testé ici.
+Réduction de la surface exposée : HTTP/2, HTTP/3, résolveur DNS, tickets de session TLS, `alias`, `map` et les modules annexes ne sont pas utilisés. La plupart des avis de sécurité nginx de 2026 portent sur ces fonctions ; la liste est en tête du fichier. **Les mises à jour de sécurité automatiques d'Ubuntu doivent être actives** sur le serveur. Depuis le 22/12/2026, l'installateur règle `needrestart` pour qu'il ne redémarre de lui-même ni Miningcore ni PostgreSQL à la suite d'une de ces mises à jour, et lie les deux services dans systemd : voir « Miningcore refuse de démarrer : marque de paiement restée dans la base ». Un redémarrage de PostgreSQL fait à la main se fait toujours Miningcore arrêté avant.
 
 Un message `gzip filter failed to use preallocated memory` apparaît une fois par processus dans le journal d'erreurs de nginx 1.24 : sans effet constaté sur les réponses.
 
