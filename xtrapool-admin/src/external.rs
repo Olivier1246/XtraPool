@@ -327,6 +327,45 @@ pub fn utc_text(seconds: u64) -> String {
     )
 }
 
+/// The reverse of `utc_text`: `24/12/2026 09:00` (UTC) as Unix seconds. None for anything
+/// else, a date that does not exist included (31/02, 25:00).
+pub fn parse_utc(text: &str) -> Option<u64> {
+    let (date, time) = text.trim().split_once(' ')?;
+    let numbers = |part: &str, by: char, widths: &[usize]| -> Option<Vec<i64>> {
+        let fields: Vec<&str> = part.split(by).collect();
+        if fields.len() != widths.len() {
+            return None;
+        }
+        fields
+            .iter()
+            .zip(widths)
+            .map(|(f, w)| {
+                (f.len() == *w && f.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| f.parse::<i64>().ok())
+                    .flatten()
+            })
+            .collect()
+    };
+    let d = numbers(date, '/', &[2, 2, 4])?;
+    let t = numbers(time.trim(), ':', &[2, 2])?;
+    let (day, month, year, hour, minute) = (d[0], d[1], d[2], t[0], t[1]);
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || hour > 23 || minute > 59 {
+        return None;
+    }
+    // Day count from a civil date (Howard Hinnant's algorithm).
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let seconds = u64::try_from(days * 86_400 + hour * 3600 + minute * 60).ok()?;
+    // A day the month does not have comes back as another date: refused.
+    (utc_text(seconds) == format!("{day:02}/{month:02}/{year} {hour:02}:{minute:02} UTC"))
+        .then_some(seconds)
+}
+
 /// `3 j 14 h`, `5 h 12 min`, `12 min`.
 pub fn duration_text(seconds: u64) -> String {
     let (days, hours, minutes) = (
@@ -767,6 +806,38 @@ pub fn units(pool: &Pool) -> &'static [&'static str] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_date_typed_in_the_page_is_read_back_as_the_same_instant() {
+        assert_eq!(parse_utc("01/01/1970 00:00"), Some(0));
+        assert_eq!(parse_utc("24/12/2026 09:00"), Some(1_798_102_800));
+        assert_eq!(parse_utc(" 29/02/2028 23:59 "), Some(1_835_481_540));
+        for seconds in [0u64, 951_782_400, 1_798_102_800, 4_102_444_740] {
+            let text = utc_text(seconds);
+            assert_eq!(
+                parse_utc(text.trim_end_matches(" UTC")),
+                Some(seconds),
+                "{text}"
+            );
+        }
+        for bad in [
+            "",
+            "24/12/2026",
+            "24/12/2026 9:00",
+            "24-12-2026 09:00",
+            "31/02/2026 09:00",
+            "29/02/2027 09:00",
+            "24/13/2026 09:00",
+            "00/12/2026 09:00",
+            "24/12/2026 24:00",
+            "24/12/2026 09:60",
+            "24/12/26 09:00",
+            "24/12/2026 09:00 UTC",
+            "+4/12/2026 09:00",
+        ] {
+            assert_eq!(parse_utc(bad), None, "{bad}");
+        }
+    }
     use serde_json::json;
 
     fn external() -> Value {

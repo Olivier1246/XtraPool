@@ -28,7 +28,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use nodes::Family;
-use ops::{DrainInfo, ExternalChoice, Outcome, Settings, State};
+use ops::{DrainInfo, ExternalChoice, Notice, NoticeLevel, Outcome, Settings, State};
 use rules::{next_state, CoinState, Model};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -993,7 +993,7 @@ async fn dashboard(
     .into_response()
 }
 
-/// The pool name and the host name shown to miners.
+/// The pool name, the host name shown to miners and the message of the website's ticker.
 async fn settings_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) -> Response {
     let Some(csrf) = session_csrf(&app, &headers) else {
         return Redirect::to("/admin/login").into_response();
@@ -1022,6 +1022,8 @@ async fn settings_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) ->
             )
         })
         .collect();
+    let notice = view.state.notice.as_ref();
+    let now = ops::unix_now();
     let body = format!(
         r#"<header><h1>Réglages de la pool</h1>
 <form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="{csrf}"><button type="submit" class="ghost">Se déconnecter</button></form></header>
@@ -1033,8 +1035,44 @@ async fn settings_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) ->
 <h2>Adresse de connexion des mineurs</h2>
 <p><input type="text" name="stratum_host" value="{stratum_host}" maxlength="253"></p>
 <p class="muted">Nom ou adresse IP que le site donne aux mineurs, devant le port de minage. Le changer ne redémarre rien et ne coupe aucun mineur : c'est un affichage. Ce nom doit pointer vers ce serveur (DNS) ; ce service ne le vérifie pas. Champ vidé : retour au nom donné à l'installation{installed}.</p>
+<h2 id="bandeau">Bandeau du site</h2>
+<p class="muted">Le site affiche de lui-même les pools hors ligne, les paiements suspendus et, sur sa page d'accueil, les derniers blocs trouvés. Ce message s'y ajoute, sur toutes les pages. L'enregistrer ne redémarre rien.</p>
+<input type="hidden" name="notice_present" value="1">
+<p><label><input type="checkbox" name="notice_on" value="on"{notice_on}> Afficher un message</label>{notice_now}</p>
+<p><label>Message (en anglais, comme le site ; 200 caractères au plus, sur une ligne)<br>
+<input type="text" name="notice_text" value="{notice_text}" maxlength="200" style="width:100%"></label></p>
+<p class="row"><label>Importance<br><select name="notice_level"><option value="info"{level_info}>Information (bleu)</option><option value="warn"{level_warn}>Avertissement (jaune)</option></select></label>
+<label>Afficher jusqu'au (facultatif, heure UTC)<br><input type="text" name="notice_until" value="{notice_until}" maxlength="16" placeholder="JJ/MM/AAAA HH:MM"></label></p>
+<p class="muted">Passé cette date, le message disparaît du site sans intervention. Champ vide : il reste jusqu'à ce que la case soit décochée. Il est <span class="num">{clock}</span> UTC.</p>
 <p><button type="submit">Vérifier les changements</button></p>
 </form>"#,
+        notice_on = if notice.is_some_and(|n| n.shown) {
+            " checked"
+        } else {
+            ""
+        },
+        notice_now = match notice {
+            Some(n) if n.shown && !n.live(now) =>
+                r#" <span class="tag warn">date passée : il n'est plus affiché</span>"#,
+            Some(n) if n.shown => r#" <span class="tag ok">affiché sur le site</span>"#,
+            _ => "",
+        },
+        notice_text = esc(notice.map(|n| n.text.as_str()).unwrap_or_default()),
+        level_info = if notice.is_none_or(|n| n.level == NoticeLevel::Info) {
+            " selected"
+        } else {
+            ""
+        },
+        level_warn = if notice.is_some_and(|n| n.level == NoticeLevel::Warn) {
+            " selected"
+        } else {
+            ""
+        },
+        notice_until = notice
+            .and_then(|n| n.until)
+            .map(|u| external::utc_text(u).trim_end_matches(" UTC").to_string())
+            .unwrap_or_default(),
+        clock = external::utc_text(now).trim_end_matches(" UTC"),
         csrf = esc(&csrf),
         name = esc(&view.state.pool_name),
         stratum_host = esc(&view
@@ -1104,12 +1142,88 @@ async fn wanted_state(
         }
         external.retain(|_, choice| *choice != ExternalChoice::default());
     }
+    let notice = wanted_notice(&view.state, form, ops::unix_now())?;
     Ok(State {
         pool_name: name,
         stratum_host,
         coins,
         external,
+        notice,
     })
+}
+
+/// The message of the website's ticker the form asks for. Only the form that shows its
+/// fields can change it: any other one (the list of coins, an older page) keeps it.
+fn wanted_notice(
+    current: &State,
+    form: &HashMap<String, String>,
+    now: u64,
+) -> Result<Option<Notice>, String> {
+    if form.get("notice_present").is_none_or(|v| v != "1") {
+        return Ok(current.notice.clone());
+    }
+    let field = |name: &str| form.get(name).map(|v| v.trim()).unwrap_or_default();
+    let shown = field("notice_on") == "on";
+    let text = field("notice_text");
+    if text.is_empty() {
+        return if shown {
+            Err("Bandeau du site : le message est vide. Écrire un message ou décocher « Afficher un message ».".into())
+        } else {
+            Ok(None)
+        };
+    }
+    if !ops::valid_notice_text(text) {
+        return Err(
+            "Bandeau du site : message invalide (200 caractères au plus, sur une seule ligne)."
+                .into(),
+        );
+    }
+    let level = match field("notice_level") {
+        "info" | "" => NoticeLevel::Info,
+        "warn" => NoticeLevel::Warn,
+        _ => return Err("Bandeau du site : importance inconnue.".into()),
+    };
+    let until = match field("notice_until") {
+        "" => None,
+        typed => Some(external::parse_utc(typed).ok_or(
+            "Bandeau du site : date de fin illisible. Format attendu : JJ/MM/AAAA HH:MM, heure UTC (par exemple 24/12/2026 09:00).",
+        )?),
+    };
+    let wanted = Notice {
+        shown,
+        text: text.to_string(),
+        level,
+        until,
+    };
+    // A date already past is refused when it is being set, not when another field of the
+    // page is changed while an old message is still there.
+    if shown && !wanted.live(now) && current.notice.as_ref() != Some(&wanted) {
+        return Err(format!(
+            "Bandeau du site : la date de fin est déjà passée (il est {}). Le message ne serait pas affiché.",
+            external::utc_text(now)
+        ));
+    }
+    Ok(Some(wanted))
+}
+
+/// One line saying what the website's ticker will carry of the operator's message.
+fn notice_text(notice: Option<&Notice>) -> String {
+    match notice {
+        Some(n) if n.shown => format!(
+            "« {} » ({}, {})",
+            esc(&n.text),
+            match n.level {
+                NoticeLevel::Info => "information",
+                NoticeLevel::Warn => "avertissement",
+            },
+            match n.until {
+                Some(until) => format!("jusqu'au {}", external::utc_text(until)),
+                None => "sans date de fin".to_string(),
+            }
+        ),
+        Some(n) => format!("« {} » gardé ici, non affiché", esc(&n.text)),
+        None => "aucun message".to_string(),
+    }
 }
 
 /// The host name the form asks for. A form without the field (an older page still open)
@@ -1153,6 +1267,13 @@ fn changes(app: &App, view: &View, wanted: &State) -> Vec<String> {
             "Adresse de connexion des mineurs : « {} » → « {} »",
             esc(before.as_deref().unwrap_or("aucune")),
             esc(after.as_deref().unwrap_or("aucune"))
+        ));
+    }
+    if wanted.notice != view.state.notice {
+        list.push(format!(
+            "Bandeau du site : {} → {}",
+            notice_text(view.state.notice.as_ref()),
+            notice_text(wanted.notice.as_ref())
         ));
     }
     for coin in &view.model.coins {
@@ -1264,6 +1385,17 @@ async fn preview(
                 hidden.push_str(&format!(
                     r#"<input type="hidden" name="ext_{}" value="on">"#,
                     esc(&pool.id)
+                ));
+            }
+        }
+    }
+    if form.get("notice_present").is_some_and(|v| v == "1") {
+        hidden.push_str(r#"<input type="hidden" name="notice_present" value="1">"#);
+        for name in ["notice_on", "notice_text", "notice_level", "notice_until"] {
+            if let Some(value) = form.get(name) {
+                hidden.push_str(&format!(
+                    r#"<input type="hidden" name="{name}" value="{}">"#,
+                    esc(value.trim())
                 ));
             }
         }
@@ -4204,6 +4336,8 @@ async fn payments_save(
     match live::set_paused(&app.settings, &base, stop, revision, &reason).await {
         Ok(new_revision) => {
             eprintln!("payments: paused={stop} revision={new_revision}");
+            // The website says it at once; on a failure the watch below does it within a minute.
+            publish_payouts(&app, stop);
             message_page(
                 StatusCode::OK,
                 if stop {
@@ -4220,6 +4354,47 @@ async fn payments_save(
             )
         }
         Err(e) => refused(&format!("Rien n'a été changé : {e}.")),
+    }
+}
+
+/// Puts in the website's file whether the payments of Miningcore are suspended, when the
+/// file says otherwise or nothing. Left for the next round while a change is being applied.
+fn publish_payouts(app: &App, paused: bool) {
+    ops::set_payouts_flag(paused);
+    if ops::site_payouts_flag(&app.settings) == Some(paused) {
+        return;
+    }
+    let Ok(_guard) = app.apply_lock.try_lock() else {
+        return;
+    };
+    let written = load_view(app).and_then(|view| {
+        ops::write_atomic(
+            &app.settings.site_file,
+            &ops::site_json(&app.settings, &view.model, &view.state),
+        )
+    });
+    match written {
+        Ok(()) => eprintln!("site: paiements suspendus = {paused}"),
+        Err(e) => eprintln!("site: état des paiements non écrit : {e}"),
+    }
+}
+
+const PAYOUT_WATCH_SECS: u64 = 60;
+
+/// Reads the payout switch of Miningcore once a minute, so that the website also says it
+/// when the switch was moved outside this service (Miningcore suspends the payments by
+/// itself on an incident). A failed reading changes nothing.
+async fn payout_watch(app: Shared) {
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    loop {
+        if let Ok(view) = load_view(&app) {
+            if !view.model.pools.is_empty() {
+                if let Ok(control) = live::payout_control(&app.settings, &view.base).await {
+                    publish_payouts(&app, control.paused);
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(PAYOUT_WATCH_SECS)).await;
     }
 }
 
@@ -4675,6 +4850,7 @@ async fn serve(path: &str) -> Result<(), String> {
         login_failures: Mutex::new(Vec::new()),
         apply_lock: tokio::sync::Mutex::new(()),
     });
+    tokio::spawn(payout_watch(app.clone()));
     let router = Router::new()
         .route("/admin", get(|| async { Redirect::permanent("/admin/") }))
         .route("/admin/", get(dashboard))
@@ -4863,6 +5039,7 @@ mod tests {
             stratum_host: None,
             coins: BTreeMap::new(),
             external: BTreeMap::new(),
+            notice: None,
         };
         // A state without any choice is written as before this version, and one written
         // before this version is read.
@@ -4932,6 +5109,7 @@ mod tests {
             stratum_host: None,
             coins: BTreeMap::new(),
             external: BTreeMap::new(),
+            notice: None,
         };
         let typed = |v: &str| HashMap::from([("stratum_host".to_string(), v.to_string())]);
 
@@ -4978,6 +5156,170 @@ mod tests {
         let site: serde_json::Value =
             serde_json::from_str(&ops::site_json(&settings, &model, &state)).unwrap();
         assert!(site["stratumHost"].is_null());
+    }
+
+    #[test]
+    fn the_message_of_the_ticker_is_read_from_its_form_only_and_checked() {
+        let now = 1_798_000_000; // 23/12/2026 04:26 UTC
+        let mut state = State {
+            pool_name: "XtraPool".into(),
+            stratum_host: None,
+            coins: BTreeMap::new(),
+            external: BTreeMap::new(),
+            notice: None,
+        };
+        let form = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let typed = |on: bool, text: &str, level: &str, until: &str| {
+            let mut pairs = vec![
+                ("notice_present", "1"),
+                ("notice_text", text),
+                ("notice_level", level),
+                ("notice_until", until),
+            ];
+            if on {
+                pairs.push(("notice_on", "on"));
+            }
+            form(&pairs)
+        };
+        // nothing typed, box unticked: no message
+        assert_eq!(
+            wanted_notice(&state, &typed(false, "", "info", ""), now),
+            Ok(None)
+        );
+        // ticked without a text, a text on two lines, too long, an unknown level, a bad date
+        assert!(wanted_notice(&state, &typed(true, " ", "info", ""), now).is_err());
+        assert!(wanted_notice(&state, &typed(true, "a\nb", "info", ""), now).is_err());
+        assert!(wanted_notice(&state, &typed(true, &"x".repeat(201), "info", ""), now).is_err());
+        assert!(wanted_notice(&state, &typed(true, "Hello", "bad", ""), now).is_err());
+        assert!(wanted_notice(&state, &typed(true, "Hello", "info", "tomorrow"), now).is_err());
+        assert!(wanted_notice(
+            &state,
+            &typed(true, "Hello", "info", "31/02/2027 09:00"),
+            now
+        )
+        .is_err());
+        // a date already past is refused when the message is being set
+        assert!(wanted_notice(
+            &state,
+            &typed(true, "Hello", "info", "22/12/2026 09:00"),
+            now
+        )
+        .is_err());
+        let set = wanted_notice(
+            &state,
+            &typed(
+                true,
+                " Maintenance on 24 Dec at 08:00 UTC ",
+                "warn",
+                "24/12/2026 09:00",
+            ),
+            now,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            set,
+            Notice {
+                shown: true,
+                text: "Maintenance on 24 Dec at 08:00 UTC".into(),
+                level: NoticeLevel::Warn,
+                until: Some(1_798_102_800),
+            }
+        );
+        assert!(set.live(now) && set.live(1_798_102_799) && !set.live(1_798_102_800));
+        state.notice = Some(set.clone());
+        // a form without these fields (the list of coins, a page opened before) keeps it
+        assert_eq!(
+            wanted_notice(&state, &form(&[]), now),
+            Ok(Some(set.clone()))
+        );
+        assert_eq!(
+            wanted_notice(
+                &state,
+                &form(&[("notice_text", ""), ("notice_on", "on")]),
+                now
+            ),
+            Ok(Some(set.clone()))
+        );
+        // once its date is past, the same form sent again (another field changed) is accepted
+        let same = typed(
+            true,
+            "Maintenance on 24 Dec at 08:00 UTC",
+            "warn",
+            "24/12/2026 09:00",
+        );
+        assert_eq!(
+            wanted_notice(&state, &same, 1_798_200_000),
+            Ok(Some(set.clone()))
+        );
+        // unticked: the text is kept, the website no longer gets it
+        let kept = wanted_notice(
+            &state,
+            &typed(
+                false,
+                "Maintenance on 24 Dec at 08:00 UTC",
+                "warn",
+                "24/12/2026 09:00",
+            ),
+            now,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!kept.shown && !kept.live(now));
+        // emptied and unticked: removed
+        assert_eq!(
+            wanted_notice(&state, &typed(false, "", "info", ""), now),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn the_website_file_carries_the_message_while_it_is_live_and_the_payout_switch_when_known() {
+        let settings = example_settings();
+        let model = rules::Model::from_base(&serde_json::json!({"pools": []})).unwrap();
+        let mut state = State {
+            pool_name: "XtraPool".into(),
+            stratum_host: None,
+            coins: BTreeMap::new(),
+            external: BTreeMap::new(),
+            notice: None,
+        };
+        let site = |state: &State, paused: Option<bool>, now: u64| -> serde_json::Value {
+            serde_json::from_str(&ops::site_json_at(&settings, &model, state, paused, now)).unwrap()
+        };
+        // nothing known, nothing written: the file of the earlier versions
+        let plain = site(&state, None, 100);
+        assert!(plain.get("notice").is_none() && plain.get("payoutsPaused").is_none());
+        assert_eq!(site(&state, Some(true), 100)["payoutsPaused"], true);
+        assert_eq!(site(&state, Some(false), 100)["payoutsPaused"], false);
+        state.notice = Some(Notice {
+            shown: true,
+            text: "<b>Maintenance</b> & more".into(),
+            level: NoticeLevel::Warn,
+            until: Some(200),
+        });
+        let live = site(&state, None, 100);
+        assert_eq!(live["notice"]["text"], "<b>Maintenance</b> & more");
+        assert_eq!(live["notice"]["level"], "warn");
+        assert_eq!(live["notice"]["until"], 200);
+        assert!(
+            site(&state, None, 200).get("notice").is_none(),
+            "past its date"
+        );
+        state.notice.as_mut().unwrap().until = None;
+        assert!(site(&state, None, 10_000_000_000)["notice"]["until"].is_null());
+        state.notice.as_mut().unwrap().shown = false;
+        assert!(site(&state, None, 100).get("notice").is_none(), "unticked");
+        // the state file keeps the unticked text, and a file without the field is still read
+        let text = serde_json::to_string(&state).unwrap();
+        assert_eq!(serde_json::from_str::<State>(&text).unwrap(), state);
+        state.notice = None;
+        assert!(!serde_json::to_string(&state).unwrap().contains("notice"));
     }
 
     #[test]
