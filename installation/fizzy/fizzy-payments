@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Who the FIZZY pool has paid, and how much it still owes: one line per address.
+
+Reads the pool's ledger (pool_state.json) and nothing else: no network, no wallet, no change
+to any file. Run it as root on the machine of the pool, while the pool runs or not.
+
+    fizzy-payments                    one line per address
+    fizzy-payments --details          the same, each line followed by its payments
+    fizzy-payments FZYc8d7            only the addresses that start with this text, with payments
+    fizzy-payments --state FILE       another ledger (a copy, an old one)
+
+Columns:
+    Dernier paiement   date and time of the last payment to this address (time of this machine)
+    Reste à payer      credited and confirmed, not sent yet (the pool pays from 1 FZY, see --payout)
+    En attente         share of blocks that do not have their confirmations yet; lost if a block
+                       is orphaned
+    Déjà payé          what the address received
+    Total              Reste à payer + Déjà payé
+
+The network takes 2 % of every transfer, on top of what the address receives: these fees are
+shown with each payment (--details), not in the columns above.
+
+The pool keeps its last 1000 payments and its last 500 blocks in the ledger. The totals per
+address (Reste à payer, Déjà payé) are complete whatever the age of the pool; the list of
+payments and "Dernier paiement" stop at those 1000.
+"""
+import argparse
+import json
+import sys
+import time
+
+DEFAULT_STATE = "/var/lib/fizzy-pool/state/pool_state.json"
+UNIT = 100_000_000          # units per FZY, as in the FIZZY programs (8 decimals)
+KEPT_PAYMENTS = 1000        # fizzy_pool.py keeps this many payments in the ledger
+
+
+def fzy(units):
+    """Units to a text with 8 decimals, without going through a float."""
+    units = int(units)
+    sign = "-" if units < 0 else ""
+    whole, frac = divmod(abs(units), UNIT)
+    return "%s%s.%08d" % (sign, format(whole, ",").replace(",", " "), frac)
+
+
+def when(ts):
+    return time.strftime("%d/%m/%Y %H:%M:%S", time.localtime(int(ts)))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Paiements de la pool FIZZY, par adresse (lecture seule).",
+                                 epilog="Détail des colonnes : en tête de ce fichier.")
+    ap.add_argument("address", nargs="?", default="",
+                    help="début d'une adresse : seulement ces adresses, avec leurs paiements")
+    ap.add_argument("--details", action="store_true", help="liste les paiements sous chaque adresse")
+    ap.add_argument("--state", default=DEFAULT_STATE, help="registre à lire (défaut : %(default)s)")
+    args = ap.parse_args()
+
+    try:
+        with open(args.state, encoding="utf-8") as f:
+            st = json.load(f)
+    except FileNotFoundError:
+        sys.exit("ERREUR : registre introuvable : %s (la pool n'a encore rien enregistré, ou autre chemin : --state)" % args.state)
+    except PermissionError:
+        sys.exit("ERREUR : lecture refusée : %s (à lancer en root)" % args.state)
+    except ValueError as e:
+        sys.exit("ERREUR : %s n'est pas un registre lisible : %s" % (args.state, e))
+    if not isinstance(st, dict):
+        sys.exit("ERREUR : %s n'est pas un registre de la pool FIZZY" % args.state)
+
+    pool_addr = st.get("address", "")
+    balances = {a: int(u) for a, u in st.get("balances", {}).items()}
+    paid = {a: int(u) for a, u in st.get("paid", {}).items()}
+    payments = st.get("payments", [])
+    blocks = st.get("blocks", [])
+
+    pending = {}
+    for b in blocks:
+        if b.get("status") == "pending":
+            for a, u in b.get("credits", {}).items():
+                pending[a] = pending.get(a, 0) + int(u)
+
+    by_addr = {}
+    for p in payments:
+        by_addr.setdefault(p.get("to", "?"), []).append(p)
+    for lst in by_addr.values():
+        lst.sort(key=lambda p: int(p.get("time", 0)))
+
+    # The pool's own address: its share of a block never leaves the pool wallet. fizzy_pool.py
+    # books it in "paid" without any transfer, so it is shown apart, not as a payment.
+    addresses = sorted((set(balances) | set(paid) | set(pending) | set(by_addr)) - {pool_addr})
+    want = args.address.strip()
+    if want:
+        addresses = [a for a in addresses if a.lower().startswith(want.lower())]
+    details = args.details or bool(want)
+
+    def last_time(a):
+        return int(by_addr[a][-1].get("time", 0)) if a in by_addr else 0
+    addresses.sort(key=lambda a: (-last_time(a), -balances.get(a, 0), a))
+
+    print("Pool FIZZY %s, registre %s" % (pool_addr or "(adresse inconnue)", args.state))
+    print("Lu le %s (heure de cette machine, %s)" % (when(time.time()), time.strftime("%Z")))
+    print()
+    if not addresses:
+        print("Aucune adresse%s dans ce registre." % (" commençant par « %s »" % want if want else ""))
+        return
+
+    head = ("Dernier paiement", "Adresse", "Reste à payer", "En attente", "Déjà payé", "Total")
+    rows, tot = [], [0, 0, 0, 0]
+    for a in addresses:
+        o, pe, pa = balances.get(a, 0), pending.get(a, 0), paid.get(a, 0)
+        rows.append((when(last_time(a)) if last_time(a) else "jamais", a, fzy(o), fzy(pe), fzy(pa), fzy(o + pa)))
+        for i, v in enumerate((o, pe, pa, o + pa)):
+            tot[i] += v
+    total_row = ("", "TOTAL (%d adresse%s)" % (len(addresses), "s" if len(addresses) > 1 else ""),
+                 fzy(tot[0]), fzy(tot[1]), fzy(tot[2]), fzy(tot[3]))
+    w = [max(len(r[i]) for r in rows + [head, total_row]) for i in range(len(head))]
+
+    def line(r):
+        return "  ".join([r[0].ljust(w[0]), r[1].ljust(w[1])] + [r[i].rjust(w[i]) for i in range(2, len(head))])
+
+    rule = "  ".join("-" * x for x in w)
+    print(line(head))
+    print(rule)
+    for a, r in zip(addresses, rows):
+        print(line(r))
+        if details:
+            lst = by_addr.get(a, [])
+            if not lst:
+                print("      aucun paiement dans le registre")
+            for p in reversed(lst):
+                print("      %s   reçu %s   frais du réseau %s   tx %s" % (
+                    when(p.get("time", 0)), fzy(p.get("amount", 0)).rjust(w[4]),
+                    fzy(p.get("fee", 0)), p.get("txid", "?")))
+            if lst:
+                print("      %d paiement%s, %s reçus, %s de frais du réseau" % (
+                    len(lst), "s" if len(lst) > 1 else "", fzy(sum(int(p.get("amount", 0)) for p in lst)),
+                    fzy(sum(int(p.get("fee", 0)) for p in lst))))
+            print()
+    print(rule)
+    print(line(total_row))
+    print()
+    shown = sum(len(by_addr.get(a, [])) for a in addresses)
+    print("Paiements dans le registre : %d%s. Frais du réseau retenus sur ceux-ci : %s FZY." % (
+        shown, "" if want else " sur %d" % len(payments),
+        fzy(sum(int(p.get("fee", 0)) for a in addresses for p in by_addr.get(a, [])))))
+    if len(payments) >= KEPT_PAYMENTS:
+        print("La pool ne garde que ses %d derniers paiements : la liste et « Dernier paiement » s'arrêtent là ;"
+              " les totaux par adresse restent complets." % KEPT_PAYMENTS)
+    if not want and pool_addr and paid.get(pool_addr):
+        print("Part des blocs revenue à l'adresse de la pool elle-même (aucun transfert) : %s FZY." % fzy(paid[pool_addr]))
+    if not details:
+        print("Détail des paiements : --details, ou le début d'une adresse.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BrokenPipeError:
+        pass

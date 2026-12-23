@@ -45,6 +45,8 @@ NO_PUBLIC_API=0
 FIZZY_UPSTREAM=""
 FIZZY_PORT=""
 NO_FIZZY=0
+FIZZY_NODE_PORT=""
+NO_FIZZY_NODE=0
 # XtraPool's own copy of the NINJAK1DD fork: its "xtrapool" branch starts from the fork's
 # v0.4.0-rc.3 and carries the pool's additions (hash algorithms). Each version is a branch
 # named xtrapool-N that is never moved once published.
@@ -99,6 +101,15 @@ Usage: install.sh --host NAME [options]     first installation
   --fizzy-port PORT    Port the FIZZY miners connect to on this machine (default 3343)
   --no-fizzy           Close the FIZZY miners' port, remove its relays and forget
                        --fizzy-upstream. The firewall rule is left to remove by hand
+  --fizzy-node-port PORT
+                       Offer the pool's FIZZY node to the other FIZZY nodes on this port
+                       (8645 is FIZZY's own), relayed to the machine of --fizzy-upstream,
+                       and announce it to the network every minute. Without it, blocks
+                       the pool finds while the project's seed node is out of reach never
+                       get to the network. Needs installation/fizzy/install-pool.sh of
+                       23/12/2026 or later on that machine. Kept in /etc/xtrapool/fizzy.env
+  --no-fizzy-node      Close that port and stop the announcement. The firewall rule is
+                       left to remove by hand
   -h, --help           This help
 
 The administrator password is asked on the terminal (12 characters minimum), or read
@@ -128,6 +139,8 @@ while [ $# -gt 0 ]; do
         --fizzy-upstream) FIZZY_UPSTREAM="${2:-}"; shift 2 ;;
         --fizzy-port)   FIZZY_PORT="${2:-}"; shift 2 ;;
         --no-fizzy)     NO_FIZZY=1; shift ;;
+        --fizzy-node-port) FIZZY_NODE_PORT="${2:-}"; shift 2 ;;
+        --no-fizzy-node) NO_FIZZY_NODE=1; shift ;;
         -h|--help)      usage; exit 0 ;;
         *)              usage >&2; die "option inconnue : $1" ;;
     esac
@@ -168,6 +181,15 @@ if [ -n "$FIZZY_PORT" ]; then
         4000|4001|4002|4100|4102) die "--fizzy-port : le port $FIZZY_PORT est celui d'un service de la pool." ;;
     esac
 fi
+if [ -n "$FIZZY_NODE_PORT" ]; then
+    [ "$NO_FIZZY_NODE" -eq 0 ] && [ "$NO_FIZZY" -eq 0 ] || die "--fizzy-node-port ne va ni avec --no-fizzy-node ni avec --no-fizzy."
+    [[ "$FIZZY_NODE_PORT" =~ ^[0-9]{4,5}$ ]] && [ "$FIZZY_NODE_PORT" -ge 1024 ] && [ "$FIZZY_NODE_PORT" -le 65535 ] \
+        || die "--fizzy-node-port : un numéro de port entre 1024 et 65535."
+    case "$FIZZY_NODE_PORT" in
+        4000|4001|4002|4100|4102) die "--fizzy-node-port : le port $FIZZY_NODE_PORT est celui d'un service de la pool." ;;
+    esac
+    [ "$FIZZY_NODE_PORT" != "$FIZZY_PORT" ] || die "--fizzy-node-port et --fizzy-port doivent différer."
+fi
 if [ -n "$BEHIND_PROXY" ]; then
     [[ "$BEHIND_PROXY" =~ ^[0-9]{4,5}$ ]] && [ "$BEHIND_PROXY" -ge 1024 ] && [ "$BEHIND_PROXY" -le 65535 ] \
         || die "--behind-proxy : un numéro de port entre 1024 et 65535."
@@ -193,6 +215,7 @@ for needed in "$HERE/nginx/xtrapool.conf" "$HERE/systemd/xtrapool-admin.service"
               "$REPO/site-public/index.html" "$REPO/site-public/external.json" \
               "$HERE/nginx/locations/lataris.conf" "$HERE/systemd/xtrapool-ltr.service" \
               "$HERE/nginx/locations/fizzy.conf" "$HERE/nginx/fizzy-miners.conf" \
+              "$HERE/nginx/fizzy-node.conf" "$HERE/fizzy/xtrapool-fizzy-hello" \
               "$HERE/nginx/locations/api-v1.conf" "$HERE/systemd/xtrapool-api.service" \
               "$HERE/lataris/xtrapool-ltr-gate" "$REPO/xtrapool-ltr/Cargo.toml" \
               "$REPO/xtrapool-admin/admin.example.json"; do
@@ -997,6 +1020,8 @@ else
     if [ -r "$FIZZY_ENV" ]; then
         [ -n "$FIZZY_UPSTREAM" ] || FIZZY_UPSTREAM="$(sed -n 's/^FIZZY_UPSTREAM=\([0-9.]\{7,15\}:[0-9]\{2,5\}\)[[:space:]]*$/\1/p' "$FIZZY_ENV" | tail -n 1)"
         [ -n "$FIZZY_PORT" ] || FIZZY_PORT="$(sed -n 's/^FIZZY_PORT=\([0-9]\{4,5\}\)[[:space:]]*$/\1/p' "$FIZZY_ENV" | tail -n 1)"
+        [ -n "$FIZZY_NODE_PORT" ] || [ "$NO_FIZZY_NODE" -eq 1 ] || FIZZY_NODE_PORT="$(sed -n 's/^FIZZY_NODE_PORT=\([0-9]\{4,5\}\)[[:space:]]*$/\1/p' "$FIZZY_ENV" | tail -n 1)"
+        FIZZY_HELLO_TO="$(sed -n 's/^FIZZY_HELLO_TO=\(.*\)$/\1/p' "$FIZZY_ENV" | tail -n 1)"
     fi
     [ -n "$FIZZY_PORT" ] || FIZZY_PORT=3343
     if [ -z "$FIZZY_UPSTREAM" ]; then
@@ -1006,8 +1031,15 @@ else
         info "            Relancer avec --fizzy-port et un port libre."
     else
         install -d -m 0755 -o root -g root /etc/xtrapool
-        printf '# Written by install.sh (--fizzy-upstream, --fizzy-port). No secret here.\nFIZZY_UPSTREAM=%s\nFIZZY_PORT=%s\n' \
-            "$FIZZY_UPSTREAM" "$FIZZY_PORT" > "$FIZZY_ENV"
+        [ "$FIZZY_NODE_PORT" != "$FIZZY_PORT" ] || { info "ATTENTION : FIZZY : le port du nœud égale celui des mineurs ($FIZZY_PORT) ; le nœud n'est pas offert."; FIZZY_NODE_PORT=""; }
+        {
+            printf '# Written by install.sh (--fizzy-upstream, --fizzy-port, --fizzy-node-port). No secret here.\n'
+            printf 'FIZZY_UPSTREAM=%s\nFIZZY_PORT=%s\n' "$FIZZY_UPSTREAM" "$FIZZY_PORT"
+            printf '# Port on which the pool node is offered to the other FIZZY nodes; empty: not offered.\n'
+            printf 'FIZZY_NODE_PORT=%s\n' "$FIZZY_NODE_PORT"
+            printf '# Nodes the announcement is sent to instead of the seed nodes of the project (URLs, spaces between).\n'
+            printf 'FIZZY_HELLO_TO=%s\n' "${FIZZY_HELLO_TO:-}"
+        } > "$FIZZY_ENV"
         chmod 0644 "$FIZZY_ENV"
         WANT_FIZZY=1
     fi
@@ -1201,6 +1233,125 @@ else
         fi
     done
     [ "$NO_FIZZY" -eq 0 ] || info "FIZZY : la règle du pare-feu, s'il y en a une, reste à retirer (ufw status numbered, puis ufw delete NUMÉRO)"
+fi
+
+# FIZZY: the pool's node offered to the other FIZZY nodes (--fizzy-node-port), and its
+# announcement. A server block of its own on its own port: nothing else is touched. Tried by
+# nginx as soon as written; what was there before is put back if nginx refuses it.
+FIZZY_NODE_CONF=/etc/nginx/conf.d/xtrapool-fizzy-node.conf
+FIZZY_HELLO=/usr/local/libexec/xtrapool-fizzy-hello
+FIZZY_HELLO_UNITS="/etc/systemd/system/xtrapool-fizzy-hello.service /etc/systemd/system/xtrapool-fizzy-hello.timer"
+fizzy_node_kept() {   # the settings must name the port really served: the announcement reads them
+    local kept
+    kept="$([ -e "$FIZZY_NODE_CONF" ] && sed -n 's/^    listen \([0-9]\{4,5\}\);$/\1/p' "$FIZZY_NODE_CONF" | head -n 1 || true)"
+    [ ! -e "$FIZZY_ENV" ] || sed -i "s/^FIZZY_NODE_PORT=.*$/FIZZY_NODE_PORT=$kept/" "$FIZZY_ENV"
+    [ -z "$kept" ] || info "            Le port $kept, déjà en service, reste offert."
+}
+fizzy_node_off() {
+    local file gone=0
+    if [ "$HAVE_SYSTEMD" -eq 1 ] && [ -e /etc/systemd/system/xtrapool-fizzy-hello.timer ]; then
+        systemctl disable --quiet --now xtrapool-fizzy-hello.timer 2>/dev/null || true
+    fi
+    for file in "$FIZZY_NODE_CONF" "$FIZZY_HELLO" $FIZZY_HELLO_UNITS; do
+        if [ -e "$file" ]; then rm -f "$file"; gone=1; fi
+    done
+    if [ "$gone" -eq 1 ]; then
+        [ "$HAVE_SYSTEMD" -eq 0 ] || systemctl daemon-reload
+        info "FIZZY : nœud retiré du réseau public (port fermé dans nginx, annonce arrêtée)"
+        info "FIZZY : la règle du pare-feu, s'il y en a une, reste à retirer (ufw status numbered, puis ufw delete NUMÉRO)"
+    fi
+}
+if [ "$WANT_FIZZY" -eq 1 ] && [ -n "${FIZZY_NODE_PORT:-}" ] && [ -e "$FIZZY_MINERS" ]; then
+    if ! grep -qs "^    listen $FIZZY_NODE_PORT;\$" "$FIZZY_NODE_CONF" && command -v ss >/dev/null && [ -n "$(ss -H -ltnp "sport = :$FIZZY_NODE_PORT" 2>/dev/null | grep -v '"nginx"')" ]; then
+        info "ATTENTION : FIZZY : le port $FIZZY_NODE_PORT est déjà utilisé sur cette machine (ss -ltnp) ; le nœud n'est pas offert."
+        info "            Relancer avec --fizzy-node-port et un port libre."
+        fizzy_node_kept
+    elif [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://$FIZZY_UPSTREAM/peer/info" 2>/dev/null || true)" != 200 ]; then
+        info "ATTENTION : FIZZY : le relais $FIZZY_UPSTREAM ne répond pas à /peer/info ; le nœud n'est pas offert."
+        info "            Sur la machine de la pool, relancer installation/fizzy/install-pool.sh (version du 23/12/2026 ou après),"
+        info "            puis relancer ce script."
+        fizzy_node_kept
+    else
+        [ ! -e "$FIZZY_NODE_CONF" ] || cp -p "$FIZZY_NODE_CONF" "$FIZZY_NODE_CONF.previous~"
+        XP_UPSTREAM="$FIZZY_UPSTREAM" XP_PORT="$FIZZY_NODE_PORT" XP_IPV6="$([ -s /proc/net/if_inet6 ] && echo 1 || echo 0)" \
+        python3 - "$HERE/nginx/fizzy-node.conf" "$FIZZY_NODE_CONF" <<'PY'
+import os, sys
+upstream, port = os.environ["XP_UPSTREAM"], os.environ["XP_PORT"]
+conf = open(sys.argv[1]).read()
+assert conf.count("http://192.0.2.1:8656/peer/") == 7, "upstream lines of fizzy-node.conf"
+assert conf.count("    listen 8645;\n    listen [::]:8645;\n") == 1, "listen lines of fizzy-node.conf"
+conf = conf.replace("http://192.0.2.1:8656/peer/", "http://%s/peer/" % upstream)
+conf = conf.replace("    listen 8645;\n    listen [::]:8645;\n",
+                    "    listen %s;\n" % port + ("    listen [::]:%s;\n" % port if os.environ["XP_IPV6"] == "1" else ""))
+with open(sys.argv[2], "w") as out:
+    out.write(conf)
+os.chmod(sys.argv[2], 0o644)
+PY
+        if nginx -t 2>/tmp/xtrapool-nginx-test.log; then
+            rm -f "$FIZZY_NODE_CONF.previous~"
+            info "FIZZY : nœud de la pool offert aux autres nœuds sur le port $FIZZY_NODE_PORT (relayé vers $FIZZY_UPSTREAM)"
+            if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+                if ufw allow "$FIZZY_NODE_PORT/tcp" comment 'XtraPool FIZZY node' >/dev/null 2>&1; then
+                    info "FIZZY : port $FIZZY_NODE_PORT/tcp ouvert dans ufw"
+                else
+                    info "ATTENTION : ufw a refusé la règle ; à passer à la main : ufw allow $FIZZY_NODE_PORT/tcp comment 'XtraPool FIZZY node'"
+                fi
+            else
+                info "FIZZY : ufw absent ou inactif ; si un autre pare-feu protège cette machine, y ouvrir le port $FIZZY_NODE_PORT/tcp"
+            fi
+            # The announcement: an unprivileged program that reads the node through the relay
+            # and says hello to the seed nodes, once a minute.
+            install -d -m 0755 -o root -g root /usr/local/libexec
+            install -m 0755 -o root -g root "$HERE/fizzy/xtrapool-fizzy-hello" "$FIZZY_HELLO"
+            cat > /etc/systemd/system/xtrapool-fizzy-hello.service <<EOF
+[Unit]
+Description=XtraPool: announce the pool's FIZZY node to the FIZZY network
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 $FIZZY_HELLO
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+TimeoutStartSec=120
+EOF
+            cat > /etc/systemd/system/xtrapool-fizzy-hello.timer <<EOF
+[Unit]
+Description=XtraPool: announce the pool's FIZZY node every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF
+            chmod 0644 $FIZZY_HELLO_UNITS
+            if [ "$HAVE_SYSTEMD" -eq 1 ]; then
+                systemctl daemon-reload
+                systemctl enable --quiet --now xtrapool-fizzy-hello.timer
+                info "FIZZY : annonce du nœud au réseau, chaque minute (journalctl -u xtrapool-fizzy-hello)"
+            else
+                info "FIZZY : systemd inactif : annonce non démarrée ($FIZZY_HELLO)"
+            fi
+        else
+            cat /tmp/xtrapool-nginx-test.log >&2
+            fizzy_restore "$FIZZY_NODE_CONF"
+            if [ -e "$FIZZY_NODE_CONF" ]; then
+                info "ATTENTION : nginx refuse le nouveau fichier du nœud FIZZY ; celui d'avant est remis."
+            else
+                info "ATTENTION : nginx refuse le fichier du nœud FIZZY ; il est retiré. Le nœud n'est pas offert."
+            fi
+            fizzy_node_kept
+        fi
+    fi
+else
+    fizzy_node_off
 fi
 
 # One list for the website, from the pools that ended up served; empty where there is none.

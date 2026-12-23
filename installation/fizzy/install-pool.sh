@@ -20,6 +20,14 @@
 #                                  then gives up root for the account "fizzy-pool"
 #   fizzy-pool.service             the pool, listening on 127.0.0.1 only
 #   /etc/nginx/conf.d/fizzy-relay.conf   the relay: the only door from outside
+#   /usr/local/lib/fizzy/fizzy-guard, fizzy-guard.service   the guard: it stops the pool
+#                                  when the node has had no peer for a few minutes, and
+#                                  starts it again when the node follows the network again
+#
+# Why a guard: a FIZZY node that loses its peers keeps accepting its own blocks. The pool
+# would go on mining, crediting and paying on a chain the rest of the network never sees,
+# and those blocks are dropped when the node meets the network again (seen on 22/12/2026
+# and 23/12/2026, each time the project's seed node was out of reach).
 #
 # Why a relay on this machine: the gateway replaces the address of every miner by its own.
 # Reached directly, the pool would count all miners as one address and apply its limit of
@@ -46,7 +54,10 @@ ENV_FILE=/etc/fizzy/pool.env
 RUNNER=/usr/local/lib/fizzy/run-pool
 RELAY_CONF=/etc/nginx/conf.d/fizzy-relay.conf
 
-FEE=""; PAYOUT=""; POOL_PORT=""; RELAY_LISTEN=""; RELAY_PORT=""; GATEWAY=""; NODE_URL=""
+GUARD=/usr/local/lib/fizzy/fizzy-guard
+GUARD_STATE=/var/lib/fizzy-guard
+
+FEE=""; PAYOUT=""; POOL_PORT=""; RELAY_LISTEN=""; RELAY_PORT=""; GATEWAY=""; NODE_URL=""; GUARD_MINUTES=""
 SKIP_PACKAGES=0
 
 usage() {
@@ -64,6 +75,8 @@ Usage: install-pool.sh [options]          (as root)
                        (ufw) is active (default 192.168.0.38, XtraPool's gateway)
   --pool-port PORT     Local port of the pool program (default 8655)
   --node URL           The pool's node (default http://127.0.0.1:8645)
+  --guard-minutes N    Stop the pool when the node has had no peer for N minutes, start it
+                       again when the node follows the network again (default 5; 0: no guard)
   --skip-packages      Do not install system packages (they must already be there)
   -h, --help           This help
 
@@ -84,6 +97,7 @@ while [ $# -gt 0 ]; do
         --gateway)       GATEWAY="${2:-}"; shift 2 ;;
         --pool-port)     POOL_PORT="${2:-}"; shift 2 ;;
         --node)          NODE_URL="${2:-}"; shift 2 ;;
+        --guard-minutes) GUARD_MINUTES="${2:-}"; shift 2 ;;
         --skip-packages) SKIP_PACKAGES=1; shift ;;
         -h|--help)       usage; exit 0 ;;
         *)               usage >&2; die "option inconnue : $1" ;;
@@ -107,6 +121,7 @@ kept() { [ -f "$ENV_FILE" ] && sed -n "s/^$1=\(.*\)$/\1/p" "$ENV_FILE" | tail -n
 [ -n "$RELAY_LISTEN" ] || RELAY_LISTEN="$(kept FIZZY_RELAY_LISTEN)"
 [ -n "$RELAY_PORT" ]   || RELAY_PORT="$(kept FIZZY_RELAY_PORT)";   [ -n "$RELAY_PORT" ]   || RELAY_PORT=8656
 [ -n "$GATEWAY" ]      || GATEWAY="$(kept FIZZY_GATEWAY)";         [ -n "$GATEWAY" ]      || GATEWAY=192.168.0.38
+[ -n "$GUARD_MINUTES" ] || GUARD_MINUTES="$(kept FIZZY_GUARD_MINUTES)"; [ -n "$GUARD_MINUTES" ] || GUARD_MINUTES=5
 if [ -z "$RELAY_LISTEN" ]; then
     # The address this machine would use to talk to the gateway: no packet is sent.
     RELAY_LISTEN="$(ip -4 route get "$GATEWAY" 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)"
@@ -124,6 +139,7 @@ PORT_OK "$RELAY_PORT" || die "--relay-port : entre 1024 et 65535."
 [[ "$GATEWAY" =~ $IPV4 ]] || die "--gateway : une adresse IPv4."
 [[ "$NODE_URL" =~ ^http://[A-Za-z0-9.-]+:[0-9]{2,5}$ ]] || die "--node : une adresse du type http://HÔTE:PORT."
 case "$RELAY_LISTEN" in 127.*) die "--relay-listen : l'adresse de cette machine sur le réseau local, pas 127.0.0.1 (le relais doit être joint par la passerelle)." ;; esac
+[[ "$GUARD_MINUTES" =~ ^[0-9]{1,3}$ ]] || die "--guard-minutes : un nombre de minutes, de 0 (pas de garde-fou) à 999."
 NODE_HOSTPORT="${NODE_URL#http://}"
 
 say "Paquets du système"
@@ -152,6 +168,7 @@ FIZZY_NODE_URL=$NODE_URL
 FIZZY_RELAY_LISTEN=$RELAY_LISTEN
 FIZZY_RELAY_PORT=$RELAY_PORT
 FIZZY_GATEWAY=$GATEWAY
+FIZZY_GUARD_MINUTES=$GUARD_MINUTES
 EOF
 chmod 0644 "$ENV_FILE"
 info "frais $FEE %, paiement à partir de $PAYOUT FZY, nœud $NODE_URL"
@@ -199,6 +216,127 @@ WantedBy=multi-user.target
 EOF
 chmod 0644 /etc/systemd/system/fizzy-pool.service
 info "unité écrite : /etc/systemd/system/fizzy-pool.service"
+
+say "Garde-fou"
+install -d -m 0700 -o root -g root "$GUARD_STATE"
+cat > "$GUARD" <<'GUARD_EOF'
+#!/usr/bin/python3
+"""Guard of the FIZZY pool (XtraPool). Written by install-pool.sh.
+
+Stops fizzy-pool.service when the node has had no peer for FIZZY_GUARD_MINUTES, and starts
+it again once the node has peers again and has caught up with them. It only starts a pool
+that it stopped itself: a pool stopped by hand stays stopped.
+
+A FIZZY node without peers keeps accepting its own blocks: the pool would mine, credit and
+pay on a chain the network never sees. Reads the node on 127.0.0.1; changes nothing but the
+state of fizzy-pool.service and its own marker file.
+"""
+import json, os, subprocess, sys, time, urllib.request
+
+NODE = os.environ.get("FIZZY_NODE_URL", "http://127.0.0.1:8645").rstrip("/")
+LIMIT = int(os.environ.get("FIZZY_GUARD_MINUTES", "5")) * 60
+BACK = int(os.environ.get("FIZZY_GUARD_BACK_SECONDS", "60"))     # peers seen this long before a restart
+EVERY = int(os.environ.get("FIZZY_GUARD_EVERY_SECONDS", "15"))
+UNIT = os.environ.get("FIZZY_GUARD_UNIT", "fizzy-pool.service")
+MARK = os.environ.get("FIZZY_GUARD_MARK", "/var/lib/fizzy-guard/stopped-by-guard")
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def ask(path):
+    try:
+        with urllib.request.urlopen(NODE + path, timeout=5) as r:
+            return json.loads(r.read(1 << 20))
+    except Exception:
+        return None
+
+
+def systemctl(*args):
+    return subprocess.run(("systemctl",) + args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+
+
+def caught_up():
+    """True when the node is not fetching blocks and no peer is ahead of it."""
+    st = ask("/syncstatus")
+    return bool(st) and not st.get("active") and int(st.get("behind", 1)) == 0
+
+
+def main():
+    if LIMIT <= 0:
+        say("garde-fou désactivé (FIZZY_GUARD_MINUTES=0)")
+        return
+    say("garde-fou : %s arrêtée après %d min sans pair sur %s, relancée quand le nœud suit de nouveau le réseau"
+        % (UNIT, LIMIT // 60, NODE))
+    last_peer = time.monotonic()        # a start counts as "a peer was just seen": no stop before LIMIT
+    peers_since = None
+    told = None
+    while True:
+        now = time.monotonic()
+        info = ask("/info")
+        peers = info.get("peers") if isinstance(info, dict) else None
+        ok = bool(peers)
+        if ok:
+            last_peer = now
+            peers_since = peers_since if peers_since is not None else now
+        else:
+            peers_since = None
+        state = "node-silent" if info is None else ("peers" if ok else "alone")
+        if state != told:
+            say({"node-silent": "le nœud ne répond pas", "alone": "le nœud n'a plus aucun pair",
+                 "peers": "le nœud a %d pair(s), hauteur %s" % (len(peers or []), (info or {}).get("height"))}[state])
+            told = state
+        active = systemctl("is-active", "--quiet", UNIT) == 0
+        marked = os.path.exists(MARK)
+        if active and marked:
+            os.remove(MARK)             # someone started the pool by hand: it is theirs again
+            marked = False
+        if active and not ok and now - last_peer >= LIMIT:
+            say("ARRÊT de %s : aucun pair depuis %d min (hauteur du nœud : %s)"
+                % (UNIT, int(now - last_peer) // 60, (info or {}).get("height")))
+            open(MARK, "w").write("stopped %s\n" % time.strftime("%Y-%m-%d %H:%M:%S %Z"))
+            if systemctl("stop", UNIT) != 0:
+                say("ATTENTION : « systemctl stop %s » a échoué" % UNIT)
+        elif marked and not active and ok and now - peers_since >= BACK and caught_up():
+            say("REPRISE de %s : le nœud a des pairs depuis %d s et il est à jour (hauteur %s)"
+                % (UNIT, int(now - peers_since), info.get("height")))
+            if systemctl("start", UNIT) == 0:
+                os.remove(MARK)
+            else:
+                say("ATTENTION : « systemctl start %s » a échoué" % UNIT)
+        time.sleep(EVERY)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(0)
+GUARD_EOF
+chmod 0755 "$GUARD"
+cat > /etc/systemd/system/fizzy-guard.service <<EOF
+[Unit]
+Description=Guard of the FIZZY pool: stops it while the node has no peer (XtraPool)
+After=fizzy-node.service
+
+[Service]
+Type=exec
+EnvironmentFile=$ENV_FILE
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1
+ExecStart=/usr/bin/python3 $GUARD
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+chmod 0644 /etc/systemd/system/fizzy-guard.service
+if [ "$GUARD_MINUTES" -gt 0 ]; then
+    info "garde-fou écrit : $GUARD (arrêt de la pool après $GUARD_MINUTES min sans pair)"
+else
+    info "garde-fou écrit mais non activé (--guard-minutes 0)"
+fi
 
 say "Relais (nginx)"
 # The site the nginx package enables listens on port 80: nothing here needs it.
@@ -260,6 +398,44 @@ server {
         proxy_pass http://$NODE_HOSTPORT/info;
     }
 
+    # What another FIZZY node asks a node, and nothing else: the public server can offer
+    # these under a port of its own, so that the network can fetch this node's blocks
+    # (install.sh --fizzy-node-port). The node trusts local requests and the relay reaches
+    # it locally: /addpeer, /netpeers, /syncstatus, /work and /hello are not listed and
+    # must keep answering 404.
+    location = /peer/info {
+        limit_except GET { deny all; }
+        proxy_pass http://$NODE_HOSTPORT/info;
+    }
+    location = /peer/peers {
+        limit_except GET { deny all; }
+        proxy_pass http://$NODE_HOSTPORT/peers;
+    }
+    location = /peer/hashes {
+        limit_except GET { deny all; }
+        proxy_pass http://$NODE_HOSTPORT/hashes;
+    }
+    location = /peer/blocks {
+        limit_except GET { deny all; }
+        proxy_read_timeout 40s;
+        proxy_pass http://$NODE_HOSTPORT/blocks;
+    }
+    location ^~ /peer/block/ {
+        limit_except GET { deny all; }
+        proxy_pass http://$NODE_HOSTPORT/block/;
+    }
+    # A new block, a new transfer: the node checks them entirely before keeping them.
+    location = /peer/submit {
+        limit_except POST { deny all; }
+        client_max_body_size 4m;    # the largest request a FIZZY node accepts
+        proxy_pass http://$NODE_HOSTPORT/submit;
+    }
+    location = /peer/tx {
+        limit_except POST { deny all; }
+        client_max_body_size 16k;
+        proxy_pass http://$NODE_HOSTPORT/tx;
+    }
+
     location / {
         return 404;
     }
@@ -291,9 +467,33 @@ ADDRESS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["addr
 if [ "$HAVE_SYSTEMD" -eq 1 ]; then
     systemctl daemon-reload
     systemctl enable --quiet fizzy-pool nginx
-    systemctl restart fizzy-pool
+    # A pool the guard stopped stays stopped: the node is alone, and the guard starts the
+    # pool again by itself once the node follows the network.
+    PEERS_NOW="$(curl -s -m 5 "$NODE_URL/info" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("peers", [])))' 2>/dev/null || echo "?")"
+    if [ "$GUARD_MINUTES" -gt 0 ] && [ "$PEERS_NOW" = 0 ]; then
+        # The node is alone right now: starting the pool would make it mine on a chain of
+        # its own. The marker hands the restart over to the guard.
+        systemctl stop fizzy-pool 2>/dev/null || true
+        printf 'stopped %s (install-pool.sh: node without peer)\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')" > "$GUARD_STATE/stopped-by-guard"
+        info "ATTENTION : le nœud n'a aucun pair en ce moment : la pool n'est PAS démarrée."
+        info "            Le garde-fou la démarrera de lui-même quand le nœud suivra de nouveau le réseau."
+    elif [ -e "$GUARD_STATE/stopped-by-guard" ]; then
+        info "pool laissée arrêtée : le garde-fou l'a arrêtée (nœud sans pair) et la relancera lui-même"
+    else
+        systemctl restart fizzy-pool
+        info "pool redémarrée"
+    fi
+    if [ "$GUARD_MINUTES" -gt 0 ]; then
+        systemctl enable --quiet fizzy-guard
+        systemctl restart fizzy-guard
+        info "garde-fou démarré (journalctl -u fizzy-guard)"
+    else
+        systemctl disable --quiet --now fizzy-guard 2>/dev/null || true
+        rm -f "$GUARD_STATE/stopped-by-guard"
+        info "garde-fou arrêté et désactivé"
+    fi
     systemctl reload nginx 2>/dev/null || systemctl restart nginx
-    info "pool redémarrée, nginx rechargé"
+    info "nginx rechargé"
 else
     info "systemd inactif sur cette machine : services non démarrés"
 fi
@@ -326,27 +526,42 @@ PY
 }
 code() { curl -s -m 5 -o /dev/null -w '%{http_code}' "$@" 2>/dev/null || true; }
 POOL_OK=0
+POOL_HELD=0; [ -e "$GUARD_STATE/stopped-by-guard" ] && POOL_HELD=1
 if [ "$HAVE_SYSTEMD" -eq 1 ]; then
-    for _ in $(seq 1 30); do
-        [ "$(code "http://127.0.0.1:$POOL_PORT/pool/tip")" = 200 ] && break
-        sleep 1
-    done
-    if check_pool; then POOL_OK=1; else
-        info "ATTENTION : la pool ne répond pas comme attendu. Dernières lignes de son journal :"
-        journalctl -u fizzy-pool -n 15 --no-pager 2>&1 | sed 's/^/      /'
+    if [ "$POOL_HELD" -eq 1 ]; then
+        POOL_OK=1
+        info "pool non contrôlée : elle est arrêtée en attendant que le nœud retrouve un pair"
+    else
+        for _ in $(seq 1 30); do
+            [ "$(code "http://127.0.0.1:$POOL_PORT/pool/tip")" = 200 ] && break
+            sleep 1
+        done
+        if check_pool; then POOL_OK=1; else
+            info "ATTENTION : la pool ne répond pas comme attendu. Dernières lignes de son journal :"
+            journalctl -u fizzy-pool -n 15 --no-pager 2>&1 | sed 's/^/      /'
+        fi
     fi
     RELAY="http://$RELAY_LISTEN:$RELAY_PORT"
     T="$(code "$RELAY/pool/tip")"; S="$(code "$RELAY/pool/stats")"; N="$(code "$RELAY/node/info")"
+    [ "$POOL_HELD" -eq 0 ] || { [ "$T" = 502 ] && T=200; [ "$S" = 502 ] && S=200; }      # pool held: its two addresses answer 502
     U="$(code -X POST -H 'Content-Type: application/json' --data '{"password":"x"}' "$RELAY/pool/unlock")"
     A="$(code "$RELAY/addpeer")"
-    info "relais : /pool/tip $T, /pool/stats $S, /node/info $N (attendu : 200, 200, 200)"
-    info "relais : /pool/unlock $U, /addpeer $A (attendu : 404, 404)"
-    [ "$T" = 200 ] && [ "$S" = 200 ] && [ "$N" = 200 ] && [ "$U" = 404 ] && [ "$A" = 404 ] || { POOL_OK=0; info "ATTENTION : le relais ne répond pas comme attendu."; }
+    PI="$(code "$RELAY/peer/info")"; PA="$(code "$RELAY/peer/addpeer")"; PS="$(code "$RELAY/peer/syncstatus")"
+    info "relais : /pool/tip $T, /pool/stats $S, /node/info $N, /peer/info $PI (attendu : 200 partout)"
+    info "relais : /pool/unlock $U, /addpeer $A, /peer/addpeer $PA, /peer/syncstatus $PS (attendu : 404 partout)"
+    [ "$T" = 200 ] && [ "$S" = 200 ] && [ "$N" = 200 ] && [ "$PI" = 200 ] && [ "$U" = 404 ] && [ "$A" = 404 ] && [ "$PA" = 404 ] && [ "$PS" = 404 ] \
+        || { POOL_OK=0; info "ATTENTION : le relais ne répond pas comme attendu."; }
+    if [ "$PEERS_NOW" = 0 ]; then
+        [ "$GUARD_MINUTES" -gt 0 ] || info "ATTENTION : le nœud n'a aucun pair en ce moment et le garde-fou est désactivé : la pool mine seule."
+    else
+        info "pairs du nœud : $PEERS_NOW"
+    fi
 fi
 
 say "Terminé"
 info "Adresse de la pool : $ADDRESS"
 info "Suivre la pool     : journalctl -u fizzy-pool -f"
+info "Suivre le garde-fou : journalctl -u fizzy-guard -f"
 [ "$HAVE_SYSTEMD" -eq 0 ] || { [ "$POOL_OK" -eq 1 ] && info "Contrôles          : tous réussis" || info "Contrôles          : À REPRENDRE (lignes ATTENTION ci-dessus)"; }
 info ""
 info "Reste à faire, dans cet ordre :"
@@ -357,3 +572,5 @@ info "        nft -c -f /etc/nftables.conf && nft -f /etc/nftables.conf"
 info " 2. Serveur de la pool : après « git pull » dans la copie du dépôt XtraPool,"
 info "        sudo installation/install.sh --fizzy-upstream $RELAY_LISTEN:$RELAY_PORT"
 info "    (ouvre le port des mineurs, 3343 par défaut, et affiche FIZZY sur le site)"
+info "    Pour que le réseau puisse reprendre les blocs de ce nœud après une panne du nœud officiel :"
+info "        sudo installation/install.sh --fizzy-node-port 8645"
