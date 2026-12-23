@@ -1,0 +1,84 @@
+#!/usr/bin/python3
+"""Tells the FIZZY network where the pool's node can be reached. Run every minute on the
+public server by xtrapool-fizzy-hello.timer; written for install.sh --fizzy-node-port.
+
+A FIZZY node learns the address of another one from the "hello" that node sends: the
+address the request comes from, and the port it names. The pool's node is on the local
+network and talks to the network from there, so nobody can call it back. This program
+says the hello in its place, from the public server: the peer then calls back the public
+server on --fizzy-node-port, which relays to the node (nginx, read-only plus new blocks and
+transfers). The peer checks by itself that a FIZZY node on the same chain answers there
+before keeping the address.
+
+Said to: the seed nodes of the project, and the public peers the pool's node knows (at most
+16). Nothing is stored; no secret is involved. Settings: /etc/xtrapool/fizzy.env.
+"""
+import json, os, sys, urllib.request
+
+SEEDS = ["http://fizzycoin-cpu.ddns.net:8645", "http://118.82.143.142:8645"]   # FIZZY 2.2.0, params.py
+ENV = os.environ.get("XTRAPOOL_FIZZY_ENV", "/etc/xtrapool/fizzy.env")
+MAX_PEERS = 16
+
+
+def settings():
+    out = {}
+    with open(ENV, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                out[k.strip()] = v.strip()
+    return out
+
+
+def get(url, timeout=5):
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return json.loads(r.read(1 << 20))
+
+
+def post(url, obj, timeout=5):
+    req = urllib.request.Request(url, data=json.dumps(obj).encode(), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        r.read(4096)
+
+
+def ok_url(u):
+    return isinstance(u, str) and u.startswith("http://") and len(u) <= 200 and not any(c in u for c in " \r\n\t\"'<>`\\")
+
+
+def main():
+    st = settings()
+    upstream, port = st.get("FIZZY_UPSTREAM", ""), st.get("FIZZY_NODE_PORT", "")
+    if not upstream or not port.isdigit():
+        print("rien à annoncer : FIZZY_UPSTREAM ou FIZZY_NODE_PORT absent de %s" % ENV)
+        return 0
+    try:
+        info = get("http://%s/peer/info" % upstream)
+    except Exception as e:
+        print("le nœud de la pool ne répond pas par le relais %s : %s" % (upstream, str(e)[:80]))
+        return 1
+    hello = dict(port=int(port), node_id=str(info.get("node_id") or ""), genesis=info.get("genesis"),
+                 height=int(info.get("height", -1)), version=str(info.get("version") or ""))
+    extra = [u for u in st.get("FIZZY_HELLO_TO", "").split() if ok_url(u)]
+    targets = list(dict.fromkeys(extra or SEEDS))
+    try:
+        known = get("http://%s/peer/peers" % upstream).get("peers", [])
+    except Exception:
+        known = []
+    for u in known:
+        if ok_url(u) and u.rstrip("/") not in targets and len(targets) < len(extra or SEEDS) + MAX_PEERS:
+            targets.append(u.rstrip("/"))
+    told = 0
+    for u in targets:
+        try:
+            post(u.rstrip("/") + "/hello", hello)
+            told += 1
+        except Exception:
+            pass
+    print("nœud de la pool (hauteur %s) annoncé sur le port %s à %d nœud(s) sur %d"
+          % (hello["height"], port, told, len(targets)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

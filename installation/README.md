@@ -31,7 +31,7 @@ sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168
 | Certificat des ports chiffrés | Crée une fois, s'il manque, le certificat privé des ports de minage chiffrés (`/var/lib/xtrapool-admin/miningcore/stratum-tls.pfx`, valable 10 ans) et son empreinte. Aussi lors d'une mise à jour. Les ports chiffrés s'ouvrent ensuite par monnaie depuis la page |
 | Site et nginx | Fichiers du site, configuration nginx adaptée au nom donné, certificat privé avec `--self-signed` |
 
-Options : `--host` (obligatoire), `--self-signed`, `--behind-proxy` (voir « Derrière un autre serveur web »), `--admin-allow` (répétable), `--adopt-config`, `--binary`, `--db`, `--skip-packages`, `--skip-miningcore`, `--miningcore-tag`, `--upgrade-miningcore`, `--no-lataris` (voir « Lataris »), `--fizzy-upstream`, `--fizzy-port`, `--no-fizzy` (voir « FIZZY »). Détail : `install.sh --help`.
+Options : `--host` (obligatoire), `--self-signed`, `--behind-proxy` (voir « Derrière un autre serveur web »), `--admin-allow` (répétable), `--adopt-config`, `--binary`, `--db`, `--skip-packages`, `--skip-miningcore`, `--miningcore-tag`, `--upgrade-miningcore`, `--no-lataris` (voir « Lataris »), `--fizzy-upstream`, `--fizzy-port`, `--no-fizzy`, `--fizzy-node-port`, `--no-fizzy-node` (voir « FIZZY »). Détail : `install.sh --help`.
 
 - Le mot de passe administrateur est demandé au clavier, avant toute modification de la machine.
 - Le script peut être relancé : ce qui existe est gardé, aucun fichier de réglages n'est écrasé. Relancé sans option, il sert de mise à jour (voir plus bas).
@@ -237,6 +237,8 @@ FIZZY est servie par la pool de son projet (`fizzy_pool.py`), qui tourne avec so
 | `--fizzy-upstream IP:PORT` (le relais de la machine de la pool), une fois | 1. Note l'adresse et le port des mineurs dans `/etc/xtrapool/fizzy.env`. 2. Écrit `/etc/nginx/conf.d/xtrapool-fizzy.conf` : le port des mineurs (3343, ou `--fizzy-port`), un bloc `server` HTTP relayé vers ce relais. 3. Écrit `/etc/nginx/xtrapool-locations/fizzy.conf` : `/fizzy/stats`, `/fizzy/node`, `/fizzy/miner/ADRESSE`, en lecture seule. 4. Ajoute FIZZY à `external.json`. 5. Si `ufw` est actif, ouvre le port des mineurs. 6. Interroge le relais et dit s'il répond |
 | Sans option, ensuite | Refait la même chose avec les valeurs de `/etc/xtrapool/fizzy.env` |
 | `--no-fizzy` | Retire les deux fichiers nginx, `fizzy.env` et l'entrée de `external.json`. La règle `ufw` reste à retirer à la main |
+| `--fizzy-node-port PORT` (23/12/2026) | Offre le nœud FIZZY de la pool aux autres nœuds FIZZY sur ce port (`/etc/nginx/conf.d/xtrapool-fizzy-node.conf`, lecture de la chaîne, un bloc, un transfert ; le reste 404), l'ouvre dans `ufw` s'il est actif, et l'annonce au réseau chaque minute (`xtrapool-fizzy-hello`). Pourquoi et ce que cela expose : `Installer_Fizzy.md`, « Nœud seul sur sa chaîne » |
+| `--no-fizzy-node` | Ferme ce port et arrête l'annonce |
 | Jamais d'option `--fizzy-upstream` sur la machine | Rien |
 
 - Port des mineurs : limite par adresse de 40 demandes par seconde (réserve de 80), 64 connexions ; seules les adresses de la pool utiles aux mineurs sont relayées, le reste répond 404.

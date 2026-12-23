@@ -4,12 +4,16 @@
 # The lines are taken from install.sh itself at each run, never copied here.
 #
 # Usage: fzy_install_part.sh [--fizzy-upstream IP:PORT] [--fizzy-port PORT] [--no-fizzy] [--no-lataris]
+#                             [--fizzy-node-port PORT] [--no-fizzy-node]
 # xtrapool.conf must be in place (fzy_lab_up.sh writes it). nginx is reloaded at the end.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../installation" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
 SITE=/etc/nginx/conf.d/xtrapool.conf
-NO_LATARIS=0; LTR_MINER_READY=0; FIZZY_UPSTREAM=""; FIZZY_PORT=""; NO_FIZZY=0
+NO_LATARIS=0; LTR_MINER_READY=0; FIZZY_UPSTREAM=""; FIZZY_PORT=""; NO_FIZZY=0; FIZZY_NODE_PORT=""; NO_FIZZY_NODE=0
+HAVE_SYSTEMD=0; [ -d /run/systemd/system ] && HAVE_SYSTEMD=1
+# The public API (xtrapool-api) is not part of this lab: its files are left out.
+NO_PUBLIC_API=1
 say()  { printf '\n== %s\n' "$*"; }
 info() { printf '   %s\n' "$*"; }
 die()  { printf '\nERREUR : %s\n' "$*" >&2; exit 1; }
@@ -18,11 +22,19 @@ while [ $# -gt 0 ]; do
         --fizzy-upstream) FIZZY_UPSTREAM="$2"; shift 2 ;;
         --fizzy-port)     FIZZY_PORT="$2"; shift 2 ;;
         --no-fizzy)       NO_FIZZY=1; shift ;;
+        --fizzy-node-port) FIZZY_NODE_PORT="$2"; shift 2 ;;
+        --no-fizzy-node)  NO_FIZZY_NODE=1; shift ;;
         --no-lataris)     NO_LATARIS=1; shift ;;
         *) die "option inconnue : $1" ;;
     esac
 done
 PART="$(mktemp /tmp/fzy-install-part.XXXXXX)"
+# The headers file the relays include: install.sh writes it just before the part played here.
+sed -n '/^PUBLIC_HEADERS=\/etc\/nginx\/xtrapool-public-headers\.inc$/,/^}$/p' "$HERE/install.sh" > "$PART"
+grep -q '^write_public_headers() {$' "$PART" || die "write_public_headers not found in install.sh"
+# shellcheck disable=SC1090
+. "$PART"
+write_public_headers || die "no add_header line in $SITE"
 sed -n '/^# Pools that run beside Miningcore\. Lataris, served by its own program ltr-pool$/,/^rm -rf "\$EXT_PARTS"$/p' "$HERE/install.sh" > "$PART"
 [ "$(head -c 1 "$PART")" = '#' ] && grep -q '^rm -rf "\$EXT_PARTS"$' "$PART" || die "part of install.sh not found"
 # shellcheck disable=SC1090
