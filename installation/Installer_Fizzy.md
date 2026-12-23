@@ -178,7 +178,34 @@ Nom de machine : lettres, chiffres, `_ . -`. Un espace ressort codé (`bureau%20
 | Changer les frais ou le paiement minimum | `./install-pool.sh --fee 2` : il redémarre la pool |
 | Arrêter la pool | `systemctl stop fizzy-pool` : elle écrit son registre avant de s'arrêter |
 | Solde du portefeuille | `curl -s http://127.0.0.1:8645/balance/ADRESSE_DE_LA_POOL` |
+| Qui a été payé, combien reste dû | `./fizzy-payments` : voir ci-dessous |
 | Nouvelle version de FIZZY | `./install-node.sh --ref COMMIT` (40 caractères). Contrôles refaits ; s'ils échouent, les programmes d'avant sont remis. La pool est redémarrée avec les nouveaux programmes |
+
+### Tableau des paiements : `fizzy-payments`
+
+Un script en lecture seule, à copier dans le conteneur avec les trois autres et à lancer en `root`. Il lit le registre de la pool et rien d'autre : ni réseau, ni portefeuille, aucun fichier modifié.
+
+```bash
+chmod +x fizzy-payments
+./fizzy-payments              # une ligne par adresse
+./fizzy-payments --details    # chaque ligne suivie de ses paiements
+./fizzy-payments FZYc8d7      # les adresses qui commencent ainsi, avec leurs paiements
+```
+
+| Colonne | Contenu |
+| --- | --- |
+| Dernier paiement | Date et heure du dernier paiement à cette adresse (heure du conteneur) |
+| Adresse | L'adresse du mineur |
+| Reste à payer | Crédité et confirmé, pas encore envoyé |
+| En attente | Part des blocs qui n'ont pas encore leurs 10 confirmations ; perdue si le bloc devient orphelin |
+| Déjà payé | Ce que l'adresse a reçu |
+| Total | Reste à payer + Déjà payé |
+
+Avec `--details`, chaque paiement donne sa date, le montant reçu, les frais du réseau (2 %, retenus en plus) et l'identifiant de la transaction.
+
+- La pool écrit son registre toutes les 5 secondes au plus : le tableau peut avoir ce retard.
+- Elle ne garde que ses 1 000 derniers paiements : la liste s'arrête là, les totaux par adresse restent complets.
+- Un autre registre (une copie, un ancien) : `./fizzy-payments --state FICHIER`.
 
 À sauvegarder régulièrement : `/var/lib/fizzy-pool/state/pool_state.json`. C'est le seul registre de ce qui est dû aux mineurs.
 
@@ -312,6 +339,7 @@ Essayé le 21/12/2026 sur le laboratoire (Ubuntu 24.04, Python 3.13.18, nginx 1.
 | Chaîne privée du laboratoire arrivée à la hauteur 100 sous la 2.2.0 | Bloc refusé : « checkpoint mismatch at height 100 ». Le laboratoire doit donc rester sous 100 blocs avec cette version |
 | Chaîne mise de côté, ancien registre gardé | La pool repart ; rien n'est payé à tort |
 | Chaîne et registre mis de côté | La pool repart à zéro, paiements actifs, nouveaux blocs en attente |
+| `fizzy-payments` (23/12/2026) comparé aux réponses de la pool en marche | Reste à payer, en attente et payé identiques à `/pool/stats` et `/pool/miner/ADRESSE`, au centième de millionième près ; filtre par début d'adresse ; registre absent, illisible, vide, lecture sans droits : message clair ; registre de 1 000 paiements : l'avertissement s'affiche |
 | `install-wallet.sh`, nouveau portefeuille avec 9 puis 10 caractères | Refusé ; créé. L'ancien portefeuille remis en place s'ouvre toujours |
 | `--ref` vers un commit sans programme de pool | Refusé avant tout changement |
 | `--ref` vers un commit qui échoue aux contrôles | Programmes d'avant remis, fichiers identiques |
@@ -331,10 +359,13 @@ Essayé le 21/12/2026 sur le laboratoire (Ubuntu 24.04, Python 3.13.18, nginx 1.
 
 Constaté sur le réseau principal les 21 et 22/12/2026, d'après les sorties d'Olivier et les relais du site : un mineur Windows (paquet 2.1.0) connecté par `http://xtrapool.net:3343`, parts acceptées, blocs trouvés à partir du bloc 35, et 16 paiements émis par le portefeuille de la pool sur la chaîne officielle (814,96 FZY reçus par le mineur). Tout le trajet VPS, tunnel, passerelle, conteneur a donc servi, sous systemd, avec Python 3.14.4.
 
+Mise à jour vers la 2.2.0 faite par Olivier le 22/12/2026, d'après ses sorties : chaîne et registre mis de côté ; `install-node.sh` sous Python 3.14.4, 91 contrôles réussis, signataire officiel reconnu ; nœud resynchronisé à la hauteur 150, même `hash` que le nœud officiel, deux pairs, version 2.2.0 ; pool redémarrée en 2.2.0, paiements actifs, registre à zéro ; soldes lus sur son nœud identiques à ceux du nœud officiel (814,96240481 et 358,14713773 FZY). Un premier lancement avec l'ancien script avait réinstallé la 2.1.0, sans dommage. Reste à constater : un bloc crédité et un paiement sur cette base.
+
 Non essayé :
 
 - Au laboratoire : systemd lui-même (démarrage, redémarrage automatique, arrêt par `systemctl`) et `ufw` actif. Chez Olivier les services ont tourné sous systemd, sans que leurs arrêts et redémarrages m'aient été rapportés.
-- **La procédure de mise à jour vers la 2.2.0 sur le réseau principal** : la synchronisation d'un nœud 2.2.0 avec le nœud officiel, et les blocs réels au-delà du 33ᵉ relus par les programmes (les points de contrôle 100 et 120 du code ont seulement été comparés à la liste publiée par le nœud officiel : identiques).
+- Au laboratoire : la synchronisation d'un nœud 2.2.0 avec le nœud officiel (les points de contrôle 100 et 120 du code y ont seulement été comparés à la liste publiée par le nœud officiel : identiques). Faite chez Olivier le 22/12/2026, voir ci-dessus.
+- `fizzy-payments` sur le registre réel du conteneur.
 - Le nœud officiel annonçait la version 2.2.1 le 22/12/2026 ; le dépôt du projet s'arrêtait à l'étiquette `v2.2.0`. Cette 2.2.1 n'a pas été lue.
 - Au laboratoire : le VPS, le tunnel, la passerelle, Caddy à côté, et `install.sh` en entier avec ces options (faits par Olivier sur ses machines ; les sorties de ces étapes ne m'ont pas été envoyées).
 - Python 3.12 ; avec Python 3.14, une première installation entière au laboratoire (les scripts y ont été relancés sur une installation faite avec 3.13) ; Debian ; Ubuntu 26.04.
@@ -350,6 +381,7 @@ Non essayé :
 | `installation/fizzy/install-node.sh` | Étape 2 |
 | `installation/fizzy/install-wallet.sh` | Étape 3 |
 | `installation/fizzy/install-pool.sh` | Étape 4 |
+| `installation/fizzy/fizzy-payments` | Tableau des paiements par adresse, lecture seule |
 | `installation/install.sh` | Étape 6 : `--fizzy-upstream`, `--fizzy-port`, `--no-fizzy` |
 | `installation/nginx/fizzy-miners.conf`, `installation/nginx/locations/fizzy.conf` | Modèles du port des mineurs et des relais du site |
 | `site-public/app.js` | Ligne de l'accueil, page `#fizzy`, « My miner » |
