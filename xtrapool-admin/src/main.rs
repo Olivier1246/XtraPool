@@ -773,6 +773,7 @@ async fn dashboard(
         let (word, place) = match pool.kind {
             external::Kind::Ltr => ("La pool répond", "ltr-pool, sur ce serveur"),
             external::Kind::Fizzy => ("Le relais répond", "pool du projet, sur une autre machine"),
+            external::Kind::Canary => ("La pool répond", "xtrapool-canary, sur une autre machine"),
         };
         let node = match &reading.stats {
             Ok(_) => format!(
@@ -1514,6 +1515,7 @@ async fn external_ports_section(settings: &Settings) -> String {
         let (stats_word, service_word) = match pool.kind {
             external::Kind::Ltr => ("statistiques de ltr-pool", "service xtrapool-ltr"),
             external::Kind::Fizzy => ("relais vers la pool", "relais vers le nœud"),
+            external::Kind::Canary => ("chiffres de la pool", "second document"),
         };
         let mut read_on = answer(&reading.stats_from, stats_word, reading.stats.is_ok());
         if let Some(service) = &reading.service {
@@ -1531,7 +1533,10 @@ async fn external_ports_section(settings: &Settings) -> String {
             id = esc(&pool.id),
             label = esc(&pool.label),
             algorithm = esc(&pool.algorithm),
-            port = pool.port,
+            port = match pool.second_port {
+                Some(second) => format!("{} · {second}", pool.port),
+                None => pool.port.to_string(),
+            },
             set_by = esc(external::set_by(pool)),
         ));
     }
@@ -1633,6 +1638,7 @@ async fn external_page(
     let miners_label = match pool.kind {
         external::Kind::Ltr => "Connexions",
         external::Kind::Fizzy => "Mineurs connectés",
+        external::Kind::Canary => "Mineurs connectés",
     };
 
     let mut cards = String::new();
@@ -2805,7 +2811,7 @@ Le certificat est privé : un mineur chiffre sa connexion (option <code>--tls</c
 fn reserved_port(settings: &Settings, port: u16) -> Option<String> {
     external::declared(settings)
         .into_iter()
-        .find(|pool| pool.port == port)
+        .find(|pool| pool.port == port || pool.second_port == Some(port))
         .map(|pool| pool.label)
 }
 

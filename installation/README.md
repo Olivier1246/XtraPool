@@ -249,6 +249,26 @@ FIZZY est servie par la pool de son projet (`fizzy_pool.py`), qui tourne avec so
 
 Essais du 21/12/2026 (laboratoire, cette partie du script jouée seule par `outils-labo/fzy_install_part.sh`, pool FIZZY réelle sur chaîne privée) : `Installer_Fizzy.md`, « Essayé, non essayé ». **Non essayé : le script entier avec ces options, `ufw` actif, le serveur d'Olivier, Caddy devant nginx.**
 
+### Canary : relais des mineurs (xtrapool-relay) et affichage sur le site (24/12/2026)
+
+Canary est servie par la pool écrite pour XtraPool (`xtrapool-canary`), qui tourne avec son nœud et son portefeuille sur une machine du réseau local (`Installer_Canary.md`). Ses mineurs parlent en TCP simple : leurs ports sont tenus ici par `xtrapool-relay` (`../xtrapool-relay/README.md`), pas par nginx, dont le proxy `stream` reste écarté.
+
+| Lancement | Ce que fait le script |
+| --- | --- |
+| `--canary-upstream IP` (la machine de la pool), une fois | 1. Lit `http://IP:8657/pool/stats` par le tunnel : la pool dit ses ports (PPLNS, solo) et si elle attend la ligne PROXY. 2. Compile et installe `xtrapool-relay`, compte `xtrapool-relay`, unité `xtrapool-relay-canary.service`, réglages dans `/etc/xtrapool/canary.env`. 3. Pose `/etc/nginx/xtrapool-locations/canary.conf` (`/canary/stats`, `/canary/miner/ADRESSE`, lecture seule), gardé si `nginx -t` l'accepte. 4. Ajoute Canary à `external.json` et à `/etc/xtrapool/api.json`. 5. Si `ufw` est actif : ouvre les ports des mineurs. 6. Pose à la pool la première question d'un mineur, par le relais, et dit si elle répond |
+| Sans option, ensuite | Refait la même chose : les ports et la ligne PROXY sont relus auprès de la pool à chaque passage |
+| Pool injoignable | Premier passage : rien n'est servi, l'adresse est notée. Ensuite : les valeurs du dernier passage sont gardées |
+| `--canary-stats-port PORT`, `--canary-max-per-address N` | Port des chiffres de la pool (8657) ; connexions par adresse de mineur (64) |
+| `--no-canary` | Arrête et retire le service, le relais du site, `canary.env` et l'entrée de `external.json`. Les règles `ufw` restent à retirer à la main |
+| Jamais d'option `--canary-upstream` sur la machine | Rien |
+
+- Les ports des mineurs sur ce serveur sont ceux de la pool (3344 et 3345 par défaut) : ils se changent sur la machine de la pool, puis ce script est relancé.
+- nginx refuse le relais du site : les mineurs restent servis, le site n'affiche pas Canary.
+- Premier passage et port des mineurs déjà pris par un autre programme : rien n'est fait, le script le dit.
+- `cargo` absent (installation avec `--binary`) : le relais ne peut pas être compilé, rien n'est servi.
+
+Essais du 24/12/2026 (laboratoire, cette partie du script jouée seule par `outils-labo/fzy_install_part.sh --canary-upstream`, la pool sur une chaîne privée dans un espace réseau séparé, `outils-labo/canary_lab_up.sh`) : `Installer_Canary.md`, « Essais du serveur de la pool ». **Non essayé : le script entier, systemd, `ufw` actif, IPv6, le serveur d'Olivier, Caddy devant nginx.**
+
 ### API publique : service xtrapool-api et lecture depuis d'autres sites (21/12/2026)
 
 À chaque passage, sauf avec `--no-public-api`, le script :
@@ -609,6 +629,11 @@ La configuration nginx traite ce point : une seule copie de `/api/pools` pour to
 | `nginx/locations/lataris.conf` | Relais de `/lataris/stats` vers `ltr-pool`, de `/lataris/pool` et `/lataris/miner/` vers `xtrapool-ltr`, posé seulement là où `ltr-pool` existe |
 | `nginx/fizzy-miners.conf` | Port des mineurs FIZZY, relayé vers la machine de la pool ; posé seulement avec `--fizzy-upstream` |
 | `nginx/locations/fizzy.conf` | Relais de `/fizzy/stats`, `/fizzy/node` et `/fizzy/miner/`, posé de même |
+| `nginx/locations/canary.conf` | Relais de `/canary/stats` et `/canary/miner/` ; posé seulement avec `--canary-upstream` |
+| `systemd/xtrapool-relay-canary.service` | Unité du relais des mineurs Canary (`../xtrapool-relay/`) |
+| `canary/install-node.sh`, `canary/install-wallet.sh`, `canary/install-pool.sh`, `canary/pool/`, `canary/labo/` | Pour la machine du nœud Canary, pas pour ce serveur : `Installer_Canary.md` |
+| `../outils-labo/canary_lab_up.sh` | Laboratoire Canary côté serveur : la pool dans un espace réseau séparé, nginx, le relais, des mineurs |
+| `../outils-labo/ui_canary_check.py` | Les pages Canary du site dans Chrome |
 | `fizzy/install-node.sh`, `fizzy/install-wallet.sh`, `fizzy/install-pool.sh` | Pour la machine du nœud FIZZY, pas pour ce serveur : `Installer_Fizzy.md` |
 | `../outils-labo/fzy_lab_up.sh`, `../outils-labo/fzy_install_part.sh` | Laboratoire FIZZY : chaîne privée, pool et relais ; partie FIZZY de `install.sh` jouée seule |
 | `../outils-labo/ui_fizzy_check.py` | Les pages FIZZY du site dans Chrome |

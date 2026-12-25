@@ -11,7 +11,8 @@
 #
 # Pools that run beside Miningcore are relayed and listed on the website by this script too:
 # Lataris where its pool program runs on this machine, FIZZY where --fizzy-upstream was given
-# (its pool runs on a machine of the local network: installation/fizzy/).
+# (its pool runs on a machine of the local network: installation/fizzy/), Canary where
+# --canary-upstream was given (likewise: installation/canary/).
 #
 # Usage (as root, from a copy of the repository):
 #   sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168.1.0/24
@@ -47,6 +48,10 @@ FIZZY_PORT=""
 NO_FIZZY=0
 FIZZY_NODE_PORT=""
 NO_FIZZY_NODE=0
+CANARY_UPSTREAM=""
+CANARY_STATS_PORT=""
+CANARY_MAX_PER_ADDRESS=""
+NO_CANARY=0
 # XtraPool's own copy of the NINJAK1DD fork: its "xtrapool" branch starts from the fork's
 # v0.4.0-rc.3 and carries the pool's additions (hash algorithms). Each version is a branch
 # named xtrapool-N that is never moved once published.
@@ -110,6 +115,20 @@ Usage: install.sh --host NAME [options]     first installation
                        23/12/2026 or later on that machine. Kept in /etc/xtrapool/fizzy.env
   --no-fizzy-node      Close that port and stop the announcement. The firewall rule is
                        left to remove by hand
+  --canary-upstream IP Open the Canary miners' ports on this machine (PPLNS and solo: the
+                       pool's own port numbers, 3344 and 3345 unless changed there) and
+                       list Canary on the website. IP is the machine that runs the Canary
+                       node, wallet and pool (installation/canary/install-pool.sh), reached
+                       through the tunnel. The miners' ports are served by xtrapool-relay,
+                       not by nginx. Kept in /etc/xtrapool/canary.env: later runs need no
+                       option
+  --canary-stats-port PORT
+                       Port of the pool's read-only figures on that machine (default 8657)
+  --canary-max-per-address N
+                       Connections one miner address may hold open at the same time
+                       (default 64: one per mining computer)
+  --no-canary          Close the Canary miners' ports, remove the relays and forget
+                       --canary-upstream. The firewall rules are left to remove by hand
   -h, --help           This help
 
 The administrator password is asked on the terminal (12 characters minimum), or read
@@ -141,6 +160,10 @@ while [ $# -gt 0 ]; do
         --no-fizzy)     NO_FIZZY=1; shift ;;
         --fizzy-node-port) FIZZY_NODE_PORT="${2:-}"; shift 2 ;;
         --no-fizzy-node) NO_FIZZY_NODE=1; shift ;;
+        --canary-upstream) CANARY_UPSTREAM="${2:-}"; shift 2 ;;
+        --canary-stats-port) CANARY_STATS_PORT="${2:-}"; shift 2 ;;
+        --canary-max-per-address) CANARY_MAX_PER_ADDRESS="${2:-}"; shift 2 ;;
+        --no-canary)    NO_CANARY=1; shift ;;
         -h|--help)      usage; exit 0 ;;
         *)              usage >&2; die "option inconnue : $1" ;;
     esac
@@ -173,6 +196,18 @@ if [ -n "$FIZZY_UPSTREAM" ]; then
     [ "$NO_FIZZY" -eq 0 ] || die "--fizzy-upstream et --no-fizzy ne vont pas ensemble."
     [[ "$FIZZY_UPSTREAM" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{2,5}$ ]] || die "--fizzy-upstream : une adresse IPv4 et un port, par exemple 192.168.0.45:8656."
     case "$FIZZY_UPSTREAM" in 127.*) die "--fizzy-upstream : l'adresse du relais sur le réseau local, pas 127.0.0.1." ;; esac
+fi
+if [ -n "$CANARY_UPSTREAM" ]; then
+    [ "$NO_CANARY" -eq 0 ] || die "--canary-upstream et --no-canary ne vont pas ensemble."
+    [[ "$CANARY_UPSTREAM" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "--canary-upstream : une adresse IPv4, sans port, par exemple 192.168.0.46."
+    case "$CANARY_UPSTREAM" in 127.*|0.*) die "--canary-upstream : l'adresse de la machine de la pool sur le réseau local, pas $CANARY_UPSTREAM." ;; esac
+fi
+if [ -n "$CANARY_STATS_PORT" ]; then
+    [[ "$CANARY_STATS_PORT" =~ ^[0-9]{4,5}$ ]] && [ "$CANARY_STATS_PORT" -ge 1024 ] && [ "$CANARY_STATS_PORT" -le 65535 ] \
+        || die "--canary-stats-port : un numéro de port entre 1024 et 65535."
+fi
+if [ -n "$CANARY_MAX_PER_ADDRESS" ]; then
+    [[ "$CANARY_MAX_PER_ADDRESS" =~ ^[0-9]{1,4}$ ]] && [ "$CANARY_MAX_PER_ADDRESS" -ge 1 ] || die "--canary-max-per-address : un nombre de 1 à 9999."
 fi
 if [ -n "$FIZZY_PORT" ]; then
     [[ "$FIZZY_PORT" =~ ^[0-9]{4,5}$ ]] && [ "$FIZZY_PORT" -ge 1024 ] && [ "$FIZZY_PORT" -le 65535 ] \
@@ -1045,11 +1080,42 @@ else
     fi
 fi
 
+# Canary, served by XtraPool's own pool program on a machine of the local network
+# (installation/canary/): nothing is done for it unless --canary-upstream was given, now or
+# at an earlier run. The settings of an earlier run, replaced by the options of this one.
+CANARY_ENV=/etc/xtrapool/canary.env
+CANARY_SITE="$LOCATIONS/canary.conf"
+CANARY_UNIT=/etc/systemd/system/xtrapool-relay-canary.service
+CANARY_KEPT_PPLNS=""; CANARY_KEPT_SOLO=""; CANARY_KEPT_PROXY=""
+WANT_CANARY=0
+CANARY_NO_SITE=0      # set where nginx cannot take the relays of the site: the miners are served all the same
+if [ "$NO_CANARY" -eq 1 ]; then
+    rm -f "$CANARY_ENV"
+    info "Canary : non servie (--no-canary)"
+else
+    if [ -r "$CANARY_ENV" ]; then
+        [ -n "$CANARY_UPSTREAM" ] || CANARY_UPSTREAM="$(sed -n 's/^CANARY_UPSTREAM=\([0-9.]\{7,15\}\)[[:space:]]*$/\1/p' "$CANARY_ENV" | tail -n 1)"
+        [ -n "$CANARY_STATS_PORT" ] || CANARY_STATS_PORT="$(sed -n 's/^CANARY_STATS_PORT=\([0-9]\{4,5\}\)[[:space:]]*$/\1/p' "$CANARY_ENV" | tail -n 1)"
+        [ -n "$CANARY_MAX_PER_ADDRESS" ] || CANARY_MAX_PER_ADDRESS="$(sed -n 's/^CANARY_MAX_PER_ADDRESS=\([0-9]\{1,4\}\)[[:space:]]*$/\1/p' "$CANARY_ENV" | tail -n 1)"
+        # What the pool said at the last run that reached it.
+        CANARY_KEPT_PPLNS="$(sed -n 's/^CANARY_PPLNS_PORT=\([0-9]\{1,5\}\)[[:space:]]*$/\1/p' "$CANARY_ENV" | tail -n 1)"
+        CANARY_KEPT_SOLO="$(sed -n 's/^CANARY_SOLO_PORT=\([0-9]\{1,5\}\)[[:space:]]*$/\1/p' "$CANARY_ENV" | tail -n 1)"
+        CANARY_KEPT_PROXY="$(sed -n 's/^CANARY_PROXY=\([01]\)[[:space:]]*$/\1/p' "$CANARY_ENV" | tail -n 1)"
+    fi
+    [ -n "$CANARY_STATS_PORT" ] || CANARY_STATS_PORT=8657
+    [ -n "$CANARY_MAX_PER_ADDRESS" ] || CANARY_MAX_PER_ADDRESS=64
+    if [ -z "$CANARY_UPSTREAM" ]; then
+        info "Canary : --canary-upstream jamais donné sur cette machine ; rien à faire"
+    else
+        WANT_CANARY=1
+    fi
+fi
+
 # The one line that makes xtrapool.conf read the files of $LOCATIONS. A configuration
 # written before this version does not have it: it is added once, the previous file is
 # kept beside it, and put back if nginx refuses the result.
 WANT_API=$((1 - NO_PUBLIC_API))
-if { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_API" -eq 1 ]; } && ! grep -qF "$INCLUDE_LINE" "$SITE"; then
+if { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_API" -eq 1 ]; } && ! grep -qF "$INCLUDE_LINE" "$SITE"; then
     cp -p "$SITE" "$SITE.before-lataris"
     if XP_INCLUDE="$INCLUDE_LINE" python3 - "$SITE" <<'PY'
 import os, sys
@@ -1072,6 +1138,7 @@ PY
             info "ATTENTION : nginx refuse la ligne ajoutée ; $SITE remis comme avant. Lataris et FIZZY non affichées, API publique non servie."
             WANT_LATARIS=0
             WANT_FIZZY=0
+            CANARY_NO_SITE=1
             WANT_API=0
         fi
     else
@@ -1079,14 +1146,16 @@ PY
         info "ATTENTION : repère introuvable dans $SITE (fichier modifié à la main ?) ; il n'est pas touché. Lataris et FIZZY non affichées, API publique non servie."
         WANT_LATARIS=0
         WANT_FIZZY=0
+        CANARY_NO_SITE=1
         WANT_API=0
     fi
 fi
 
-if [ ! -s "$PUBLIC_HEADERS" ] && { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_API" -eq 1 ]; }; then
+if [ ! -s "$PUBLIC_HEADERS" ] && { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_API" -eq 1 ]; }; then
     info "ATTENTION : $PUBLIC_HEADERS absent ; Lataris et FIZZY non affichées, API publique non servie."
     WANT_LATARIS=0
     WANT_FIZZY=0
+    CANARY_NO_SITE=1
     WANT_API=0
 fi
 if [ "$WANT_LATARIS" -eq 1 ]; then
@@ -1354,6 +1423,224 @@ else
     fizzy_node_off
 fi
 
+# Canary: the miners' ports (xtrapool-relay), the relays of the site, the entry of the
+# website. The pool itself says which ports it serves and whether it expects a PROXY line
+# (its read-only figures, through the tunnel): nothing of that is typed twice. Without an
+# answer, the values of the last run that got one are kept; with none, nothing is served.
+CANARY_RELAY_BIN=/usr/local/bin/xtrapool-relay
+canary_list() {     # $1: PPLNS port, $2: solo port (0: mode not offered); leaves Canary's entry for external.json
+    XP_PPLNS="$1" XP_SOLO="$2" python3 - "$EXT_PARTS/3-canary.json" <<'PY'
+import json, os, sys
+pplns, solo = int(os.environ["XP_PPLNS"]), int(os.environ["XP_SOLO"])
+pool = {
+    "id": "canary", "kind": "canary-pool", "label": "Canary", "symbol": "CANARY",
+    "algorithm": "Lattice PoW",
+    # The pool's own figures (they carry the network's height and difficulty), one miner address.
+    "stats": "/canary/stats", "miner": "/canary/miner/",
+    # The miners' ports on this machine: the pool's own numbers. 0: that mode is not offered.
+    "port": pplns or solo, "pplnsPort": pplns, "soloPort": solo,
+    # Canary aims at one block every 2 minutes.
+    "blockSeconds": 120,
+    "minerUrl": "https://github.com/CrimsonLuckyLabs/Canary-Coin/releases",
+}
+with open(sys.argv[1], "w") as out:
+    json.dump(pool, out)
+PY
+}
+canary_off() {      # the miners' ports close, the relay of the site goes
+    if [ "$HAVE_SYSTEMD" -eq 1 ] && [ -e "$CANARY_UNIT" ]; then
+        systemctl disable --now --quiet xtrapool-relay-canary 2>/dev/null || true
+    fi
+    for file in "$CANARY_UNIT" "$CANARY_SITE"; do
+        if [ -e "$file" ]; then rm -f "$file"; info "Canary : retiré $file"; fi
+    done
+    [ "$HAVE_SYSTEMD" -eq 0 ] || systemctl daemon-reload
+}
+if [ "$WANT_CANARY" -eq 1 ]; then
+    # Read-only question to the pool, through the tunnel.
+    CANARY_ANSWER="$(curl -s -m 5 "http://$CANARY_UPSTREAM:$CANARY_STATS_PORT/pool/stats" 2>/dev/null || true)"
+    CANARY_SAID="$(printf '%s' "$CANARY_ANSWER" | python3 -c '
+import json, sys
+try:
+    s = json.load(sys.stdin)
+    assert s["pool"] == "xtrapool-canary"
+    port = lambda mode: int(s["modes"][mode]["port"] or 0)
+    pplns, solo = port("pplns"), port("solo")
+    assert all(p == 0 or 1024 <= p <= 65535 for p in (pplns, solo)) and (pplns or solo)
+    name = lambda key: "".join(c for c in str(s.get(key))[:16] if c.isalnum() or c in ".-") or "?"
+    # A pool older than 0.1.1 does not say whether it expects the PROXY line: it is not
+    # sent, which is right unless that pool was started with --proxy-protocol.
+    print(pplns, solo, 1 if s.get("proxy_protocol") is True else 0, name("network"), name("version"))
+except Exception:
+    pass
+' 2>/dev/null || true)"
+    CANARY_NOTE=""
+    if [ -n "$CANARY_SAID" ]; then
+        read -r CANARY_PPLNS CANARY_SOLO CANARY_PROXY CANARY_NETWORK CANARY_VERSION <<< "$CANARY_SAID"
+        info "Canary : la pool $CANARY_UPSTREAM répond (xtrapool-canary $CANARY_VERSION, réseau $CANARY_NETWORK) : PPLNS $CANARY_PPLNS, solo $CANARY_SOLO (0 = fermé), ligne PROXY $([ "$CANARY_PROXY" -eq 1 ] && echo attendue || echo "non attendue")"
+        [ "$CANARY_NETWORK" = mainnet ] || info "ATTENTION : Canary : cette pool n'est pas sur le réseau principal ($CANARY_NETWORK)."
+    elif [ -n "$CANARY_KEPT_PPLNS$CANARY_KEPT_SOLO" ] && [ -n "$CANARY_KEPT_PROXY" ]; then
+        CANARY_PPLNS="${CANARY_KEPT_PPLNS:-0}"; CANARY_SOLO="${CANARY_KEPT_SOLO:-0}"; CANARY_PROXY="$CANARY_KEPT_PROXY"
+        CANARY_NOTE="unreachable"
+        info "ATTENTION : Canary : la pool $CANARY_UPSTREAM:$CANARY_STATS_PORT ne répond pas depuis cette machine ;"
+        info "            les ports du dernier passage sont gardés (PPLNS $CANARY_PPLNS, solo $CANARY_SOLO)."
+    else
+        WANT_CANARY=0
+        info "ATTENTION : Canary : la pool $CANARY_UPSTREAM:$CANARY_STATS_PORT ne répond pas depuis cette machine ; rien n'est servi."
+        info "            Vérifier les couples « $CANARY_UPSTREAM . PORT » dans la liste de la passerelle (ports des"
+        info "            mineurs et $CANARY_STATS_PORT), le pare-feu de la machine de la pool, et le service canary-pool ;"
+        info "            puis relancer ce script. L'adresse est notée : l'option n'est plus à redonner."
+        install -d -m 0755 -o root -g root /etc/xtrapool
+        printf '# Written by install.sh (--canary-upstream). No secret here.\nCANARY_UPSTREAM=%s\nCANARY_STATS_PORT=%s\nCANARY_MAX_PER_ADDRESS=%s\n' \
+            "$CANARY_UPSTREAM" "$CANARY_STATS_PORT" "$CANARY_MAX_PER_ADDRESS" > "$CANARY_ENV"
+        chmod 0644 "$CANARY_ENV"
+    fi
+fi
+if [ "$WANT_CANARY" -eq 1 ]; then
+    CANARY_PORTS=()
+    [ "$CANARY_PPLNS" -eq 0 ] || CANARY_PORTS+=("$CANARY_PPLNS")
+    [ "$CANARY_SOLO" -eq 0 ] || CANARY_PORTS+=("$CANARY_SOLO")
+    # First time on this machine: a miners' port already taken by another program than the
+    # relay, and nothing is done. Later runs leave that to the service, whose journal says it.
+    CANARY_BUSY=""
+    if [ ! -e "$CANARY_UNIT" ] && command -v ss >/dev/null; then
+        for port in "${CANARY_PORTS[@]}"; do
+            [ -z "$(ss -H -ltnp "sport = :$port" 2>/dev/null | grep -v '"xtrapool-relay"')" ] || CANARY_BUSY="$CANARY_BUSY $port"
+        done
+    fi
+    if [ -n "$CANARY_BUSY" ]; then
+        WANT_CANARY=0
+        info "ATTENTION : Canary : port(s)$CANARY_BUSY déjà utilisé(s) sur cette machine par un autre programme (ss -ltnp) ; rien n'est fait."
+        info "            Changer les ports de la pool (install-pool.sh --pplns-port, --solo-port), puis relancer ce script."
+    elif ! command -v cargo >/dev/null; then
+        WANT_CANARY=0
+        info "ATTENTION : Canary : cargo absent (installation faite avec --binary) : xtrapool-relay ne peut pas être compilé ; rien n'est servi."
+    elif ! (cd "$REPO/xtrapool-relay" && cargo build --release --locked --quiet); then
+        WANT_CANARY=0
+        info "ATTENTION : Canary : compilation de xtrapool-relay en échec ; rien n'est servi."
+    fi
+fi
+if [ "$WANT_CANARY" -eq 1 ]; then
+    if cmp -s "$REPO/xtrapool-relay/target/release/xtrapool-relay" "$CANARY_RELAY_BIN"; then
+        info "Canary : déjà à jour : $CANARY_RELAY_BIN"
+    else
+        install -m 0755 -o root -g root "$REPO/xtrapool-relay/target/release/xtrapool-relay" "$CANARY_RELAY_BIN.new"
+        mv -f "$CANARY_RELAY_BIN.new" "$CANARY_RELAY_BIN"
+        info "Canary : installé : $CANARY_RELAY_BIN"
+    fi
+    id xtrapool-relay >/dev/null 2>&1 || { useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin xtrapool-relay; info "compte xtrapool-relay créé"; }
+    # One socket serves IPv4 and IPv6 where this machine has IPv6 and lets it (the default).
+    CANARY_LISTEN="0.0.0.0"
+    if [ -s /proc/net/if_inet6 ] && [ "$(cat /proc/sys/net/ipv6/bindv6only 2>/dev/null || echo 1)" = 0 ]; then CANARY_LISTEN="[::]"; fi
+    CANARY_OPTIONS=""
+    for port in "${CANARY_PORTS[@]}"; do
+        CANARY_OPTIONS="$CANARY_OPTIONS --route $CANARY_LISTEN:$port=$CANARY_UPSTREAM:$port$([ "$CANARY_PROXY" -eq 1 ] && echo ,proxy || true)"
+    done
+    CANARY_OPTIONS="${CANARY_OPTIONS# } --max-per-address $CANARY_MAX_PER_ADDRESS"
+    # shellcheck disable=SC2086
+    "$CANARY_RELAY_BIN" --check $CANARY_OPTIONS >/dev/null || die "Canary : options du relais refusées par xtrapool-relay : $CANARY_OPTIONS"
+    install -d -m 0755 -o root -g root /etc/xtrapool
+    {
+        printf '# Written by install.sh (--canary-upstream, --canary-stats-port, --canary-max-per-address). No secret here.\n'
+        printf 'CANARY_UPSTREAM=%s\nCANARY_STATS_PORT=%s\nCANARY_MAX_PER_ADDRESS=%s\n' "$CANARY_UPSTREAM" "$CANARY_STATS_PORT" "$CANARY_MAX_PER_ADDRESS"
+        printf '# What the pool itself said at the last run that reached it: the ports of its miners\n'
+        printf '# (0: mode not offered) and whether it expects a PROXY line.\n'
+        printf 'CANARY_PPLNS_PORT=%s\nCANARY_SOLO_PORT=%s\nCANARY_PROXY=%s\n' "$CANARY_PPLNS" "$CANARY_SOLO" "$CANARY_PROXY"
+        printf '# Read by xtrapool-relay-canary.service.\n'
+        printf 'CANARY_RELAY_OPTIONS="%s"\n' "$CANARY_OPTIONS"
+    } > "$CANARY_ENV.tmp"
+    chmod 0644 "$CANARY_ENV.tmp"; mv -f "$CANARY_ENV.tmp" "$CANARY_ENV"
+    install -m 0644 -o root -g root "$HERE/systemd/xtrapool-relay-canary.service" "$CANARY_UNIT"
+    if [ "$HAVE_SYSTEMD" -eq 1 ]; then
+        systemctl daemon-reload
+        systemctl enable --quiet xtrapool-relay-canary
+        systemctl restart xtrapool-relay-canary || true
+        sleep 1
+        if systemctl is-active --quiet xtrapool-relay-canary; then
+            info "Canary : service xtrapool-relay-canary démarré : ports ${CANARY_PORTS[*]} relayés vers $CANARY_UPSTREAM, $CANARY_MAX_PER_ADDRESS connexions au plus par adresse"
+        else
+            info "ATTENTION : Canary : le service xtrapool-relay-canary ne démarre pas. Dernières lignes de son journal :"
+            journalctl -u xtrapool-relay-canary -n 10 --no-pager 2>&1 | sed 's/^/      /'
+        fi
+    else
+        info "Canary : systemd inactif : relais des mineurs non démarré ($CANARY_UNIT)"
+    fi
+
+    # The relay of the site, kept only if nginx accepts it.
+    install -d -m 0755 -o root -g root "$LOCATIONS"
+    if [ "$CANARY_NO_SITE" -eq 1 ]; then
+        rm -f "$CANARY_SITE"
+        info "ATTENTION : Canary : les mineurs sont servis, mais le site n'affiche pas Canary (voir plus haut, nginx)."
+    else
+    [ ! -e "$CANARY_SITE" ] || cp -p "$CANARY_SITE" "$CANARY_SITE.previous~"
+    XP_UPSTREAM="$CANARY_UPSTREAM:$CANARY_STATS_PORT" python3 - "$HERE/nginx/locations/canary.conf" "$CANARY_SITE" <<'PY'
+import os, sys
+site = open(sys.argv[1]).read()
+assert site.count("http://192.0.2.1:8657") == 2, "upstream lines of locations/canary.conf"
+with open(sys.argv[2], "w") as out:
+    out.write(site.replace("http://192.0.2.1:8657", "http://%s" % os.environ["XP_UPSTREAM"]))
+os.chmod(sys.argv[2], 0o644)
+PY
+    if nginx -t 2>/tmp/xtrapool-nginx-test.log; then
+        rm -f "$CANARY_SITE.previous~"
+        canary_list "$CANARY_PPLNS" "$CANARY_SOLO"
+        info "Canary : affichée sur le site (/canary/stats, /canary/miner/ADRESSE)"
+    else
+        cat /tmp/xtrapool-nginx-test.log >&2
+        fizzy_restore "$CANARY_SITE"
+        if [ -e "$CANARY_SITE" ]; then
+            canary_list "$CANARY_PPLNS" "$CANARY_SOLO"
+            info "ATTENTION : nginx refuse le nouveau relais du site pour Canary ; celui d'avant est remis."
+        else
+            info "ATTENTION : nginx refuse le relais du site pour Canary ; il est retiré. Les mineurs sont servis, le site n'affiche pas Canary."
+        fi
+    fi
+    fi
+    # The firewall of this machine refuses what is not opened. Opening TCP ports changes
+    # nothing for the other services; an existing rule is left as it is.
+    if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+        for port in "${CANARY_PORTS[@]}"; do
+            if ufw allow "$port/tcp" comment 'XtraPool Canary' >/dev/null 2>&1; then
+                info "Canary : port $port/tcp ouvert dans ufw"
+            else
+                info "ATTENTION : ufw a refusé la règle ; à passer à la main : ufw allow $port/tcp comment 'XtraPool Canary'"
+            fi
+        done
+    else
+        info "Canary : ufw absent ou inactif ; si un autre pare-feu protège cette machine, y ouvrir les ports ${CANARY_PORTS[*]} (tcp)"
+    fi
+    # One miner's first question, through the relay of this machine, the tunnel and the
+    # gateway, to the pool: the whole path a miner takes from here on.
+    if [ "$CANARY_NOTE" != unreachable ]; then
+        for port in "${CANARY_PORTS[@]}"; do
+            if command -v ss >/dev/null && [ -z "$(ss -H -ltn "sport = :$port" 2>/dev/null)" ]; then
+                [ "$HAVE_SYSTEMD" -eq 0 ] || info "ATTENTION : Canary : port $port : rien n'écoute sur cette machine ; mineurs non servis."
+            elif python3 - "$port" <<'PY' 2>/dev/null
+import socket, sys
+with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5) as s:
+    s.settimeout(5)
+    s.sendall(b'{"id":1,"method":"mining.subscribe","params":[]}\n')
+    answer = b""
+    while b"\n" not in answer and len(answer) < 4096:
+        chunk = s.recv(1024)
+        if not chunk:
+            break
+        answer += chunk
+sys.exit(0 if b'"result"' in answer else 1)
+PY
+            then
+                info "Canary : port $port : la pool répond à un mineur par le relais"
+            else
+                info "ATTENTION : Canary : port $port : pas de réponse de la pool par le relais (journalctl -u xtrapool-relay-canary)."
+                info "            Vérifier le couple « $CANARY_UPSTREAM . $port » dans la liste de la passerelle."
+            fi
+        done
+    fi
+else
+    canary_off
+    [ "$NO_CANARY" -eq 0 ] || info "Canary : les règles du pare-feu, s'il y en a, restent à retirer (ufw status numbered, puis ufw delete NUMÉRO)"
+fi
+
 # One list for the website, from the pools that ended up served; empty where there is none.
 python3 - /var/www/xtrapool/external.json "$EXT_PARTS" <<'PY'
 import json, os, sys
@@ -1391,10 +1678,13 @@ install -d -m 0755 -o root -g root /etc/xtrapool
 # show those pools.
 XP_LTR_STATS="$([ "$WANT_LATARIS" -eq 1 ] && echo "${LTR_STATS_PORT:-}" || true)" \
 XP_FIZZY="$([ "$WANT_FIZZY" -eq 1 ] && echo "${FIZZY_UPSTREAM:-}" || true)" \
+XP_CANARY="$([ "$WANT_CANARY" -eq 1 ] && [ -e "$CANARY_SITE" ] && echo "$CANARY_UPSTREAM:$CANARY_STATS_PORT" || true)" \
 python3 - "$API_SETTINGS" <<'PY'
 import json, os, sys
 sources = {}
-ltr, fizzy = os.environ["XP_LTR_STATS"], os.environ["XP_FIZZY"]
+ltr, fizzy, canary = os.environ["XP_LTR_STATS"], os.environ["XP_FIZZY"], os.environ["XP_CANARY"]
+if canary:
+    sources["/canary/stats"] = {"url": "http://%s/pool/stats" % canary}
 if ltr:
     # ltr-pool only answers to the name "localhost".
     sources["/lataris/stats"] = {"url": "http://127.0.0.1:%s/stats" % ltr, "host": "localhost"}

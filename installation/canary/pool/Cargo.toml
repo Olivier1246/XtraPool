@@ -1,0 +1,21 @@
+[package]
+name = "xtrapool-canary"
+version = "0.1.1"
+edition = "2021"
+publish = false
+description = "XtraPool: pool server for Canary (CANARY), PPLNS and solo, beside the node"
+license = "MIT OR Apache-2.0"
+
+# The Canary crates are read from the copy that install-node.sh keeps beside this folder
+# (/opt/canary/build/src), at the commit that script installed: the pool then checks
+# shares and builds blocks with exactly the code of the node it talks to.
+[dependencies]
+canary-consensus = { path = "../src/crates/canary-consensus" }
+canary-pow = { path = "../src/crates/canary-pow" }
+canary-primitives = { path = "../src/crates/canary-primitives" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+ctrlc = { version = "3", features = ["termination"] }
+
+[workspace]

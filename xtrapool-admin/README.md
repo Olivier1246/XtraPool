@@ -848,6 +848,17 @@ Bitcoin Core 31.1 et Bitcoin Cash Node 29.1.0 en chaînes privées, Miningcore `
 
 **Non essayé** : le serveur d'Olivier ; `install.sh` en entier après le déplacement de l'écriture de `/etc/xtrapool/api.json` (ces lignes ont été jouées seules) ; l'état des services lu auprès de systemd (le laboratoire n'a pas systemd : la page y affiche « absent de ce serveur, ou état illisible ») ; la lecture du relais FIZZY à travers le tunnel par le compte `xtrapool-admin` ; une vraie pool FIZZY (jouée par ses deux documents réels) ; nginx et Caddy devant ces pages.
 
+
+### Canary (24/12/2026)
+
+Canary (`canary-pool` dans `external.json`) s'affiche comme les deux autres : ligne du tableau de bord, page de la pool, case « affichée sur le site », tableau des ports.
+
+- **Tableau de bord** : « La pool répond », hauteur, mineurs des deux modes, puissance en tickets par seconde, dû et en attente.
+- **Page de la pool** : programme et version, un mode par ligne (port, puissance, mineurs, machines), frais, blocs, « Travail donné aux mineurs » (en alerte avec la raison quand la pool est en pause), ligne PROXY attendue ou non ; réseau ; paiements, dont « Paiements à vérifier » en rouge s'il y en a. Le service `xtrapool-relay-canary` figure dans « Services sur ce serveur ».
+- **Accès aux nœuds** : les deux ports des mineurs. Le second (solo) est réservé lui aussi : un port de minage de Miningcore mis sur l'un ou l'autre est refusé.
+
+Essais : les tests du programme (126 sur 126, dont celui de Canary : lecture, résumé, page, pool en difficulté, second port). **Non essayé : ces pages dans un navigateur** (le laboratoire de l'administration n'a pas été remonté), le serveur d'Olivier.
+
 ## Bandeau du site : message et paiements suspendus (23/12/2026)
 
 Le site public a un bandeau d'informations (voir `site-public/README.md`). Deux de ses informations viennent de ce service, par `site.json`.
