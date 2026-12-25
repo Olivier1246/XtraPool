@@ -54,6 +54,8 @@ a{color:var(--accent)} a:hover{color:var(--accent-hi)}
 main{display:flex;flex-direction:column;gap:2rem;padding-top:.5rem;padding-bottom:3rem}
 .foot{padding-top:1.1rem;padding-bottom:2rem;font-size:.9rem}
 .foot::before{content:"";display:block;border-top:1px solid var(--line);margin-bottom:1.1rem}
+.foot{display:flex;flex-wrap:wrap;gap:.4rem 1.5rem;justify-content:space-between} .foot::before{flex:0 0 100%;margin-bottom:.7rem}
+.foot [hidden]{display:none} .foot a{overflow-wrap:anywhere}
 
 h1{font-size:2rem;line-height:1.15;margin:0;letter-spacing:-.02em;text-wrap:balance}
 h2{font-size:1.25rem;margin:0}

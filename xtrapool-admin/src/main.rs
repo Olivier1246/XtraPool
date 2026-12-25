@@ -1036,6 +1036,10 @@ async fn settings_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) ->
 <h2>Adresse de connexion des mineurs</h2>
 <p><input type="text" name="stratum_host" value="{stratum_host}" maxlength="253"></p>
 <p class="muted">Nom ou adresse IP que le site donne aux mineurs, devant le port de minage. Le changer ne redémarre rien et ne coupe aucun mineur : c'est un affichage. Ce nom doit pointer vers ce serveur (DNS) ; ce service ne le vérifie pas. Champ vidé : retour au nom donné à l'installation{installed}.</p>
+<h2 id="contact">Adresse e-mail de contact</h2>
+<input type="hidden" name="contact_present" value="1">
+<p><input type="text" name="contact_email" value="{contact_email}" maxlength="254" placeholder="contact@exemple.org"></p>
+<p class="muted">Affichée au pied de chaque page du site, avec un lien pour écrire. Elle devient publique. Champ vide : rien n'est affiché. La changer ne redémarre rien.</p>
 <h2 id="bandeau">Bandeau du site</h2>
 <p class="muted">Le site affiche de lui-même les pools hors ligne, les paiements suspendus et, sur sa page d'accueil, les derniers blocs trouvés. Ce message s'y ajoute, sur toutes les pages. L'enregistrer ne redémarre rien.</p>
 <input type="hidden" name="notice_present" value="1">
@@ -1047,6 +1051,7 @@ async fn settings_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) ->
 <p class="muted">Passé cette date, le message disparaît du site sans intervention. Champ vide : il reste jusqu'à ce que la case soit décochée. Il est <span class="num">{clock}</span> UTC.</p>
 <p><button type="submit">Vérifier les changements</button></p>
 </form>"#,
+        contact_email = esc(view.state.contact_email.as_deref().unwrap_or_default()),
         notice_on = if notice.is_some_and(|n| n.shown) {
             " checked"
         } else {
@@ -1144,13 +1149,37 @@ async fn wanted_state(
         external.retain(|_, choice| *choice != ExternalChoice::default());
     }
     let notice = wanted_notice(&view.state, form, ops::unix_now())?;
+    let contact_email = wanted_contact(&view.state, form)?;
     Ok(State {
         pool_name: name,
         stratum_host,
         coins,
         external,
         notice,
+        contact_email,
     })
+}
+
+/// The contact address the form asks for. Like the message of the ticker, only the form
+/// that shows the field can change it. Emptied: no address.
+fn wanted_contact(
+    current: &State,
+    form: &HashMap<String, String>,
+) -> Result<Option<String>, String> {
+    if form.get("contact_present").is_none_or(|v| v != "1") {
+        return Ok(current.contact_email.clone());
+    }
+    let typed = form
+        .get("contact_email")
+        .map(|v| v.trim())
+        .unwrap_or_default();
+    if typed.is_empty() {
+        return Ok(None);
+    }
+    if !ops::valid_email(typed) {
+        return Err("Adresse e-mail de contact invalide : attendu une adresse de la forme nom@domaine.tld, sans espace ni accent.".into());
+    }
+    Ok(Some(typed.to_string()))
 }
 
 /// The message of the website's ticker the form asks for. Only the form that shows its
@@ -1268,6 +1297,17 @@ fn changes(app: &App, view: &View, wanted: &State) -> Vec<String> {
             "Adresse de connexion des mineurs : « {} » → « {} »",
             esc(before.as_deref().unwrap_or("aucune")),
             esc(after.as_deref().unwrap_or("aucune"))
+        ));
+    }
+    if wanted.contact_email != view.state.contact_email {
+        let shown = |e: &Option<String>| match e {
+            Some(e) => format!("« {} »", esc(e)),
+            None => "aucune".to_string(),
+        };
+        list.push(format!(
+            "Adresse e-mail de contact du site : {} → {}",
+            shown(&view.state.contact_email),
+            shown(&wanted.contact_email)
         ));
     }
     if wanted.notice != view.state.notice {
@@ -1389,6 +1429,12 @@ async fn preview(
                 ));
             }
         }
+    }
+    if form.get("contact_present").is_some_and(|v| v == "1") {
+        hidden.push_str(&format!(
+            r#"<input type="hidden" name="contact_present" value="1"><input type="hidden" name="contact_email" value="{}">"#,
+            esc(form.get("contact_email").map(|v| v.trim()).unwrap_or_default())
+        ));
     }
     if form.get("notice_present").is_some_and(|v| v == "1") {
         hidden.push_str(r#"<input type="hidden" name="notice_present" value="1">"#);
@@ -5046,6 +5092,7 @@ mod tests {
             coins: BTreeMap::new(),
             external: BTreeMap::new(),
             notice: None,
+            contact_email: None,
         };
         // A state without any choice is written as before this version, and one written
         // before this version is read.
@@ -5116,6 +5163,7 @@ mod tests {
             coins: BTreeMap::new(),
             external: BTreeMap::new(),
             notice: None,
+            contact_email: None,
         };
         let typed = |v: &str| HashMap::from([("stratum_host".to_string(), v.to_string())]);
 
@@ -5165,6 +5213,85 @@ mod tests {
     }
 
     #[test]
+    fn the_contact_address_is_read_from_its_form_only_checked_and_given_to_the_site() {
+        for good in [
+            "xtrapool@cmails.eu",
+            "a.b+c_d%e-f@sub.example-host.org",
+            "A1@b.co",
+        ] {
+            assert!(ops::valid_email(good), "{good}");
+        }
+        for bad in [
+            "",
+            "xtrapool",
+            "@cmails.eu",
+            "xtrapool@",
+            "xtrapool@cmails",
+            "x y@cmails.eu",
+            "x@cmails..eu",
+            "x@-cmails.eu",
+            ".x@cmails.eu",
+            "x.@cmails.eu",
+            "x..y@cmails.eu",
+            "x@y@cmails.eu",
+            "é@cmails.eu",
+            "x@cmails.eu>",
+            "<x@cmails.eu",
+            "x@cmails.eu?subject=a",
+            "mailto:x@cmails.eu",
+            "x\"@cmails.eu",
+        ] {
+            assert!(!ops::valid_email(bad), "{bad}");
+        }
+        assert!(!ops::valid_email(&format!("{}@cmails.eu", "x".repeat(65))));
+        let mut state = State {
+            pool_name: "XtraPool".into(),
+            stratum_host: None,
+            coins: BTreeMap::new(),
+            external: BTreeMap::new(),
+            notice: None,
+            contact_email: None,
+        };
+        let form = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let typed = |v: &str| form(&[("contact_present", "1"), ("contact_email", v)]);
+        assert_eq!(wanted_contact(&state, &typed("")), Ok(None));
+        assert!(wanted_contact(&state, &typed("not an address")).is_err());
+        assert_eq!(
+            wanted_contact(&state, &typed("  xtrapool@cmails.eu ")),
+            Ok(Some("xtrapool@cmails.eu".into()))
+        );
+        state.contact_email = Some("xtrapool@cmails.eu".into());
+        // a form without the field (the list of coins, a page opened before) keeps it
+        assert_eq!(
+            wanted_contact(&state, &form(&[])),
+            Ok(state.contact_email.clone())
+        );
+        assert_eq!(
+            wanted_contact(&state, &form(&[("contact_email", "")])),
+            Ok(state.contact_email.clone())
+        );
+        let settings = example_settings();
+        let model = rules::Model::from_base(&serde_json::json!({"pools": []})).unwrap();
+        let site = |state: &State| -> serde_json::Value {
+            serde_json::from_str(&ops::site_json_at(&settings, &model, state, None, 100)).unwrap()
+        };
+        assert_eq!(site(&state)["contactEmail"], "xtrapool@cmails.eu");
+        assert!(serde_json::to_string(&state)
+            .unwrap()
+            .contains("\"contactEmail\":\"xtrapool@cmails.eu\""));
+        state.contact_email = wanted_contact(&state, &typed(" ")).unwrap();
+        assert!(site(&state).get("contactEmail").is_none());
+        assert!(!serde_json::to_string(&state)
+            .unwrap()
+            .contains("contactEmail"));
+    }
+
+    #[test]
     fn the_message_of_the_ticker_is_read_from_its_form_only_and_checked() {
         let now = 1_798_000_000; // 23/12/2026 04:26 UTC
         let mut state = State {
@@ -5173,6 +5300,7 @@ mod tests {
             coins: BTreeMap::new(),
             external: BTreeMap::new(),
             notice: None,
+            contact_email: None,
         };
         let form = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
             pairs
@@ -5294,6 +5422,7 @@ mod tests {
             coins: BTreeMap::new(),
             external: BTreeMap::new(),
             notice: None,
+            contact_email: None,
         };
         let site = |state: &State, paused: Option<bool>, now: u64| -> serde_json::Value {
             serde_json::from_str(&ops::site_json_at(&settings, &model, state, paused, now)).unwrap()
