@@ -739,6 +739,96 @@ pub fn fizzy_entries(
     out
 }
 
+/// Canary, from the `/pool/stats` of XtraPool's own pool program for it (xtrapool-canary):
+/// one chain, one proof of work, two modes (PPLNS and solo) on two ports, in one document.
+/// Canary's proof of work is a search for a short vector, not a hash: the pool counts
+/// "tickets" (attempts that found one), so both rates are in tickets per second and say so.
+pub fn canary_entry(ext: &Value, stats: &Value, ctx: &Context) -> Option<Entry> {
+    const MODES: [(&str, &str); 2] = [("pplns", "PPLNS"), ("solo", "SOLO")];
+    let id = key_of(text(ext.get("symbol")))?;
+    let mode = |key: &str| stats.get("modes").and_then(|m| m.get(key));
+    let open: Vec<(&str, u64)> = MODES
+        .iter()
+        .map(|(key, name)| (*name, whole(mode(key).and_then(|m| m.get("port")))))
+        .filter(|(_, port)| (1..65_536).contains(port))
+        .collect();
+    let sum = |field: &str| -> f64 {
+        MODES
+            .iter()
+            .map(|(key, _)| number(mode(key).and_then(|m| m.get(field))))
+            .sum()
+    };
+    let mut pool = pool_part(ctx, sum("hashrate"), sum("miners") as u64);
+    pool.insert("hashrate_unit".into(), json!("tickets/s"));
+    pool.insert("workers".into(), json!(sum("workers") as u64));
+    let listed = stats.get("blocks").and_then(Value::as_array);
+    let kept: Vec<u64> = listed
+        .into_iter()
+        .flatten()
+        .filter(|b| text(b.get("status")) != "orphaned")
+        .map(|b| whole(b.get("time")))
+        .filter(|t| *t > 0)
+        .collect();
+    // The pool lists its 50 latest blocks: when all of them are less than a day old, there
+    // may be more, and no count is given.
+    let full = listed.map_or(0, Vec::len) >= 50;
+    if !(full && kept.iter().all(|t| t + 86_400 > ctx.now)) {
+        let n = kept.iter().filter(|t| *t + 86_400 > ctx.now).count();
+        pool.insert("blocks_24h".into(), json!(n));
+    }
+    if let Some(t) = kept.iter().copied().max() {
+        pool.insert("last_block_at".into(), json!(iso(t)));
+    }
+    pool.insert("fee_percent".into(), num(number(stats.get("fee_percent"))));
+    let schemes: Vec<&str> = open.iter().map(|(name, _)| *name).collect();
+    pool.insert("payout_scheme".into(), json!(schemes.join("+")));
+    // Amounts come as decimal text, in CANARY.
+    let amount = |key: &str| {
+        text(stats.get(key))
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0)
+    };
+    if let Some(minimum) = amount("min_payout") {
+        pool.insert("min_payout".into(), num(minimum));
+    }
+
+    let block_seconds = number(ext.get("blockSeconds"));
+    let difficulty = number(stats.get("network_difficulty"));
+    let mut network = Map::new();
+    network.insert(
+        "hashrate".into(),
+        num(if block_seconds > 0.0 {
+            difficulty / block_seconds
+        } else {
+            0.0
+        }),
+    );
+    network.insert("hashrate_unit".into(), json!("tickets/s"));
+    network.insert("height".into(), json!(whole(stats.get("network_height"))));
+    if difficulty > 0.0 {
+        network.insert("difficulty".into(), num(difficulty));
+    }
+    if let Some(reward) = amount("block_reward") {
+        network.insert("block_reward".into(), num(reward));
+    }
+    if block_seconds > 0.0 {
+        network.insert("block_time".into(), num(block_seconds));
+    }
+    let connect: Vec<Value> = open
+        .iter()
+        .map(|(name, port)| json!({ "url": format!("{}:{port}", ctx.host), "protocol": "canary-pool", "miner": "canary pool-mine", "payout_scheme": name }))
+        .collect();
+    let algorithm = label(ext.get("algorithm")).unwrap_or_default();
+    let mut doc = beside(ext, ctx, &algorithm, pool, network, Value::Null)?;
+    // One address per mode: the miner chooses by the port it connects to.
+    doc.insert("connect".into(), Value::Array(connect));
+    Some(Entry {
+        id,
+        doc: Value::Object(doc),
+    })
+}
+
 // ---------------------------------------------------------------- the list
 
 /// The list of every document, under `/api/v1/pools`.
@@ -1062,6 +1152,72 @@ mod tests {
         assert_eq!(pools[0]["minPayout"], 10);
         assert_eq!(pools[0]["payoutEvery"], "once a day");
         assert!(pools[0].get("maturityBlocks").is_none());
+    }
+
+    #[test]
+    fn canary_gets_one_document_with_both_modes() {
+        let ext = json!({ "id": "canary", "kind": "canary-pool", "label": "Canary", "symbol": "CANARY", "algorithm": "Lattice PoW",
+            "stats": "/canary/stats", "miner": "/canary/miner/", "port": 3344, "pplnsPort": 3344, "soloPort": 3345, "blockSeconds": 120 });
+        let stats = json!({ "pool": "xtrapool-canary", "fee_percent": 1.0, "min_payout": "1.00000000", "confirmations": 110,
+            "network_height": 31_000, "network_difficulty": 12_000_000.0, "block_reward": "8.75500000",
+            "modes": { "pplns": { "port": 3344, "miners": 3, "workers": 5, "hashrate": 40.5 },
+                       "solo": { "port": 3345, "miners": 1, "workers": 1, "hashrate": 9.5 } },
+            "blocks": [
+                { "height": 30_990, "mode": "pplns", "status": "pending", "time": NOW - 500, "finder": "canary1miner" },
+                { "height": 30_500, "mode": "solo", "status": "orphaned", "time": NOW - 900 },
+                { "height": 29_000, "mode": "solo", "status": "confirmed", "time": NOW - 90_000 }
+            ] });
+        let entry = canary_entry(&ext, &stats, &ctx(NOW)).unwrap();
+        let doc = &entry.doc;
+        assert_eq!(entry.id, "canary");
+        assert_eq!(doc["coin"], "CANARY");
+        assert_eq!(doc["algorithm"], "Lattice PoW");
+        // Tickets per second, both modes added: one proof of work, one difficulty.
+        assert_eq!(doc["pool"]["hashrate"], 50);
+        assert_eq!(doc["pool"]["hashrate_unit"], "tickets/s");
+        assert_eq!(doc["pool"]["miners"], 4);
+        assert_eq!(doc["pool"]["workers"], 6);
+        assert_eq!(doc["pool"]["blocks_24h"], 1);
+        assert_eq!(doc["pool"]["last_block_at"], iso(NOW - 500));
+        assert_eq!(doc["pool"]["fee_percent"], 1);
+        assert_eq!(doc["pool"]["min_payout"], 1);
+        assert_eq!(doc["pool"]["payout_scheme"], "PPLNS+SOLO");
+        assert_eq!(doc["network"]["hashrate"], 100_000);
+        assert_eq!(doc["network"]["hashrate_unit"], "tickets/s");
+        assert_eq!(doc["network"]["height"], 31_000);
+        assert_eq!(doc["network"]["block_reward"], 8.755);
+        assert_eq!(doc["network"]["block_time"], 120);
+        assert_eq!(doc["connect"].as_array().unwrap().len(), 2);
+        assert_eq!(doc["connect"][0]["url"], "xtrapool.net:3344");
+        assert_eq!(doc["connect"][0]["payout_scheme"], "PPLNS");
+        assert_eq!(doc["connect"][1]["url"], "xtrapool.net:3345");
+        assert_eq!(doc["connect"][1]["payout_scheme"], "SOLO");
+        assert_eq!(
+            doc["miner_url"],
+            "https://xtrapool.net/canary/miner/{address}"
+        );
+        // The finder of a block is one miner: not in this document.
+        assert!(!doc.to_string().contains("canary1miner"));
+
+        // A mode the pool does not offer (port 0, or absent) is not announced.
+        let mut solo_only = stats.clone();
+        solo_only["modes"]["pplns"] =
+            json!({ "port": null, "miners": 0, "workers": 0, "hashrate": 0.0 });
+        let doc = canary_entry(&ext, &solo_only, &ctx(NOW)).unwrap().doc;
+        assert_eq!(doc["pool"]["payout_scheme"], "SOLO");
+        assert_eq!(doc["connect"].as_array().unwrap().len(), 1);
+        assert_eq!(doc["connect"][0]["url"], "xtrapool.net:3345");
+
+        // Fifty blocks listed, all of today: there may be more, so no count is claimed.
+        let mut busy = stats.clone();
+        busy["blocks"] = Value::Array(
+            (0..50)
+                .map(|i| json!({ "status": "confirmed", "time": NOW - 60 * i }))
+                .collect(),
+        );
+        let doc = canary_entry(&ext, &busy, &ctx(NOW)).unwrap().doc;
+        assert!(doc["pool"].get("blocks_24h").is_none());
+        assert_eq!(doc["pool"]["last_block_at"], iso(NOW));
     }
 
     #[test]

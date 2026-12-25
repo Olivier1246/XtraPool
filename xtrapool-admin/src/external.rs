@@ -19,6 +19,9 @@ pub enum Kind {
     Ltr,
     /// FIZZY: the project's pool, on another machine, read through a relay.
     Fizzy,
+    /// Canary: XtraPool's own pool program for it, on another machine; its miners' ports
+    /// are served here by xtrapool-relay.
+    Canary,
 }
 
 /// One pool as the installer declared it in `external.json`.
@@ -31,6 +34,8 @@ pub struct Pool {
     pub algorithm: String,
     /// The port miners connect to on this machine.
     pub port: u16,
+    /// A second miners' port, where the pool has one per mode (Canary: solo).
+    pub second_port: Option<u16>,
     /// Paths of the website: the pool's own figures, and the optional second document.
     pub stats: String,
     pub service: Option<String>,
@@ -75,6 +80,7 @@ pub fn pools_from(doc: &Value) -> Vec<Pool> {
         let kind = match text("kind") {
             "ltr-pool" => Kind::Ltr,
             "fizzy-pool" => Kind::Fizzy,
+            "canary-pool" => Kind::Canary,
             _ => continue,
         };
         let id = text("id");
@@ -110,6 +116,12 @@ pub fn pools_from(doc: &Value) -> Vec<Pool> {
             symbol: symbol.to_string(),
             algorithm: text("algorithm").to_string(),
             port: port as u16,
+            // Canary: "port" is the PPLNS one where that mode is offered, else the solo one.
+            second_port: entry
+                .get("soloPort")
+                .and_then(Value::as_u64)
+                .filter(|p| (1..65536).contains(p) && *p != port)
+                .map(|p| p as u16),
             stats,
             service: site_path(entry.get("pool")),
             payout_every: entry
@@ -435,6 +447,35 @@ pub fn summary(pool: &Pool, reading: &Reading) -> Summary {
                 )),
             }
         }
+        Kind::Canary => {
+            let both = |field: &str| -> f64 {
+                ["pplns", "solo"]
+                    .iter()
+                    .map(|mode| number(at(stats, &["modes", mode, field])))
+                    .sum()
+            };
+            // Amounts come as decimal text, in CANARY.
+            let amount = |key: &str| {
+                stats
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .and_then(|t| t.parse::<f64>().ok())
+                    .unwrap_or(0.0)
+            };
+            Summary {
+                answers: true,
+                height: whole(stats.get("network_height")),
+                miners: both("miners") as u64,
+                // Not hashes: attempts that found a short vector, as the miner counts them.
+                power: tickets_text(both("hashrate")),
+                due: Some(format!(
+                    "{} {} · {} en attente",
+                    live::amount_text(amount("owed")),
+                    pool.symbol,
+                    live::amount_text(amount("pending"))
+                )),
+            }
+        }
     }
 }
 
@@ -476,6 +517,12 @@ fn yes_no(label: &str, yes: bool, yes_text: &str, no_text: &str) -> Row {
         tone: if yes { Tone::Ok } else { Tone::Warn },
         ..row(label, if yes { yes_text } else { no_text }.to_string())
     }
+}
+
+/// A rate of the Canary pool: tickets per second (attempts that found a short vector), the
+/// measure of that coin's miner. `1,2 k tickets/s`.
+fn tickets_text(value: f64) -> String {
+    format!("{} tickets/s", live::hashrate_text(value, "").trim_end())
 }
 
 fn percent(value: f64) -> String {
@@ -751,6 +798,150 @@ pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
                 },
             ]
         }
+        Kind::Canary => {
+            let text =
+                |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or_default().to_string();
+            // Amounts come as decimal text, in CANARY.
+            let amount = |key: &str| {
+                format!(
+                    "{} {}",
+                    live::amount_text(text(stats.get(key)).parse::<f64>().unwrap_or(0.0)),
+                    pool.symbol
+                )
+            };
+            let mut first = vec![row(
+                "Programme",
+                format!("xtrapool-canary {}", text(stats.get("version"))),
+            )];
+            let network_name = text(stats.get("network"));
+            if network_name != "mainnet" {
+                first.push(Row {
+                    tone: Tone::Bad,
+                    ..remarked(
+                        "Réseau",
+                        network_name,
+                        "ce n'est pas le réseau principal".into(),
+                    )
+                });
+            }
+            for (key, name) in [("pplns", "PPLNS"), ("solo", "Solo")] {
+                let mode = at(stats, &["modes", key]);
+                let port = whole(mode.and_then(|m| m.get("port")));
+                if port == 0 {
+                    first.push(row(&format!("Mode {name}"), "fermé".into()));
+                    continue;
+                }
+                first.push(remarked(
+                    &format!("Mode {name}"),
+                    format!(
+                        "port {port} · {}",
+                        tickets_text(number(mode.and_then(|m| m.get("hashrate"))))
+                    ),
+                    format!(
+                        "{} mineur(s), {} machine(s)",
+                        count(mode.and_then(|m| m.get("miners"))),
+                        count(mode.and_then(|m| m.get("workers")))
+                    ),
+                ));
+            }
+            first.push(row(
+                "Frais de la pool",
+                percent(number(stats.get("fee_percent"))),
+            ));
+            first.push(row(
+                "Blocs en attente / confirmés / orphelins",
+                format!(
+                    "{} / {} / {}",
+                    count(stats.get("blocks_pending")),
+                    count(stats.get("blocks_confirmed")),
+                    count(stats.get("blocks_orphaned"))
+                ),
+            ));
+            let paused = text(stats.get("paused"));
+            first.push(Row {
+                remark: paused.clone(),
+                ..yes_no(
+                    "Travail donné aux mineurs",
+                    paused.is_empty(),
+                    "oui",
+                    "non : pool en pause",
+                )
+            });
+            first.push(row(
+                "Ligne PROXY (adresse des mineurs)",
+                if stats.get("proxy_protocol") == Some(&Value::Bool(true)) {
+                    "attendue du relais"
+                } else {
+                    "non attendue"
+                }
+                .to_string(),
+            ));
+            let network = vec![
+                row("Hauteur", count(stats.get("network_height"))),
+                row(
+                    "Difficulté",
+                    live::count_text(number(stats.get("network_difficulty")) as u64),
+                ),
+                row("Récompense du prochain bloc", amount("block_reward")),
+            ];
+            let on = stats
+                .get("payouts")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let to_check = whole(stats.get("payments_to_check"));
+            let payments = vec![
+                Row {
+                    remark: if on {
+                        String::new()
+                    } else {
+                        "la pool a démarré sans le mot de passe du portefeuille".into()
+                    },
+                    ..yes_no("Paiements", on, "activés", "suspendus")
+                },
+                row("Paiement minimum", amount("min_payout")),
+                row(
+                    "Confirmations avant crédit",
+                    count(stats.get("confirmations")),
+                ),
+                row("Dû aux mineurs", amount("owed")),
+                row("En attente de confirmations", amount("pending")),
+                row("Déjà payé", amount("paid")),
+                row("Gardé par la pool (frais)", amount("kept")),
+                Row {
+                    tone: if to_check == 0 {
+                        Tone::Plain
+                    } else {
+                        Tone::Bad
+                    },
+                    ..remarked(
+                        "Paiements à vérifier",
+                        to_check.to_string(),
+                        if to_check == 0 {
+                            String::new()
+                        } else {
+                            "réponse du nœud perdue pendant un envoi : voir le journal de la pool (PAYMENT TO CHECK)".into()
+                        },
+                    )
+                },
+            ];
+            vec![
+                Section {
+                    title: "Pool".into(),
+                    rows: first,
+                    note: "Les puissances sont en tickets par seconde, la mesure du mineur de Canary.".into(),
+                },
+                Section {
+                    title: "Réseau".into(),
+                    rows: network,
+                    note: String::new(),
+                },
+                Section {
+                    title: "Paiements".into(),
+                    rows: payments,
+                    note: "Lecture seule : ces chiffres sont ceux que la pool publie. Les frais du réseau sont retenus sur chaque paiement.".into(),
+                },
+            ]
+        }
     }
 }
 
@@ -766,6 +957,10 @@ pub fn elsewhere(pool: &Pool) -> Vec<(&'static str, &'static str)> {
             ("Frais, paiement minimum, paiements", "Sur la machine de la pool : installation/fizzy/install-pool.sh (--fee, --payout)."),
             ("Port des mineurs, relais vers la pool", "installation/install.sh : --fizzy-port, --fizzy-upstream. Son option --no-fizzy ferme le port des mineurs."),
         ],
+        Kind::Canary => vec![
+            ("Frais, paiement minimum, confirmations, ports, modes", "Sur la machine de la pool : installation/canary/install-pool.sh (--fee, --min-payout, --confirmations, --pplns-port, --solo-port), puis installation/install.sh sur ce serveur, qui relit les ports."),
+            ("Relais des mineurs, limite par adresse", "installation/install.sh : --canary-upstream, --canary-max-per-address. Son option --no-canary ferme les ports des mineurs."),
+        ],
     }
 }
 
@@ -774,6 +969,10 @@ pub fn place(pool: &Pool) -> (&'static str, &'static str) {
     match pool.kind {
         Kind::Ltr => ("Ce serveur", "nœud et portefeuille : conteneur"),
         Kind::Fizzy => ("Autre machine", "nœud, portefeuille et pool"),
+        Kind::Canary => (
+            "Autre machine",
+            "nœud, portefeuille et pool ; ici, le relais des mineurs",
+        ),
     }
 }
 
@@ -782,6 +981,7 @@ pub fn set_by(pool: &Pool) -> &'static str {
     match pool.kind {
         Kind::Ltr => "/etc/lataris/pool.env et installation/install.sh",
         Kind::Fizzy => "installation/install.sh : --fizzy-port, --fizzy-upstream",
+        Kind::Canary => "la pool elle-même (install-pool.sh), relue par installation/install.sh : --canary-upstream",
     }
 }
 
@@ -800,6 +1000,7 @@ pub fn units(pool: &Pool) -> &'static [&'static str] {
     match pool.kind {
         Kind::Ltr => &["lataris-pool.service", "xtrapool-ltr.service"],
         Kind::Fizzy => &[],
+        Kind::Canary => &["xtrapool-relay-canary.service"],
     }
 }
 
@@ -1029,6 +1230,120 @@ mod tests {
             ..reading(json!({}), None)
         };
         assert_eq!(summary(pool, &down), Summary::default());
+    }
+
+    #[test]
+    fn canary_is_read_as_its_pool_answers() {
+        let declared = json!({ "pools": [
+            { "id": "canary", "kind": "canary-pool", "label": "Canary", "symbol": "CANARY", "algorithm": "Lattice PoW",
+              "stats": "/canary/stats", "miner": "/canary/miner/", "port": 3344, "pplnsPort": 3344, "soloPort": 3345, "blockSeconds": 120 },
+            { "id": "solo-only", "kind": "canary-pool", "label": "Solo only", "symbol": "CNY",
+              "stats": "/canary2/stats", "port": 3345, "pplnsPort": 0, "soloPort": 3345 }
+        ] });
+        let pools = pools_from(&declared);
+        // Both miners' ports are known: the second one is reserved too.
+        assert_eq!(
+            (pools[0].kind, pools[0].port, pools[0].second_port),
+            (Kind::Canary, 3344, Some(3345))
+        );
+        assert_eq!((pools[1].port, pools[1].second_port), (3345, None));
+        assert_eq!(units(&pools[0]), ["xtrapool-relay-canary.service"]);
+        let pool = &pools[0];
+        let stats = json!({ "pool": "xtrapool-canary", "version": "0.1.1", "network": "mainnet", "fee_percent": 1.0,
+            "min_payout": "1.00000000", "confirmations": 110, "payouts": true, "paused": null, "proxy_protocol": true,
+            "network_height": 31000, "network_difficulty": 12000000.0, "block_reward": "8.75500000",
+            "modes": { "pplns": { "port": 3344, "miners": 3, "workers": 5, "hashrate": 1240.5 },
+                       "solo": { "port": 3345, "miners": 1, "workers": 1, "hashrate": 9.5 } },
+            "blocks_pending": 2, "blocks_confirmed": 14, "blocks_orphaned": 1,
+            "owed": "12.50000000", "pending": "17.33400000", "paid": "120.00000000", "kept": "1.22570000",
+            "payments_to_check": 0 });
+        let read = reading(stats.clone(), None);
+        let line = summary(pool, &read);
+        assert_eq!((line.answers, line.height, line.miners), (true, 31000, 4));
+        // Both modes added; tickets per second, never H/s.
+        assert_eq!(line.power, "1,2 k tickets/s");
+        assert_eq!(line.due.as_deref(), Some("12,5 CANARY · 17,334 en attente"));
+        let page = sections(pool, &read);
+        assert_eq!(
+            value_of(&page, "Pool", "Programme").value,
+            "xtrapool-canary 0.1.1"
+        );
+        assert_eq!(
+            value_of(&page, "Pool", "Mode PPLNS").value,
+            "port 3344 · 1,2 k tickets/s"
+        );
+        assert_eq!(
+            value_of(&page, "Pool", "Mode PPLNS").remark,
+            "3 mineur(s), 5 machine(s)"
+        );
+        assert_eq!(
+            value_of(&page, "Pool", "Mode Solo").value,
+            "port 3345 · 10 tickets/s"
+        );
+        assert_eq!(
+            value_of(&page, "Pool", "Blocs en attente / confirmés / orphelins").value,
+            "2 / 14 / 1"
+        );
+        assert_eq!(
+            value_of(&page, "Pool", "Travail donné aux mineurs").tone,
+            Tone::Ok
+        );
+        assert_eq!(
+            value_of(&page, "Pool", "Ligne PROXY (adresse des mineurs)").value,
+            "attendue du relais"
+        );
+        assert!(page[0].rows.iter().all(|r| r.label != "Réseau"));
+        assert_eq!(
+            value_of(&page, "Réseau", "Difficulté").value,
+            "12\u{202f}000\u{202f}000"
+        );
+        assert_eq!(
+            value_of(&page, "Réseau", "Récompense du prochain bloc").value,
+            "8,755 CANARY"
+        );
+        assert_eq!(value_of(&page, "Paiements", "Paiements").tone, Tone::Ok);
+        assert_eq!(
+            value_of(&page, "Paiements", "Dû aux mineurs").value,
+            "12,5 CANARY"
+        );
+        assert_eq!(
+            value_of(&page, "Paiements", "Gardé par la pool (frais)").value,
+            "1,2257 CANARY"
+        );
+        assert_eq!(
+            value_of(&page, "Paiements", "Paiements à vérifier").tone,
+            Tone::Plain
+        );
+
+        // A pool in trouble says so: paused, payouts off, a payment to check, a closed mode,
+        // and a chain that is not the main one.
+        let mut bad = stats;
+        bad["paused"] = json!("the node has no peers connected");
+        bad["payouts"] = json!(false);
+        bad["payments_to_check"] = json!(1);
+        bad["network"] = json!("devnet");
+        bad["modes"]["solo"] = json!({ "port": null, "miners": 0, "workers": 0, "hashrate": 0.0 });
+        let page = sections(pool, &reading(bad, None));
+        let work = value_of(&page, "Pool", "Travail donné aux mineurs");
+        assert_eq!(
+            (work.tone, work.remark.as_str()),
+            (Tone::Warn, "the node has no peers connected")
+        );
+        assert_eq!(value_of(&page, "Pool", "Mode Solo").value, "fermé");
+        assert_eq!(value_of(&page, "Pool", "Réseau").tone, Tone::Bad);
+        assert_eq!(value_of(&page, "Paiements", "Paiements").tone, Tone::Warn);
+        assert_eq!(
+            value_of(&page, "Paiements", "Paiements à vérifier").tone,
+            Tone::Bad
+        );
+        // Nothing answered: an empty line, as for the other pools.
+        let silent = Reading {
+            stats: Err("no answer".into()),
+            service: None,
+            stats_from: None,
+            service_from: None,
+        };
+        assert!(!summary(pool, &silent).answers);
     }
 
     #[test]

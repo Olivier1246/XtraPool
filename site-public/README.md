@@ -308,6 +308,27 @@ Pour Lataris, l'effort reste « — » après une mise à jour du service jusqu'
 
 Non essayé : le minage fusionné (champ de la seconde adresse) et Bitcoin en solo direct, faute de ces monnaies sur le laboratoire du jour ; une pool de plus de 100 blocs en 24 heures côté Miningcore (« 100+ ») ; un effort Lataris non nul (sur regtest chaque part est un bloc) ; les grandes valeurs du réseau principal dans le tableau élargi ; le bouton « Copy » lui-même (le presse-papiers n'est pas lu par l'essai) ; `ui_site_check.py`, non relancé ; un autre navigateur que Chrome ; le serveur d'Olivier.
 
+## Canary : une pool sur une autre machine, deux modes (24/12/2026)
+
+Canary (CANARY) se mine avec le programme de son projet (`canary pool-mine`), sur la pool écrite pour XtraPool (`xtrapool-canary`), qui tourne avec son nœud et son portefeuille sur une machine du réseau local (`Installer_Canary.md`). Le serveur relaie les ports des mineurs (`xtrapool-relay`) et deux adresses en lecture seule. Le site l'affiche à partir de `external.json` (type `canary-pool`) :
+
+| Source | Contenu |
+| --- | --- |
+| `/canary/stats` | Le `/pool/stats` de la pool : par mode (PPLNS, solo) port, puissance, mineurs, machines ; frais, paiement minimum, confirmations ; hauteur, difficulté et récompense du réseau ; 50 derniers blocs et paiements ; dû, en attente, payé |
+| `/canary/miner/ADRESSE` | Le `/pool/miner/…` de la pool : machines connectées une par une (mode, puissance, difficulté des parts, parts), dû, en attente, payé, 50 derniers paiements |
+
+La preuve de travail de Canary n'est pas un hachage : **les puissances sont en tickets par seconde**, la mesure du mineur du projet, jamais en H/s.
+
+- **Accueil** : une ligne, « PPLNS · Solo », puissance de la pool (les deux modes additionnés : une seule difficulté) et du réseau. Effort : « — ».
+- **Page `#canary`** : huit indicateurs, une commande prête à copier par mode (`canary pool-mine --pool HÔTE:PORT --user ADRESSE.NOM`), le lien vers la page GitHub du projet, les limites, les 15 derniers blocs (mode, état) et paiements (montant reçu, frais du réseau). Un bandeau si la pool est en pause, si ses paiements sont arrêtés, ou si elle n'est pas sur le réseau principal.
+- **« My miner »** : « Canary — PPLNS · Solo » ; six indicateurs, les machines connectées et les paiements. Une adresse commence par `canary1` (celle du réseau que la pool annonce), minuscules et chiffres, sans le nom de la machine.
+
+D'où vient chaque valeur : tout vient de la pool, sauf la durée visée d'un bloc (120 s), écrite par `install.sh` dans `external.json`. Puissance du réseau : difficulté ÷ 120 s, une estimation.
+
+Limites, dites sur la page : seul le programme du projet ; pas de port chiffré ; ni courbes ni calculateur ; les chiffres par machine repartent de zéro quand la pool redémarre.
+
+Essais du 24/12/2026 (laboratoire, `outils-labo/ui_canary_check.py`, pool sur chaîne privée avec un mineur par mode) : 38 contrôles sur 38 dans Chrome (accueil, page, « My miner », adresses refusées, largeur téléphone, aucune erreur de console). Non essayé : le réseau principal (grands nombres), un autre navigateur que Chrome ; les autres scripts de contrôle du site n'ont pas été relancés.
+
 ## Installation
 
 Le script `installation/install.sh` copie les fichiers et configure nginx : fichiers du site, `site.json` écrit par le service d'administration, `/api/` transmis à l'API publique de Miningcore. Pour mettre à jour le site sur un serveur installé : `git pull`, puis `sudo installation/install.sh` (voir `installation/README.md`).
