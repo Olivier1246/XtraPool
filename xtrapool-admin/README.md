@@ -889,6 +889,12 @@ Tests du service : 125 passés (3 nouveaux : lecture d'une date, formulaire du m
 
 Non essayé : le serveur réel ; une suspension décidée par Miningcore lui-même (seul l'appel direct à la fonction de la base l'a été).
 
+## Adresse e-mail de contact (25/12/2026)
+
+Page « Réglages de la pool », champ « Adresse e-mail de contact » : l'adresse que le site affiche au pied de chaque page, avec un lien pour écrire. Elle passe par « Vérifier les changements » puis « Appliquer », sans redémarrer Miningcore ; elle est gardée dans le fichier d'état et écrite dans `site.json` (`contactEmail`). Champ vidé : plus d'adresse. Refusée : une saisie qui n'a pas la forme `nom@domaine.tld` (lettres sans accent, chiffres, `. _ % + -` avant le `@`). Le service ne vérifie pas que la boîte existe. Seul le formulaire de cette page la change.
+
+Tests du service : 127 passés (1 nouveau). Contrôle au navigateur : `site-public/README.md`, « Pied de page ».
+
 ## Durée réelle d'un redémarrage
 
 Mesuré le 08/12/2026 : le port de minage rouvre en **5,9 s sans mineur connecté, mais en 64 s avec 50 mineurs connectés**. Le fork réserve ses ports de façon exclusive et doit attendre que le système libère les anciennes connexions ; c'est voulu et documenté par lui (`docs/configuration.md`, « Stratum listener reservation »), sans réglage pour le raccourcir. Tout changement appliqué depuis cette page (case à cocher ou accès à un nœud) coupe donc le minage **environ une minute** en conditions réelles. Les 7 à 8 secondes indiquées dans `Specification_activation_monnaies.md` avaient été mesurées sans mineur.

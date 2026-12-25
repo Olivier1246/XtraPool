@@ -185,6 +185,36 @@ pub struct State {
     /// The message the operator wrote for the news ticker of the website.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<Notice>,
+    /// E-mail address of the operator, shown in the footer of the website.
+    #[serde(
+        rename = "contactEmail",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub contact_email: Option<String>,
+}
+
+/// An e-mail address plain enough to be shown and put in a `mailto:` link: letters,
+/// digits and `. _ % + -` before the `@`, a host name with a dot after it, 254 characters
+/// at most. Not a check that the mailbox exists.
+pub fn valid_email(text: &str) -> bool {
+    let Some((local, host)) = text.split_once('@') else {
+        return false;
+    };
+    let plain = |c: char, extra: &str| c.is_ascii_alphanumeric() || extra.contains(c);
+    text.len() <= 254
+        && (1..=64).contains(&local.len())
+        && local.chars().all(|c| plain(c, "._%+-"))
+        && !local.starts_with('.')
+        && !local.ends_with('.')
+        && !local.contains("..")
+        && host.contains('.')
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && label.chars().all(|c| plain(c, "-"))
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
 }
 
 /// A message of the operator in the news ticker of the website.
@@ -293,6 +323,7 @@ pub fn load_state(settings: &Settings, model: &Model) -> Result<State, String> {
             coins: BTreeMap::new(),
             external: BTreeMap::new(),
             notice: None,
+            contact_email: None,
         },
         Err(e) => return Err(format!("lecture de {} : {e}", settings.state_file)),
     };
@@ -416,6 +447,9 @@ pub fn site_json_at(
     if let Some(notice) = state.notice.as_ref().filter(|n| n.live(now)) {
         doc["notice"] =
             json!({ "text": notice.text, "level": notice.level, "until": notice.until });
+    }
+    if let Some(email) = &state.contact_email {
+        doc["contactEmail"] = json!(email);
     }
     if let Some(paused) = payouts_paused {
         doc["payoutsPaused"] = json!(paused);

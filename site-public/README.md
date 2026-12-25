@@ -259,6 +259,12 @@ Laboratoire : Bitcoin et Bitcoin Cash en regtest sur Miningcore, Lataris réel e
 
 Non essayé : le serveur réel, nginx et Caddy devant le site, Monero et Zecnero (leur nombre de pairs vient d'un autre code de Miningcore), un écran tactile, un autre navigateur que Chrome, `ui_site_check.py` et les autres contrôles plus anciens du site.
 
+## Pied de page : adresse de contact (25/12/2026)
+
+Demande d'Olivier : l'adresse e-mail de l'administrateur au pied des pages. Le pied de page est commun à toutes les pages ; il affiche `Contact: adresse`, avec un lien `mailto:`, à gauche de l'heure des données. L'adresse vient de `contactEmail` dans `site.json`, saisie dans « Réglages de la pool » de l'administration. Sans cette clé, ou avec une valeur qui n'a pas la forme d'une adresse, rien n'est affiché. L'adresse est publique dès qu'elle est saisie.
+
+Essayé le 25/12/2026 au laboratoire (Bitcoin et Bitcoin Cash en regtest, Chrome sans écran, politique de contenu du vrai site), `outils-labo/ui_contact_check.py`, 22 vérifications passées : rien sans adresse ; cinq saisies invalides refusées par l'administration ; adresse et lien sur l'accueil, une monnaie, « My miner », « Calculator », « API » et une page inconnue ; pas de défilement horizontal à 360 px ; formulaire du tableau de bord sans effet sur l'adresse ; champ vidé, l'adresse disparaît et l'état de l'administration redevient celui du départ ; aucune erreur de console. Non essayé : le serveur réel, l'ouverture du logiciel de messagerie par le lien, un autre navigateur que Chrome.
+
 ## Page « API » (21/12/2026)
 
 Quatrième entrée du menu, adresse `#api`. Elle décrit en anglais les routes de lecture : règles (lecture seule, `GET`, limite de débit, ouverture aux autres sites), la route unifiée `/api/v1/` avec la table de ses champs, les routes d'un mineur et celles des blocs et paiements d'une pool. Les exemples sont écrits avec l'adresse du site ouvert, la liste des monnaies est lue dans `/api/v1/pools` (la page s'affiche sans elle), et les exemples par pool prennent un identifiant de pool réel. Service, règles et essais : `xtrapool-api/README.md` ; contrôles dans Chrome : `outils-labo/ui_api_check.py` (22 contrôles réussis le 21/12/2026, à 1180 px et 390 px).

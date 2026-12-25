@@ -24,6 +24,7 @@
   const banner = document.getElementById('banner');
   const news = document.getElementById('news');
   const updated = document.getElementById('updated');
+  const contact = document.getElementById('contact');
 
   /** site.json, pools by id, and the user's choices on the current page. */
   const S = {
@@ -1921,6 +1922,19 @@
     banner.hidden = notes.length === 0;
     banner.className = 'banner' + (problem ? ' bad' : '');
     banner.textContent = notes.join(' ');
+    // Footer of every page: the operator's e-mail address, when site.json gives one.
+    const email = (S.seen || S.site || {}).contactEmail;
+    if (typeof email === 'string' && /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,189}\.[A-Za-z0-9-]{1,63}$/.test(email)) {
+      if (contact.dataset.email !== email) {
+        contact.dataset.email = email;
+        contact.replaceChildren('Contact: ', el('a', { href: 'mailto:' + email }, email));
+      }
+      contact.hidden = false;
+    } else {
+      contact.hidden = true;
+      contact.replaceChildren();
+      delete contact.dataset.email;
+    }
     updated.textContent = S.loadedAt ? 'Data from ' + new Date(S.loadedAt).toLocaleTimeString('en-US', { hour12: false }) + ' · refreshes every ' + REFRESH_MS / 1000 + ' s' : '';
   }
 
