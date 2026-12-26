@@ -1,0 +1,519 @@
+#!/usr/bin/env bash
+# Shear (SHE) pool for XtraPool: step 2, on the machine of the node (install-node.sh).
+#
+# The pool is the Shear project's own pool server (pool/ of its repository), taken at the
+# tag of the node's version and run on the Node.js runtime and the native modules of the
+# node's pack: the pool's code is the node's code, and nothing is compiled.
+#
+# This pool holds NO coins and pays nobody: what miners earn is claimed by their own
+# wallets from the chain. Its only income is a fee the miner's share itself commits to
+# (0.5 % unless asked otherwise), claimed by the owner's wallet (Continuum) with the file
+# the pool writes: /var/lib/shear-pool/fees/pool-fee-shares.ndjson. That file is kept as a
+# wallet is kept: without a line, that share's fee is nobody's.
+#
+# What it installs:
+#   /opt/shear-pool/src             the Shear source at the tag, owned by root
+#   account "shear-pool"            runs the pool; /var/lib/shear-pool (that account only)
+#   /etc/shear/pool.env             the pool's settings (the fee tag is public: no secret)
+#   shear-pool.service              the pool: miners on 127.0.0.1:3333, figures on
+#                                   127.0.0.1:8088 (the program allows nothing else)
+#   account "shear-front", /usr/local/lib/shear/xtrapool-shear-front.mjs,
+#   /etc/shear/front.env, shear-front.service
+#                                   the front: gives the miners' port and the read-only
+#                                   figures an address the gateway can reach. This script
+#                                   carries its code at its end, with its SHA-256
+#
+# The pool server of XtraPool (the VPS) only relays the miners' port and reads the
+# figures: installation/install.sh --shear-upstream <address of this machine>.
+#
+# It can be run again: an option not given keeps the value in place.
+#
+# Usage (as root):   ./install-pool.sh --fee-tag shc1...
+#
+# Tried on the lab (Ubuntu 24.04, no systemd) on 2026-12-26, on a private chain, with the
+# project's miner. systemd, a Proxmox container and the main network could not be tried there.
+
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+# The source that was read and tried: tag v11.3.1, the tag of Shear Sentinel 11.3.1.
+SRC_REPO="https://github.com/r45ku1/SHEAR"
+SRC_TAG="v11.3.1"
+SRC_COMMIT="df8a3297d2256dd8e2a2a10cdb71b3d115691f94"
+SRC_VERSION="11.3.1"
+
+PACK_DIR=/opt/shear-sentinel
+RUNTIME="$PACK_DIR/runtime/node"
+ETC=/etc/shear
+NODE_ENV="$ETC/node.env"
+POOL_ENV="$ETC/pool.env"
+FRONT_ENV="$ETC/front.env"
+STATE="$ETC/pool-install.env"
+BASE=/opt/shear-pool
+SRC="$BASE/src"
+POOL_USER=shear-pool
+POOL_HOME=/var/lib/shear-pool
+FRONT_USER=shear-front
+LIBEXEC=/usr/local/lib/shear
+FRONT_BIN="$LIBEXEC/xtrapool-shear-front.mjs"
+POOL_MINERS=127.0.0.1:3333
+POOL_STATS=127.0.0.1:8088
+
+FEE=""; FEE_TAG=""
+PORT=""; STATS_PORT=""; LISTEN=""; GATEWAY=""
+ALLOW=(); ALLOW_GIVEN=0
+MAX_CONNECTIONS=""; MEMORY_MAX=""
+TAG_GIVEN=""; COMMIT_GIVEN=""
+SKIP_PACKAGES=0
+
+usage() {
+    cat <<'EOF'
+Usage: install-pool.sh [options]          (as root, after install-node.sh)
+
+  --fee PERCENT        What the pool takes of each share: 0, 0.5, 1, 1.5 or 2 (the only
+                       rates the chain has). Default on a first run: 0.5
+  --fee-tag TAG        The mining tag of the wallet that will claim the fees: the shc1...
+                       text of Continuum's Flux tab (87 characters). Needed for any fee
+                       above 0. It is public: it spends nothing
+  --port PORT          Miners' port offered to the gateway (default 3346)
+  --stats-port PORT    Read-only figures port offered to the gateway (default 8658)
+  --listen ADDRESS     Address of this machine on the local network (default: found)
+  --gateway IP         The gateway of the tunnel, the only machine allowed to reach the
+                       two ports (default 192.168.0.38)
+  --allow IP           One more machine allowed to reach them, for a first try from the
+                       local network (can be repeated)
+  --no-allow           Forget the machines given with --allow (rules already in ufw are
+                       left to remove by hand)
+  --max-connections N  Miner connections held at once by the front (default 2000)
+  --memory-max MB      Memory the pool may use before systemd stops it (default 1536,
+                       the figure of the project's own unit)
+  --tag TAG --commit HEX
+                       Another tag of the Shear source, with its full commit. Both are
+                       needed. It must be the tag of the node's version. NOT read or tried
+  --skip-packages      Do not install system packages (they must already be there)
+  -h, --help           This help
+EOF
+}
+
+say()  { printf '\n== %s\n' "$*"; }
+info() { printf '   %s\n' "$*"; }
+die()  { printf '\nERREUR : %s\n' "$*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --fee)             FEE="${2:-}"; shift 2 ;;
+        --fee-tag)         FEE_TAG="${2:-}"; shift 2 ;;
+        --port)            PORT="${2:-}"; shift 2 ;;
+        --stats-port)      STATS_PORT="${2:-}"; shift 2 ;;
+        --listen)          LISTEN="${2:-}"; shift 2 ;;
+        --gateway)         GATEWAY="${2:-}"; shift 2 ;;
+        --allow)           ALLOW+=("${2:-}"); ALLOW_GIVEN=1; shift 2 ;;
+        --no-allow)        ALLOW=(); ALLOW_GIVEN=1; shift ;;
+        --max-connections) MAX_CONNECTIONS="${2:-}"; shift 2 ;;
+        --memory-max)      MEMORY_MAX="${2:-}"; shift 2 ;;
+        --tag)             TAG_GIVEN="${2:-}"; shift 2 ;;
+        --commit)          COMMIT_GIVEN="${2:-}"; shift 2 ;;
+        --skip-packages)   SKIP_PACKAGES=1; shift ;;
+        -h|--help)         usage; exit 0 ;;
+        *)                 usage >&2; die "option inconnue : $1" ;;
+    esac
+done
+
+[ "$(id -u)" -eq 0 ] || die "à lancer en root."
+HAVE_SYSTEMD=0; [ -d /run/systemd/system ] && HAVE_SYSTEMD=1
+IPV4='^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
+
+# The front's code travels at the end of this very file. It is checked before anything is
+# changed on the machine: a script cut or damaged on its way stops here.
+SELF="${BASH_SOURCE[0]}"
+MARK_LINE="$(grep -n -m1 '^#__XTRAPOOL_SHEAR_FRONT__ sha256=[0-9a-f]\{64\}$' "$SELF" | cut -d: -f1 || true)"
+[ -n "$MARK_LINE" ] || die "ce script est incomplet (la partie « front » manque à sa fin) : le copier de nouveau."
+FRONT_SHA="$(sed -n "${MARK_LINE}s/^.*sha256=//p" "$SELF")"
+FRONT_GOT="$(tail -n +"$((MARK_LINE + 1))" "$SELF" | sha256sum | cut -d' ' -f1)"
+[ "$FRONT_GOT" = "$FRONT_SHA" ] || die "ce script est abîmé (empreinte de sa partie « front » : $FRONT_GOT, attendue : $FRONT_SHA) : le copier de nouveau."
+
+kept() { [ -r "$1" ] && sed -n "s/^$2=\"\\{0,1\\}\\([^\"]*\\)\"\\{0,1\\}\$/\\1/p" "$1" | tail -n 1 || true; }
+
+[ -x "$RUNTIME" ] && [ -r "$NODE_ENV" ] || die "le nœud n'est pas installé sur cette machine : lancer d'abord ./install-node.sh"
+NODE_VERSION="$(kept "$NODE_ENV" NODE_VERSION)"
+NETWORK="$(kept "$NODE_ENV" NODE_NETWORK)"
+REGTEST_GENESIS="$(kept "$NODE_ENV" NODE_REGTEST_GENESIS)"
+grep -q '"ownPeers"' "$ETC/sentinel.json" 2>/dev/null && grep -q '"127.0.0.1"' "$ETC/sentinel.json" \
+    || die "les réglages du nœud ne gardent pas de place à la pool (ownPeers) : relancer ./install-node.sh"
+case "$NETWORK" in
+    mainnet) BOOK=shear-mainnet-q1; PEER_PORT=30303 ;;
+    regtest) BOOK=shear-regtest-q1; PEER_PORT=30603
+             [ -n "$REGTEST_GENESIS" ] || die "réseau regtest sans heure de départ dans $NODE_ENV." ;;
+    *)       die "réseau « $NETWORK » : ce script sert le réseau principal (et regtest pour le laboratoire)." ;;
+esac
+
+if [ -n "$TAG_GIVEN$COMMIT_GIVEN" ]; then
+    [[ "$TAG_GIVEN" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--tag : une étiquette du type v11.3.1, avec --commit."
+    [[ "$COMMIT_GIVEN" =~ ^[0-9a-f]{40}$ ]] || die "--commit : le commit complet de cette étiquette, 40 caractères hexadécimaux, avec --tag."
+    SRC_TAG="$TAG_GIVEN"; SRC_COMMIT="$COMMIT_GIVEN"; SRC_VERSION="${TAG_GIVEN#v}"
+fi
+[ "$NODE_VERSION" = "$SRC_VERSION" ] || die "le nœud installé est en $NODE_VERSION et ce script installe la pool de la version $SRC_VERSION : les deux doivent être de la même version (voir --tag et --commit, ou mettre le nœud à jour)."
+
+# Options: what is given now, else what the last run kept, else the default.
+[ -n "$FEE" ] || FEE="$(kept "$STATE" POOL_FEE)"; [ -n "$FEE" ] || FEE=0.5
+[ -n "$FEE_TAG" ] || FEE_TAG="$(kept "$STATE" POOL_FEE_TAG)"
+[ -n "$PORT" ] || PORT="$(kept "$STATE" POOL_PORT)"; [ -n "$PORT" ] || PORT=3346
+[ -n "$STATS_PORT" ] || STATS_PORT="$(kept "$STATE" POOL_STATS_PORT)"; [ -n "$STATS_PORT" ] || STATS_PORT=8658
+[ -n "$LISTEN" ] || LISTEN="$(kept "$STATE" POOL_LISTEN)"
+[ -n "$GATEWAY" ] || GATEWAY="$(kept "$STATE" POOL_GATEWAY)"; [ -n "$GATEWAY" ] || GATEWAY=192.168.0.38
+[ -n "$MAX_CONNECTIONS" ] || MAX_CONNECTIONS="$(kept "$STATE" POOL_MAX_CONNECTIONS)"; [ -n "$MAX_CONNECTIONS" ] || MAX_CONNECTIONS=2000
+[ -n "$MEMORY_MAX" ] || MEMORY_MAX="$(kept "$STATE" POOL_MEMORY_MAX)"; [ -n "$MEMORY_MAX" ] || MEMORY_MAX=1536
+if [ "$ALLOW_GIVEN" -eq 0 ]; then read -r -a ALLOW <<< "$(kept "$STATE" POOL_ALLOW)"; fi
+
+case "$FEE" in 0) FEE_BPS=0 ;; 0.5) FEE_BPS=50 ;; 1) FEE_BPS=100 ;; 1.5) FEE_BPS=150 ;; 2) FEE_BPS=200 ;;
+    *) die "--fee : 0, 0.5, 1, 1.5 ou 2 (les seuls taux que la chaîne accepte)." ;; esac
+port_ok() { [[ "$1" =~ ^[0-9]{4,5}$ ]] && [ "$1" -ge 1024 ] && [ "$1" -le 65535 ]; }
+port_ok "$PORT" || die "--port : un numéro de port entre 1024 et 65535."
+port_ok "$STATS_PORT" || die "--stats-port : un numéro de port entre 1024 et 65535."
+[ "$PORT" != "$STATS_PORT" ] || die "--port et --stats-port : deux ports différents."
+for p in "$PORT" "$STATS_PORT"; do
+    case "$p" in 3333|8088|30303|30505|44044) die "le port $p est celui d'un service du nœud ou de la pool sur cette machine : en choisir un autre." ;; esac
+done
+[[ "$GATEWAY" =~ $IPV4 ]] || die "--gateway : une adresse IPv4."
+for a in "${ALLOW[@]}"; do [[ "$a" =~ $IPV4 ]] || die "--allow : une adresse IPv4 ($a)."; done
+[[ "$MAX_CONNECTIONS" =~ ^[0-9]{1,6}$ ]] && [ "$MAX_CONNECTIONS" -ge 1 ] || die "--max-connections : un nombre de 1 à 999999."
+[[ "$MEMORY_MAX" =~ ^[0-9]{3,6}$ ]] && [ "$MEMORY_MAX" -ge 512 ] || die "--memory-max : des mégaoctets, 512 au moins."
+# The addresses of this machine, one a line (ip where it is there, else hostname).
+own_addresses() {
+    if command -v ip >/dev/null; then ip -4 -o addr show 2>/dev/null | sed -n 's/.* inet \([0-9.]*\)\/.*/\1/p'
+    else hostname -I 2>/dev/null | tr ' ' '\n'; fi | grep -E "$IPV4" || true
+}
+if [ -z "$LISTEN" ]; then
+    LISTEN="$(ip -4 -o route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1 || true)"
+    [ -n "$LISTEN" ] || LISTEN="$(own_addresses | grep -v '^127\.' | head -n 1 || true)"
+fi
+[[ "$LISTEN" =~ $IPV4 ]] || die "adresse de cette machine introuvable : la donner avec --listen."
+case "$LISTEN" in 127.*|0.*) die "--listen : l'adresse de cette machine sur le réseau local, pas $LISTEN." ;; esac
+own_addresses | grep -qxF "$LISTEN" || die "--listen : $LISTEN n'est pas une adresse de cette machine."
+
+# The fee tag, as the pool wants it: 96 hexadecimal characters. The node's own code reads
+# the shc1 text (its checksum refuses a mistyped tag).
+FEE_TAG_HEX=""
+if [ -n "$FEE_TAG" ]; then
+    if [[ "$FEE_TAG" =~ ^(shc1[0-9a-z]+|SHC1[0-9A-Z]+)$ ]]; then
+        FEE_TAG_HEX="$("$RUNTIME" --input-type=module -e '
+import { decodeClaimTag } from "/opt/shear-sentinel/crypto/qr/claim_tag_text.js";
+try { process.stdout.write(decodeClaimTag(process.argv[1]).toString("hex")); } catch (e) { process.stderr.write(e.message); process.exit(1); }
+' "$FEE_TAG" 2>/dev/null)" || die "--fee-tag : étiquette refusée par le code du nœud (une faute de frappe ?). La copier depuis l'onglet Flux de Continuum, en entier."
+    else
+        die "--fee-tag : le texte shc1… de l'onglet Flux de Continuum (87 caractères)."
+    fi
+    [[ "$FEE_TAG_HEX" =~ ^[0-9a-f]{96}$ ]] || die "--fee-tag : étiquette illisible."
+fi
+if [ "$FEE_BPS" -ne 0 ] && [ -z "$FEE_TAG_HEX" ]; then
+    die "des frais de $FEE % demandent l'étiquette de minage du portefeuille qui les réclamera : --fee-tag shc1…
+         (Continuum, onglet Flux). Pour un premier essai sans portefeuille : --fee 0."
+fi
+
+say "Paquets du système"
+if [ "$SKIP_PACKAGES" -eq 1 ]; then
+    info "étape sautée (--skip-packages)"
+else
+    command -v apt-get >/dev/null || die "apt-get introuvable (sinon --skip-packages)."
+    PACKAGES=(git ca-certificates curl coreutils util-linux hostname)
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y -qq "${PACKAGES[@]}" >/dev/null
+    info "installés ou déjà présents : ${PACKAGES[*]}"
+fi
+for tool in git curl sha256sum runuser install cmp; do
+    command -v "$tool" >/dev/null || die "programme absent : $tool"
+done
+
+say "Code de la pool ($SRC_TAG)"
+[ "$SRC_TAG" = "v11.3.1" ] && [ "$SRC_COMMIT" = "df8a3297d2256dd8e2a2a10cdb71b3d115691f94" ] \
+    || info "ATTENTION : $SRC_TAG ($SRC_COMMIT) n'est pas le code qui a été lu et essayé."
+SRC_STAMP="$BASE/.xtrapool-src"
+NEW_SRC=0
+if [ "$(sed -n '1p' "$SRC_STAMP" 2>/dev/null)" = "$SRC_COMMIT" ] && [ -r "$SRC/pool/src/main.js" ]; then
+    info "déjà en place : $SRC (commit $SRC_COMMIT)"
+else
+    WORK="$(mktemp -d /tmp/shear-pool.XXXXXX)"
+    trap 'rm -rf "$WORK"' EXIT
+    info "copie de $SRC_REPO à l'étiquette $SRC_TAG"
+    git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$SRC_TAG" "$SRC_REPO" "$WORK/src" \
+        || die "copie du dépôt en échec (réseau, ou étiquette $SRC_TAG absente)."
+    GOT="$(git -C "$WORK/src" rev-parse HEAD)"
+    [ "$GOT" = "$SRC_COMMIT" ] || die "l'étiquette $SRC_TAG désigne le commit $GOT ; attendu : $SRC_COMMIT. Rien n'est installé."
+    rm -rf "$WORK/src/.git"
+    [ -r "$WORK/src/pool/src/main.js" ] || die "pool/src/main.js absent du dépôt à cette étiquette."
+    NEW_SRC=1
+fi
+CHECK_SRC="$SRC"; [ "$NEW_SRC" -eq 0 ] || CHECK_SRC="$WORK/src"
+# The pool runs the node's code: every file of the installed pack must be the same file in
+# this source (the native modules and the proof verifier are compiled: they come from the pack).
+DIFFER=0; COUNT=0
+while IFS= read -r -d '' f; do
+    rel="${f#"$PACK_DIR"/}"
+    case "$rel" in *.node|sentinel/bin/shear-qr-binius-spend) continue ;; esac
+    COUNT=$((COUNT + 1))
+    if ! cmp -s "$f" "$CHECK_SRC/$rel"; then DIFFER=$((DIFFER + 1)); info "différent du pack du nœud : $rel"; fi
+done < <(find "$PACK_DIR/crypto" "$PACK_DIR/sentinel" "$PACK_DIR/sheark-miner" "$PACK_DIR/config" -type f -print0)
+[ "$COUNT" -ge 40 ] || die "le pack du nœud ne contient que $COUNT fichiers à comparer : installation du nœud incomplète."
+[ "$DIFFER" -eq 0 ] || die "$DIFFER fichier(s) de ce code diffèrent de ceux du nœud installé : la pool et le nœud ne seraient pas le même programme. Rien n'est installé."
+info "les $COUNT fichiers du pack du nœud sont identiques dans ce code"
+
+say "Comptes et dossiers"
+for account in "$POOL_USER" "$FRONT_USER"; do
+    if id "$account" >/dev/null 2>&1; then
+        info "compte $account : déjà là"
+    else
+        useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$account"
+        info "compte $account créé"
+    fi
+done
+install -d -m 0755 -o root -g root "$BASE" "$LIBEXEC" "$ETC"
+install -d -m 0700 -o "$POOL_USER" -g "$POOL_USER" "$POOL_HOME" "$POOL_HOME/verify" "$POOL_HOME/fees"
+
+stop_services() {
+    if [ "$HAVE_SYSTEMD" -eq 1 ]; then
+        systemctl stop shear-front shear-pool 2>/dev/null || true
+    fi
+}
+if [ "$NEW_SRC" -eq 1 ]; then
+    stop_services
+    rm -rf "$SRC.previous"
+    [ ! -e "$SRC" ] || mv "$SRC" "$SRC.previous"
+    mv "$WORK/src" "$SRC"
+    install -m 0755 "$PACK_DIR/crypto/native/shearhash.node" "$SRC/crypto/native/shearhash.node"
+    install -m 0755 "$PACK_DIR/crypto/native/qr/hqc/shearhqc.node" "$SRC/crypto/native/qr/hqc/shearhqc.node"
+    chown -R root:root "$SRC"; chmod -R go-w "$SRC"; chmod -R a+rX "$SRC"
+    printf '%s\n%s\n' "$SRC_COMMIT" "$SRC_TAG" > "$SRC_STAMP"; chmod 0644 "$SRC_STAMP"
+    rm -rf "$SRC.previous"
+    info "installé : $SRC (modules compilés repris du pack du nœud)"
+else
+    # The node's pack may have been installed again since: its modules are the ones to run.
+    for m in crypto/native/shearhash.node crypto/native/qr/hqc/shearhqc.node; do
+        cmp -s "$PACK_DIR/$m" "$SRC/$m" || { stop_services; install -m 0755 "$PACK_DIR/$m" "$SRC/$m"; info "module repris du pack du nœud : $m"; }
+    done
+fi
+
+say "Réglages de la pool"
+{
+    printf '# Written by install-pool.sh; read by shear-pool.service. No secret here: the fee tag is public.\n'
+    printf 'SHEAR_NETWORK=%s\nSHEAR_SENTINEL=127.0.0.1:%s\n' "$BOOK" "$PEER_PORT"
+    [ -z "$REGTEST_GENESIS" ] || printf 'SHEAR_REGTEST_GENESIS=%s\n' "$REGTEST_GENESIS"
+    printf 'SHEAR_VERIFY_DIR=%s/verify\nSHEAR_QR_VERIFIER=%s/sentinel/bin/shear-qr-binius-spend\n' "$POOL_HOME" "$PACK_DIR"
+    printf 'SHEAR_STRATUM=%s\nSHEAR_STATS=%s\n' "${POOL_MINERS##*:}" "$POOL_STATS"
+    if [ "$FEE_BPS" -ne 0 ]; then
+        printf 'SHEAR_FEE_BPS=%s\nSHEAR_FEE_TAG=%s\nSHEAR_FEE_DIR=%s/fees\n' "$FEE_BPS" "$FEE_TAG_HEX" "$POOL_HOME"
+    fi
+} > "$POOL_ENV.tmp"
+chmod 0644 "$POOL_ENV.tmp"; mv -f "$POOL_ENV.tmp" "$POOL_ENV"
+{
+    printf '# Written by install-pool.sh; read by shear-front.service. No secret here.\n'
+    printf 'XSF_LISTEN=%s\nXSF_MINERS_PORT=%s\nXSF_STATS_PORT=%s\nXSF_POOL_MINERS=%s\nXSF_POOL_STATS=%s\n' "$LISTEN" "$PORT" "$STATS_PORT" "$POOL_MINERS" "$POOL_STATS"
+    printf 'XSF_FEE_BPS=%s\nXSF_MAX_CONNECTIONS=%s\nXSF_SENTINEL_VERSION=%s\n' "$FEE_BPS" "$MAX_CONNECTIONS" "$NODE_VERSION"
+} > "$FRONT_ENV.tmp"
+chmod 0644 "$FRONT_ENV.tmp"; mv -f "$FRONT_ENV.tmp" "$FRONT_ENV"
+{
+    printf '# Written by install-pool.sh: what it was asked, for its next run. No secret here.\n'
+    printf 'POOL_FEE="%s"\nPOOL_FEE_TAG="%s"\nPOOL_PORT="%s"\nPOOL_STATS_PORT="%s"\nPOOL_LISTEN="%s"\nPOOL_GATEWAY="%s"\n' "$FEE" "$FEE_TAG" "$PORT" "$STATS_PORT" "$LISTEN" "$GATEWAY"
+    printf 'POOL_ALLOW="%s"\nPOOL_MAX_CONNECTIONS="%s"\nPOOL_MEMORY_MAX="%s"\n' "${ALLOW[*]:-}" "$MAX_CONNECTIONS" "$MEMORY_MAX"
+} > "$STATE.tmp"
+chmod 0644 "$STATE.tmp"; mv -f "$STATE.tmp" "$STATE"
+if [ "$FEE_BPS" -ne 0 ]; then
+    info "frais : $FEE % de chaque part, pour l'étiquette $FEE_TAG"
+    info "secrets des frais : $POOL_HOME/fees/pool-fee-shares.ndjson (à garder comme un portefeuille)"
+else
+    info "frais : aucun"
+fi
+info "réseau : $NETWORK ; nœud : 127.0.0.1:$PEER_PORT"
+
+say "Relais local (front)"
+tail -n +"$((MARK_LINE + 1))" "$SELF" > "$FRONT_BIN.new"
+[ "$(sha256sum "$FRONT_BIN.new" | cut -d' ' -f1)" = "$FRONT_SHA" ] || { rm -f "$FRONT_BIN.new"; die "écriture du front en échec."; }
+install -m 0644 -o root -g root "$FRONT_BIN.new" "$FRONT_BIN"; rm -f "$FRONT_BIN.new"
+CHECKED="$(runuser -u "$FRONT_USER" -- env XSF_CHECK=1 $(grep -v '^#' "$FRONT_ENV" | tr '\n' ' ') "$RUNTIME" "$FRONT_BIN" 2>&1)" \
+    || die "le front refuse ses réglages : $CHECKED"
+info "installé : $FRONT_BIN ; mineurs $LISTEN:$PORT, chiffres $LISTEN:$STATS_PORT (lecture seule)"
+
+say "Services"
+cat > /etc/systemd/system/shear-pool.service <<EOF
+# Written by install-pool.sh. The Shear project's pool server, in front of the Shear
+# Sentinel node of this machine. It listens on 127.0.0.1 only (miners 3333, figures 8088).
+[Unit]
+Description=Shear pool (XtraPool): the project's pool server, on this machine's node
+After=network-online.target shear-sentinel.service
+Wants=network-online.target shear-sentinel.service
+
+[Service]
+Type=simple
+User=$POOL_USER
+Group=$POOL_USER
+WorkingDirectory=$SRC
+EnvironmentFile=$POOL_ENV
+ExecStart=$RUNTIME pool/src/main.js
+Restart=always
+RestartSec=5
+# Exit 2: the settings were refused. Starting again would change nothing.
+RestartPreventExitStatus=2
+# The pool holds its own copy of the chain in memory.
+MemoryAccounting=yes
+MemoryHigh=$((MEMORY_MAX * 2 / 3))M
+MemoryMax=${MEMORY_MAX}M
+LimitNOFILE=16384
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=$POOL_HOME
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+# MemoryDenyWriteExecute stays off: RandomX writes code, then runs it (as for the node).
+
+[Install]
+WantedBy=multi-user.target
+EOF
+cat > /etc/systemd/system/shear-front.service <<EOF
+# Written by install-pool.sh. Gives the pool's miners' port and its read-only figures an
+# address the gateway can reach. Holds no key, reads nothing of what miners say.
+[Unit]
+Description=Shear pool (XtraPool): miners' port and read-only figures for the gateway
+After=network-online.target shear-pool.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$FRONT_USER
+Group=$FRONT_USER
+EnvironmentFile=$FRONT_ENV
+ExecStart=$RUNTIME $FRONT_BIN
+Restart=always
+RestartSec=2
+LimitNOFILE=16384
+MemoryMax=256M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
+EOF
+chmod 0644 /etc/systemd/system/shear-pool.service /etc/systemd/system/shear-front.service
+info "unités : shear-pool.service, shear-front.service"
+
+say "Pare-feu de cette machine"
+if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+    for from in "$GATEWAY" "${ALLOW[@]}"; do
+        for p in "$PORT" "$STATS_PORT"; do
+            ufw allow from "$from" to "$LISTEN" port "$p" proto tcp comment 'XtraPool Shear' >/dev/null \
+                && info "ufw : $from autorisé vers $LISTEN:$p" || info "ATTENTION : ufw a refusé la règle pour $from vers $LISTEN:$p"
+        done
+    done
+else
+    info "ufw absent ou inactif : les ports $PORT et $STATS_PORT sont joignables par tout le réseau local."
+    info "Pour les réserver à la passerelle : ufw allow from $GATEWAY to $LISTEN port $PORT proto tcp ; de même pour $STATS_PORT ; puis ufw enable"
+    info "(avant ufw enable, autoriser aussi votre accès SSH)."
+fi
+
+say "Démarrage"
+if [ "$HAVE_SYSTEMD" -eq 1 ]; then
+    systemctl daemon-reload
+    systemctl is-active --quiet shear-sentinel || die "le nœud ne tourne pas (systemctl status shear-sentinel) : la pool n'est pas démarrée."
+    systemctl enable --quiet shear-pool shear-front
+    systemctl restart shear-pool
+    systemctl restart shear-front
+else
+    info "systemd inactif : services non démarrés. À la main, dans deux terminaux :"
+    info "  cd $SRC && runuser -u $POOL_USER -- env \$(grep -v '^#' $POOL_ENV) $RUNTIME pool/src/main.js"
+    info "  runuser -u $FRONT_USER -- env \$(grep -v '^#' $FRONT_ENV) $RUNTIME $FRONT_BIN"
+fi
+
+# The pool takes the chain from its node again at every start, then opens its two ports.
+READY=0
+if [ "$HAVE_SYSTEMD" -eq 1 ]; then
+    info "la pool reprend la chaîne auprès du nœud ; attente de sa réponse (trois minutes au plus)…"
+    for _ in $(seq 1 90); do
+        if curl -s -o /dev/null --max-time 2 "http://$POOL_STATS/api/stats"; then READY=1; break; fi
+        systemctl is-active --quiet shear-pool || { sleep 6; systemctl is-active --quiet shear-pool || break; }
+        sleep 2
+    done
+    if [ "$READY" -eq 0 ]; then
+        if systemctl is-active --quiet shear-pool; then
+            info "la pool tourne mais ne répond pas encore : elle n'a pas fini de reprendre la chaîne. Suivre : shearctl log pool ; puis shearctl status"
+        else
+            info "ATTENTION : le service shear-pool ne tient pas. Dernières lignes de son journal :"
+            journalctl -u shear-pool -n 15 --no-pager 2>&1 | sed 's/^/      /'
+            info "(« book_unready » : le nœud n'est pas joint ; « fee_unopened » : frais ou étiquette refusés ;"
+            info " « verifier_missing » : pack du nœud incomplet.)"
+        fi
+    fi
+elif curl -s -o /dev/null --max-time 2 "http://$POOL_STATS/api/stats"; then
+    READY=1
+fi
+
+if [ "$READY" -eq 1 ]; then
+    say "Contrôle"
+    DOC="$(curl -s --max-time 5 "http://$LISTEN:$STATS_PORT/pool/stats" 2>/dev/null || true)"
+    if [ -n "$DOC" ]; then
+        printf '%s' "$DOC" | "$RUNTIME" -e '
+let t = ""; process.stdin.on("data", (c) => { t += c; }).on("end", () => {
+  try {
+    const d = JSON.parse(t);
+    if (!d.up) { console.log("   ATTENTION : le front répond, mais la pool ne lui répond pas."); return; }
+    console.log(`   le front répond : xtrapool-shear ${d.version}, réseau ${d.network}, port des mineurs ${d.port}, frais ${d.fee_percent} %`);
+    console.log(`   pool : hauteur ${d.shear.height}, ${Number(d.shear.bits).toFixed(2)} bits, ${d.shear.miners} machine(s)`);
+  } catch { console.log("   ATTENTION : réponse illisible du front."); }
+});'
+    else
+        info "ATTENTION : le front ne répond pas sur $LISTEN:$STATS_PORT (shearctl log front)."
+    fi
+    # One miner's first line, through the front: the pool answers with a job, or says it is
+    # still syncing. The name is counted by the pool as a machine seen once.
+    ANSWER="$("$RUNTIME" -e '
+const net = require("node:net");
+const [host, port] = [process.argv[1], Number(process.argv[2])];
+const s = net.connect({ host, port });
+let t = "";
+const end = (code) => { s.destroy(); process.stdout.write(t.split("\n")[0].slice(0, 200)); process.exit(code); };
+s.setTimeout(8000, () => end(1));
+s.on("error", () => end(1));
+s.on("connect", () => s.write("{\"worker\":\"xtrapool-check\"}\n"));
+s.on("data", (c) => { t += c; if (t.includes("\n")) end(0); });
+s.on("close", () => end(t.includes("\n") ? 0 : 1));
+' "$LISTEN" "$PORT" 2>/dev/null || true)"
+    case "$ANSWER" in
+        '{"ok":true'*)                info "port des mineurs : la pool donne du travail par le front" ;;
+        *pool_syncing*)               info "port des mineurs : la pool répond « pool_syncing » (elle rattrape son nœud) ; réessayer dans un moment : shearctl status" ;;
+        '')                           info "ATTENTION : port des mineurs : pas de réponse par le front ($LISTEN:$PORT)." ;;
+        *)                            info "port des mineurs : réponse de la pool : $ANSWER" ;;
+    esac
+fi
+
+say "Fait"
+info "État :   shearctl status          Journaux : shearctl log pool | front"
+info ""
+info "Passerelle ($GATEWAY), deux lignes dans la liste « noeuds » de /etc/nftables.conf :"
+info "    $LISTEN . $PORT,      # Shear : mineurs"
+info "    $LISTEN . $STATS_PORT,      # Shear : chiffres"
+info "puis : nft -c -f /etc/nftables.conf && nft -f /etc/nftables.conf"
+info ""
+info "Serveur de la pool (VPS), une fois le dépôt à jour :"
+info "    sudo installation/install.sh --shear-upstream $LISTEN"
+info ""
+info "Un mineur, depuis le réseau local (après --allow SON_ADRESSE) :"
+info "    shear-k --claim-key shc1… --pool $LISTEN:$PORT --worker NOM --max-fee $FEE"
+exit 0

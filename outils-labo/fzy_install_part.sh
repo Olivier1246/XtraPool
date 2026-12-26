@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Lab only: plays, alone, the part of installation/install.sh that serves the pools running
-# beside Miningcore (Lataris, FIZZY, Canary): include line, nginx files, firewall rule,
+# beside Miningcore (Lataris, FIZZY, Canary, Shear): include line, nginx files, firewall rule,
 # external.json; for Canary also xtrapool-relay (built, installed, its settings written; not
 # started where systemd is absent: canary_lab_up.sh relay starts it from those settings).
 # The lines are taken from install.sh itself at each run, never copied here.
@@ -9,6 +9,8 @@
 #                             [--fizzy-node-port PORT] [--no-fizzy-node]
 #                             [--canary-upstream IP] [--canary-stats-port PORT]
 #                             [--canary-max-per-address N] [--no-canary]
+#                             [--shear-upstream IP] [--shear-stats-port PORT]
+#                             [--shear-max-per-address N] [--no-shear]
 # xtrapool.conf must be in place (fzy_lab_up.sh writes it). nginx is reloaded at the end.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../installation" && pwd)"
@@ -16,6 +18,7 @@ REPO="$(cd "$HERE/.." && pwd)"
 SITE=/etc/nginx/conf.d/xtrapool.conf
 NO_LATARIS=0; LTR_MINER_READY=0; FIZZY_UPSTREAM=""; FIZZY_PORT=""; NO_FIZZY=0; FIZZY_NODE_PORT=""; NO_FIZZY_NODE=0
 CANARY_UPSTREAM=""; CANARY_STATS_PORT=""; CANARY_MAX_PER_ADDRESS=""; NO_CANARY=0
+SHEAR_UPSTREAM=""; SHEAR_STATS_PORT=""; SHEAR_MAX_PER_ADDRESS=""; NO_SHEAR=0
 HAVE_SYSTEMD=0; [ -d /run/systemd/system ] && HAVE_SYSTEMD=1
 # The public API (xtrapool-api) is not part of this lab: its files are left out.
 NO_PUBLIC_API=1
@@ -34,6 +37,10 @@ while [ $# -gt 0 ]; do
         --canary-stats-port) CANARY_STATS_PORT="$2"; shift 2 ;;
         --canary-max-per-address) CANARY_MAX_PER_ADDRESS="$2"; shift 2 ;;
         --no-canary)      NO_CANARY=1; shift ;;
+        --shear-upstream) SHEAR_UPSTREAM="$2"; shift 2 ;;
+        --shear-stats-port) SHEAR_STATS_PORT="$2"; shift 2 ;;
+        --shear-max-per-address) SHEAR_MAX_PER_ADDRESS="$2"; shift 2 ;;
+        --no-shear)       NO_SHEAR=1; shift ;;
         *) die "option inconnue : $1" ;;
     esac
 done

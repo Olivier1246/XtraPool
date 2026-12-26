@@ -257,7 +257,7 @@
   // that does not answer, never stops the rest of the site.
 
   const LTR_UNIT = 100000000;   // base units in one LTR
-  const EXT_KINDS = ['ltr-pool', 'fizzy-pool', 'canary-pool'];
+  const EXT_KINDS = ['ltr-pool', 'fizzy-pool', 'canary-pool', 'shear-pool'];
 
   function validExternal(p) {
     return p && typeof p === 'object' && EXT_KINDS.includes(p.kind)
@@ -591,8 +591,148 @@
     ];
   }
 
+
+  // Shear is mined with its project's own program (shear-k), on the Shear project's own pool
+  // server, which runs on another machine beside its node and is read through one relay: the
+  // document of its front (xtrapool-shear-front), with the pool's own figures inside. This
+  // pool holds no coins and pays nobody: the chain itself shares every block among the
+  // recent shares of the whole network, and each miner claims what it mined with its own
+  // wallet. One port, no payments, and a miner is known by a worker name, never an address.
+  const SHEAR_WORKER_OK = /^[A-Za-z0-9_-]{1,32}$/;
+  const SHEAR_TAG_OK = /^shc1[0-9a-z]{83}$/;
+  const SHEAR_CONFIRMED_BLOCKS = 9;   // the pool's own count before it says "confirmed"
+
+  /** The figures of an xtrapool-shear-front /pool/stats document, as numbers; null when the pool did not answer. */
+  function shearFigures(ext) {
+    const s = S.extStats.get(ext.id);
+    if (!s || s.up !== true || !s.shear || typeof s.shear !== 'object') return null;
+    const sh = s.shear;
+    const num = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : 0; };
+    const text = (v) => (typeof v === 'string' ? v : '');
+    const iso = (ms) => new Date(num(ms)).toISOString();
+    const height = num(sh.height);
+    const bits = num(sh.bits);                       // the block target, as a base-2 logarithm
+    const seconds = num(sh.targetBlockIntervalMs) > 0 ? num(sh.targetBlockIntervalMs) / 1000 : (Number(ext.blockSeconds) > 0 ? Number(ext.blockSeconds) : 0);
+    const difficulty = bits > 0 && bits < 64 ? Math.pow(2, bits) : 0;   // hashes a block takes, on average
+    const recent = (Array.isArray(sh.recentBlocks) ? sh.recentBlocks : []).filter((b) => b && typeof b === 'object').map((b) => ({
+      blockHeight: num(b.height), hash: /^[0-9a-f]{16,128}$/.test(text(b.id)) ? b.id : '', reward: 0, created: iso(b.foundAt),
+      status: b.status === 'confirmed' ? 'confirmed' : 'pending',
+      confirmationProgress: Math.max(0, Math.min(1, (height - num(b.height) + 1) / SHEAR_CONFIRMED_BLOCKS)),
+      poolId: ext.id, miner: '', effort: 0,
+    }));
+    const dayAgo = Date.now() - 86400e3;
+    const inDay = recent.filter((b) => Date.parse(b.created) > dayAgo).length;
+    const network = text(s.network);
+    return {
+      fee: num(s.fee_percent),
+      hashrate: num(sh.hashrate), miners: num(sh.miners), computers: num(sh.connections),
+      // The pool lists its 10 latest blocks.
+      blocks24h: inDay, blocks24hCapped: recent.length >= 10 && inDay === recent.length,
+      lastBlock: num(sh.lastFoundAt) > 0 ? iso(sh.lastFoundAt) : null,
+      effort: null,                                    // the pool does not publish the work of the round
+      found: num(sh.blocks), accepted: num(sh.accepted), stale: num(sh.stale), refused: num(sh.refused),
+      since: num(sh.since) > 0 ? iso(sh.since) : null,
+      height, bits, difficulty,
+      networkRate: difficulty > 0 && seconds > 0 ? difficulty / seconds : 0,
+      blockSeconds: seconds,
+      // The smallest share the chain takes, as the pool states it: 2^shareBits hashes.
+      floorHashes: num(sh.shareBits) > 0 && num(sh.shareBits) < 64 ? Math.pow(2, num(sh.shareBits)) : 0,
+      network,
+      version: /^[0-9][0-9a-z.-]{0,20}$/.test(text(s.version)) ? s.version : '',
+      sentinel: /^[0-9][0-9a-z.-]{0,20}$/.test(text(s.sentinel)) ? s.sentinel : '',
+      recent,
+    };
+  }
+
+  /** Shear: one port, the project's miner, a mining tag and a worker name; no payments here. */
+  function renderShear(ext) {
+    const f = shearFigures(ext);
+    const coin = { coin: ext.id, label: ext.label };
+    const symbol = ext.symbol;
+    const host = stratumHost();
+    const fee = f ? f.fee : null;
+    const code = el('code', {});
+    const line = () => 'shear-k --claim-key ' + (tag.value() || 'shc1YOUR_MINING_TAG') + ' --pool ' + host + ':' + ext.port
+      + ' --worker ' + (worker.value() || 'NAME') + (fee !== null ? ' --max-fee ' + fee : '');
+    const refresh = () => { code.textContent = line(); };
+    const tag = keptField('connect-address', 'Mining tag (shc1…)', 'xp-shear-tag-' + ext.id, SHEAR_TAG_OK, kept('xp-shear-tag-' + ext.id, SHEAR_TAG_OK),
+      'From the Flux tab of your Continuum wallet', 100, 'A mining tag starts with shc1 and is 87 characters long.', refresh);
+    const worker = keptField('connect-worker', 'Worker name', 'xp-shear-worker-' + ext.id, SHEAR_WORKER_OK, kept('xp-shear-worker-' + ext.id, SHEAR_WORKER_OK),
+      'for example rig1', 32, 'Letters, digits, _ and - only, 32 at most.', refresh);
+    worker.node.className = '';
+    refresh();
+    const last = f && f.recent.length ? f.recent[0] : null;
+    const share = f && f.networkRate > 0 && f.hashrate <= f.networkRate ? ' · ' + fmtPercent(f.hashrate / f.networkRate) + ' of the network' : '';
+
+    const tiles = f ? el('div', { class: 'tiles' },
+      tile('Pool rate', fmtHashrate(f.hashrate), 'estimate from the shares of the last ten minutes' + share),
+      tile('Workers online', fmtNumber(f.miners, 0), fmtNumber(f.computers, 0) + (f.computers === 1 ? ' connection' : ' connections')),
+      tile('Last block found', f.lastBlock ? fmtAgo(f.lastBlock) : 'none', f.lastBlock ? fmtDate(f.lastBlock) : (f.since ? 'since ' + fmtDate(f.since) : null)),
+      tile('Network rate', f.networkRate > 0 ? fmtHashrate(f.networkRate) : '—',
+        f.networkRate > 0 ? 'estimate: ' + fmtNumber(f.bits, 2) + ' bits, one block every ' + fmtNumber(f.blockSeconds, 0) + ' s aimed at' : 'difficulty unknown for now'),
+      tile('Block height', fmtNumber(f.height, 0), 'the latest block of the chain'),
+      tile('Blocks found', fmtNumber(f.found, 0), f.since ? 'since ' + fmtDate(f.since) + ', when the pool program started' : null),
+      tile('Shares', fmtNumber(f.accepted, 0), fmtNumber(f.stale, 0) + ' stale · ' + fmtNumber(f.refused, 0) + ' refused'))
+      : el('p', { class: 'banner bad' }, 'The statistics of this pool are unavailable for now.');
+
+    const limits = [
+      'This pool holds no coins and makes no payment. What you mine is credited by the chain itself to your mining tag, and you claim it in your Continuum wallet: Flux tab, "Import mined shares", then "Claim".',
+      'Your miner keeps the secret of every share in the file sheark-shares.jsonl of its data folder. Keep that file, and keep it private: without it those shares can never be claimed, and nobody, this pool included, can bring it back.',
+      fee !== null ? (fee > 0 ? 'The fee, ' + fmtNumber(fee, 2) + '%, is taken by the chain out of each share mined here; --max-fee is the most you allow.' : 'This pool takes no fee.') : null,
+      'One port and no PPLNS or solo choice: the chain shares every block among the recent shares of the whole network, at one rate. The smallest share is set by the chain'
+        + (f && f.floorHashes > 0 ? ' (about ' + fmtCompact(f.floorHashes) + ' hashes now)' : '') + ', not by the pool: a small computer may take a long time to find one.',
+      'No encrypted (TLS) port for now: use the command as it is, without --tls.',
+      'Only the program of the ' + ext.label + ' project can mine here (shear-k): CPU mining, ShearHash.',
+      sitePath(ext.miner) ? '"My miner" shows one worker name: no address is ever sent to the pool. A worker name is no secret: whoever knows it reads its figures, and two miners using the same name are counted together. Figures start again from zero when the pool program restarts. No history charts and no calculator for this coin.'
+        : 'No "My miner" page, no history charts and no calculator for this coin.',
+    ].filter(Boolean);
+
+    const blockRows = f ? f.recent.map((b) => el('tr', {},
+      el('td', { class: 'r num' }, fmtNumber(b.blockHeight, 0)),
+      el('td', {}, statusPill(b)),
+      el('td', { class: 'num', title: b.hash }, shorten(b.hash, 12, 10)),
+      el('td', { title: fmtDate(b.created) }, fmtAgo(b.created)))) : [];
+
+    return [
+      el('section', {},
+        el('div', { class: 'head' },
+          badge(coin, symbol),
+          el('h1', {}, ext.label),
+          el('span', { class: 'chip' }, symbol),
+          ext.algorithm ? el('span', { class: 'chip' }, String(ext.algorithm)) : null,
+          f ? el('span', { class: 'chip' }, f.fee > 0 ? 'fee ' + fmtNumber(f.fee, 2) + '%' : 'no fee') : null,
+          el('span', { class: 'chip' }, 'no custody')),
+        el('p', { class: 'muted' }, ext.label + ' has its own miner, and its chain pays miners itself: this pool hands out work and holds nothing. '
+          + 'It runs beside the others and shows current figures only, without history charts.'),
+        f && f.network && f.network !== 'mainnet' ? el('p', { class: 'banner bad' }, 'This pool is on the ' + f.network + ' network, not on the main network: its coins have no value.') : null,
+        tiles),
+      el('section', {}, el('div', { class: 'connect' },
+        el('h2', {}, 'Connect your miner'),
+        el('div', { class: 'lookup identity' }, tag.node, worker.node),
+        el('p', { class: 'muted small' }, 'Type your mining tag and a name for the computer: the command below then comes out ready to copy. They stay in this browser. The tag is public: it spends nothing.'),
+        el('dl', { class: 'kv' },
+          el('dt', {}, 'Command'), el('dd', {}, code, copyButton(line), el('span', { class: 'muted' }, 'port ' + ext.port)),
+          el('dt', {}, 'On Windows'), el('dd', {}, 'The same options with shear-k.cmd, in a terminal opened in the folder of the miner.'),
+          el('dt', {}, 'Miner'), el('dd', {},
+            typeof ext.minerUrl === 'string' && /^https:\/\/github\.com\//.test(ext.minerUrl)
+              ? el('a', { href: ext.minerUrl, rel: 'noopener noreferrer', target: '_blank' }, 'Download ShearK-Miner and Continuum (GitHub)')
+              : 'the ' + ext.label + ' packages',
+            el('span', { class: 'muted' }, 'the miner and the wallet of the ' + ext.label + ' project'
+              + (f && f.sentinel ? ' · this pool runs the project\'s pool server ' + f.sentinel : '')))),
+        el('p', { class: 'muted' }, 'No account and no password. The pool is given your worker name and nothing else of you: the mining tag stays inside your shares.'),
+        el('ul', { class: 'muted limits' }, limits.map((text) => el('li', {}, text))))),
+      el('section', {}, el('h2', {}, 'Recent blocks'),
+        table([{ label: 'Height', right: true }, { label: 'Status' }, { label: 'Block' }, { label: 'Found' }], blockRows,
+          f ? 'No block found since the pool program started.' : 'Unavailable for now.'),
+        f ? el('p', { class: 'muted small' }, 'The last 10 blocks found through this pool. A block pays every recent share of the network, not its finder alone.') : null),
+    ];
+  }
+
   /** The figures of a pool beside Miningcore, read the way its kind publishes them. */
-  const extFigures = (ext) => (ext.kind === 'fizzy-pool' ? fizzyFigures(ext) : ext.kind === 'canary-pool' ? canaryFigures(ext) : ltrFigures(ext));
+  const extFigures = (ext) => (ext.kind === 'fizzy-pool' ? fizzyFigures(ext) : ext.kind === 'canary-pool' ? canaryFigures(ext)
+    : ext.kind === 'shear-pool' ? shearFigures(ext) : ltrFigures(ext));
+  /** How such a pool shares what it mines, for the lists of the site. */
+  const extModes = (ext, f) => (ext.kind === 'canary-pool' ? canaryPorts(ext, f).map((p) => p.label).join(' · ') : ext.kind === 'shear-pool' ? 'Shared' : 'PPLNS');
   /** A rate of such a pool, in the unit its figures come in (hashes per second unless they say otherwise). */
   const extRate = (f, value) => (f && f.fmtRate ? f.fmtRate(value) : fmtHashrate(value));
 
@@ -872,7 +1012,7 @@
             el('div', { class: 'sub' }, f ? ext.symbol : 'statistics unavailable')))),
         el('td', {}, two ? f.algos.map((a) => el('div', {}, el('span', { class: 'chip' }, a.label)))
           : ext.algorithm ? el('span', { class: 'chip' }, String(ext.algorithm)) : '—'),
-        el('td', { class: 'muted' }, ext.kind === 'canary-pool' ? canaryPorts(ext, f).map((p) => p.label).join(' · ') : 'PPLNS',
+        el('td', { class: 'muted' }, extModes(ext, f),
           el('div', { class: 'sub' }, 'own miner program')),
         el('td', { class: 'r num' }, f ? fmtNumber(f.fee, 2) + '%' : '—'),
         two ? el('td', { class: 'r num strong' }, perAlgo(f.algos, (a) => fmtHashrate(a.rate)))
@@ -1200,6 +1340,7 @@
   function renderExternal(ext) {
     if (ext.kind === 'fizzy-pool') return renderFizzy(ext);
     if (ext.kind === 'canary-pool') return renderCanary(ext);
+    if (ext.kind === 'shear-pool') return renderShear(ext);
     const f = ltrFigures(ext);
     const coin = { coin: ext.id, label: ext.label };
     const symbol = ext.symbol;
@@ -1492,9 +1633,43 @@
     ].filter(Boolean);
   }
 
+  /** A worker of the Shear pool: what the pool itself has counted for one worker name since it started. */
+  async function shearMinerResult(ext, name) {
+    if (!SHEAR_WORKER_OK.test(name)) {
+      return [el('p', { class: 'banner bad' }, 'This is not a worker name: letters, digits, _ and - only, 32 at most, as given to the miner with --worker. The pool never sees your mining tag or any address.')];
+    }
+    let d;
+    try {
+      d = await getJSON(ext.miner + name);
+    } catch (error) {
+      if (error.message === 'not found') {
+        return [el('p', { class: 'banner' }, 'The pool has not seen this worker name since it last started. Names are matched exactly: Rig1 and rig1 are two workers.')];
+      }
+      return [el('p', { class: 'banner bad' }, 'The figures per worker of this pool are unavailable for now (' + error.message + ').')];
+    }
+    if (!d || typeof d !== 'object' || d.ok !== true) {
+      return [el('p', { class: 'banner' }, 'The pool has not seen this worker name since it last started.')];
+    }
+    const num = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : 0; };
+    const iso = (ms) => new Date(num(ms)).toISOString();
+    const tiles = el('div', { class: 'tiles' },
+      tile('Rate', fmtHashrate(num(d.hashrate)), 'estimate from the shares of the last ten minutes'),
+      tile('Connected', d.connected === true ? 'yes' : 'no', fmtNumber(num(d.connections), 0) + (num(d.connections) === 1 ? ' connection' : ' connections') + ' right now'),
+      tile('Shares', fmtNumber(num(d.accepted), 0), fmtNumber(num(d.stale), 0) + ' stale · ' + fmtNumber(num(d.refused), 0) + ' refused'),
+      tile('Blocks', fmtNumber(num(d.blocks), 0), 'found by this worker name'),
+      tile('First seen', num(d.firstSeen) > 0 ? fmtAgo(iso(d.firstSeen)) : '—', num(d.firstSeen) > 0 ? fmtDate(iso(d.firstSeen)) : null),
+      tile('Last share or login', num(d.lastSeen) > 0 ? fmtAgo(iso(d.lastSeen)) : '—', num(d.lastSeen) > 0 ? fmtDate(iso(d.lastSeen)) : null));
+    return [
+      tiles,
+      el('p', { class: 'muted small' }, 'Counted by the pool since ' + (num(d.since) > 0 ? fmtDate(iso(d.since)) : 'it started') + ', when its program last started. A big enough computer sends few, large shares: about one an hour is usual, so the rate above moves a lot.'),
+      el('p', { class: 'muted small' }, 'What these shares earned is not shown here: the pool holds no coins and knows no wallet. It is in your Continuum wallet, Flux tab, once the file sheark-shares.jsonl of your miner is imported there.'),
+    ];
+  }
+
   async function extMinerResult(ext, address) {
     if (ext.kind === 'fizzy-pool') return fizzyMinerResult(ext, address);
     if (ext.kind === 'canary-pool') return canaryMinerResult(ext, address);
+    if (ext.kind === 'shear-pool') return shearMinerResult(ext, address);
     if (!/^[a-z0-9]{8,120}$/.test(address)) {
       return [el('p', { class: 'banner bad' }, 'This is not a ' + ext.label + ' address: lower-case letters and digits only, as given to the miner with --user.')];
     }
@@ -1585,12 +1760,18 @@
     const options = coins.flatMap((coin) => coin.pools
       .filter((p) => S.pools.has(p.id))
       .map((p) => ({ id: p.id, label: coin.label + ' — ' + schemeLabel(p.scheme) + (coin.state === 'drain' ? ' (mining stopped, payments still running)' : '') })))
-      .concat(extWithMiner().map((p) => ({ id: p.id, label: p.label + ' — ' + (p.kind === 'canary-pool' ? canaryPorts(p, null).map((m) => m.label).join(' · ') : 'PPLNS') })));
+      .concat(extWithMiner().map((p) => ({ id: p.id, label: p.label + ' — ' + (p.kind === 'shear-pool' ? 'by worker name' : extModes(p, null)) })));
     if (!S.lookup.pool || !options.some((o) => o.id === S.lookup.pool)) {
       const remembered = store('xp-lookup-pool');
       S.lookup.pool = options.some((o) => o.id === remembered) ? remembered : (options[0] ? options[0].id : '');
     }
     const coinKeyOf = (poolId) => { const c = coinOfPool(poolId); return c ? c.coin : poolId; };
+    // A Shear pool knows its miners by a worker name, never by an address.
+    const byName = (poolId) => extWithMiner().some((p) => p.id === poolId && p.kind === 'shear-pool');
+    const named = byName(S.lookup.pool);
+    if (!S.lookup.address && named) {
+      S.lookup.address = store('xp-lookup-address-' + S.lookup.pool) || kept('xp-shear-worker-' + S.lookup.pool, SHEAR_WORKER_OK);
+    }
     if (!S.lookup.address) {
       S.lookup.address = store('xp-lookup-address-' + S.lookup.pool) || keptAddress(coinKeyOf(S.lookup.pool));
       if (!S.lookup.address && DEMO && DEMO.demoMiner) {
@@ -1601,11 +1782,12 @@
 
     const select = el('select', { id: 'lookup-pool' },
       options.map((o) => el('option', { value: o.id, selected: o.id === S.lookup.pool }, o.label)));
-    const input = el('input', { id: 'lookup-address', type: 'text', value: S.lookup.address, placeholder: 'Your wallet address', autocomplete: 'off', spellcheck: 'false', maxlength: '512' });
+    const input = el('input', { id: 'lookup-address', type: 'text', value: S.lookup.address, placeholder: named ? 'The name given to the miner with --worker' : 'Your wallet address',
+      autocomplete: 'off', spellcheck: 'false', maxlength: '512' });
     select.addEventListener('change', () => { S.lookup.pool = select.value; S.lookup.address = ''; render(); });
     const form = el('form', { class: 'lookup' },
       el('label', {}, 'Pool', select),
-      el('label', { class: 'grow' }, 'Wallet address', input),
+      el('label', { class: 'grow' }, named ? 'Worker name' : 'Wallet address', input),
       el('button', { type: 'submit', class: 'btn' }, 'Show'));
     form.addEventListener('submit', (event) => {
       event.preventDefault();
@@ -1613,7 +1795,7 @@
       S.lookup.address = input.value.trim();
       store('xp-lookup-pool', S.lookup.pool);
       store('xp-lookup-address-' + S.lookup.pool, S.lookup.address);
-      if (S.lookup.address) keepAddress(coinKeyOf(S.lookup.pool), S.lookup.address);
+      if (S.lookup.address && !byName(S.lookup.pool)) keepAddress(coinKeyOf(S.lookup.pool), S.lookup.address);
       render();
     });
 
@@ -1622,7 +1804,8 @@
       : external ? await extMinerResult(external, S.lookup.address) : await minerResult(S.lookup.pool, S.lookup.address);
     return [el('section', {},
       el('h1', {}, 'My miner'),
-      el('p', { class: 'muted' }, 'Enter the wallet address your miner uses as its username.'),
+      el('p', { class: 'muted' }, named ? 'Enter the worker name your miner was started with (--worker). This pool is never given an address.'
+        : 'Enter the wallet address your miner uses as its username.'),
       options.length ? form : el('p', { class: 'banner' }, 'No pool available.'),
       result)];
   }
@@ -1774,14 +1957,15 @@
           ['stratum[]', 'Stratum addresses: url, tls, and the mode they belong to.'],
           ['connect[]', 'For a coin mined with its own protocol instead of Stratum: address, protocol, miner program.'],
           ['modes[]', 'Each payout mode on its own: hashrate, miners, fee, minimum payout, addresses, and miner_url.'],
-          ['miner_url', 'Address of the figures of one miner; replace {address}.'],
+          ['miner_url', 'Address of the figures of one miner; replace {address}, or {worker} where the pool knows a miner by its worker name.'],
         ])),
       el('section', {},
         el('h2', {}, 'One miner'),
         el('p', { class: 'muted' }, 'The address you mine with is your login, here too: these routes give what the "My miner" page shows.'),
         el('p', {}, route('/api/pools/' + poolId + '/miners/ADDRESS')),
         el('p', { class: 'muted' }, 'Hashrate, workers, balance and totals. Add ', el('code', {}, '/payments'), ', ', el('code', {}, '/performance'), ', ', el('code', {}, '/balancechanges'), ' or ', el('code', {}, '/earnings/daily'), ' for the lists. The pool id is the ', el('code', {}, 'id'), ' of a mode in the coin\'s document.'),
-        beside.map((p) => el('p', {}, route(p.miner + 'ADDRESS'), ' ', el('span', { class: 'muted' }, p.label)))),
+        beside.map((p) => el('p', {}, route(p.miner + (p.kind === 'shear-pool' ? 'WORKER_NAME' : 'ADDRESS')), ' ',
+          el('span', { class: 'muted' }, p.label + (p.kind === 'shear-pool' ? ' (a worker name: this pool is never given an address)' : ''))))),
       el('section', {},
         el('h2', {}, 'Blocks and payments of a pool'),
         el('p', {}, route('/api/pools/' + poolId + '/blocks?page=0&pageSize=20')),

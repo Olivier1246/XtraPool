@@ -829,6 +829,94 @@ pub fn canary_entry(ext: &Value, stats: &Value, ctx: &Context) -> Option<Entry> 
     })
 }
 
+/// Shear, from the document of the pool's front (xtrapool-shear-front), which carries the
+/// figures of the Shear project's own pool server inside it (`shear`). One port; rates in
+/// hashes per second. The pool holds no coins and pays nobody: the chain shares each block
+/// among the recent shares of the whole network (the project calls it DINS) and each miner
+/// claims with its own wallet, so there is no minimum payout to give. A miner is known by a
+/// worker name, never an address. A front whose pool does not answer gives no document.
+pub fn shear_entry(ext: &Value, stats: &Value, ctx: &Context) -> Option<Entry> {
+    let id = key_of(text(ext.get("symbol")))?;
+    if stats.get("up").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let sh = stats.get("shear").filter(|v| v.is_object())?;
+    let mut pool = pool_part(ctx, number(sh.get("hashrate")), whole(sh.get("miners")));
+    pool.insert("workers".into(), json!(whole(sh.get("connections"))));
+    // Times come in milliseconds.
+    let listed = sh.get("recentBlocks").and_then(Value::as_array);
+    let found: Vec<u64> = listed
+        .into_iter()
+        .flatten()
+        .map(|b| whole(b.get("foundAt")) / 1000)
+        .filter(|t| *t > 0)
+        .collect();
+    // The pool lists its 10 latest blocks: when all of them are less than a day old, there
+    // may be more, and no count is given.
+    let full = listed.map_or(0, Vec::len) >= 10;
+    if !(full && found.iter().all(|t| t + 86_400 > ctx.now)) {
+        let n = found.iter().filter(|t| *t + 86_400 > ctx.now).count();
+        pool.insert("blocks_24h".into(), json!(n));
+    }
+    let last = (whole(sh.get("lastFoundAt")) / 1000).max(found.iter().copied().max().unwrap_or(0));
+    if last > 0 {
+        pool.insert("last_block_at".into(), json!(iso(last)));
+    }
+    pool.insert("fee_percent".into(), num(number(stats.get("fee_percent"))));
+    pool.insert("payout_scheme".into(), json!("DINS"));
+    pool.insert("custody".into(), json!(false));
+
+    // The block target is a base-2 logarithm: 2^bits hashes a block, on average.
+    let bits = number(sh.get("bits"));
+    let difficulty = if bits > 0.0 && bits < 64.0 {
+        bits.exp2()
+    } else {
+        0.0
+    };
+    let interval = number(sh.get("targetBlockIntervalMs")) / 1000.0;
+    let block_seconds = if interval > 0.0 {
+        interval
+    } else {
+        number(ext.get("blockSeconds"))
+    };
+    let mut network = Map::new();
+    network.insert(
+        "hashrate".into(),
+        num(if block_seconds > 0.0 {
+            (difficulty / block_seconds).round()
+        } else {
+            0.0
+        }),
+    );
+    network.insert("height".into(), json!(whole(sh.get("height"))));
+    if difficulty > 0.0 {
+        network.insert("difficulty".into(), num(difficulty.round()));
+    }
+    if block_seconds > 0.0 {
+        network.insert("block_time".into(), num(block_seconds));
+    }
+    let port = whole(stats.get("port"));
+    let port = if (1..65_536).contains(&port) {
+        port
+    } else {
+        whole(ext.get("port"))
+    };
+    let connect = json!({ "url": format!("{}:{port}", ctx.host), "protocol": "shear-pool", "miner": "shear-k", "payout_scheme": "DINS" });
+    let algorithm = label(ext.get("algorithm")).unwrap_or_default();
+    let mut doc = beside(ext, ctx, &algorithm, pool, network, connect)?;
+    // Not an address: the worker name the miner was started with.
+    if let Some(path) = site_path(ext.get("miner")) {
+        doc.insert(
+            "miner_url".into(),
+            json!(format!("{}{path}{{worker}}", ctx.homepage)),
+        );
+    }
+    Some(Entry {
+        id,
+        doc: Value::Object(doc),
+    })
+}
+
 // ---------------------------------------------------------------- the list
 
 /// The list of every document, under `/api/v1/pools`.
@@ -1216,6 +1304,67 @@ mod tests {
                 .collect(),
         );
         let doc = canary_entry(&ext, &busy, &ctx(NOW)).unwrap().doc;
+        assert!(doc["pool"].get("blocks_24h").is_none());
+        assert_eq!(doc["pool"]["last_block_at"], iso(NOW));
+    }
+
+    #[test]
+    fn shear_gets_one_document_and_no_payout() {
+        let ext = json!({ "id": "shear", "kind": "shear-pool", "label": "Shear", "symbol": "SHE", "algorithm": "ShearHash v3 (RandomX)",
+            "stats": "/shear/stats", "miner": "/shear/miner/", "port": 3346, "blockSeconds": 90 });
+        let stats = json!({ "pool": "xtrapool-shear", "version": "0.1.0", "network": "mainnet", "port": 3346, "fee_percent": 0.5,
+            "proxy_protocol": false, "front_connections": 7, "up": true,
+            "shear": { "ok": true, "miners": 3, "connections": 7, "hashrate": 1500.5, "accepted": 40, "stale": 1, "refused": 0, "blocks": 2,
+                "since": (NOW - 100_000) * 1000, "lastFoundAt": (NOW - 300) * 1000, "book": "shear-mainnet-q1", "height": 5600,
+                "bits": 23.0, "shareBits": 16, "targetBlockIntervalMs": 90_000, "nodesOnline": 1,
+                "recentBlocks": [
+                    { "id": "aa", "height": 5598, "foundAt": (NOW - 300) * 1000, "foundInMs": 60_000, "status": "pending" },
+                    { "id": "bb", "height": 4000, "foundAt": (NOW - 90_000) * 1000, "foundInMs": 60_000, "status": "confirmed" }
+                ] } });
+        let entry = shear_entry(&ext, &stats, &ctx(NOW)).unwrap();
+        let doc = &entry.doc;
+        assert_eq!(entry.id, "she");
+        assert_eq!(doc["coin"], "SHE");
+        assert_eq!(doc["algorithm"], "ShearHash v3 (RandomX)");
+        assert_eq!(doc["pool"]["hashrate"], 1500.5);
+        assert!(doc["pool"].get("hashrate_unit").is_none());
+        assert_eq!(doc["pool"]["miners"], 3);
+        assert_eq!(doc["pool"]["workers"], 7);
+        assert_eq!(doc["pool"]["blocks_24h"], 1);
+        assert_eq!(doc["pool"]["last_block_at"], iso(NOW - 300));
+        assert_eq!(doc["pool"]["fee_percent"], 0.5);
+        assert_eq!(doc["pool"]["payout_scheme"], "DINS");
+        assert_eq!(doc["pool"]["custody"], false);
+        assert!(doc["pool"].get("min_payout").is_none());
+        // 2^23 hashes a block, one block every 90 seconds.
+        assert_eq!(doc["network"]["difficulty"], 8_388_608);
+        assert_eq!(doc["network"]["hashrate"], 93_207);
+        assert_eq!(doc["network"]["height"], 5600);
+        assert_eq!(doc["network"]["block_time"], 90);
+        assert_eq!(doc["connect"].as_array().unwrap().len(), 1);
+        assert_eq!(doc["connect"][0]["url"], "xtrapool.net:3346");
+        assert_eq!(doc["connect"][0]["miner"], "shear-k");
+        // A worker name, not an address.
+        assert_eq!(
+            doc["miner_url"],
+            "https://xtrapool.net/shear/miner/{worker}"
+        );
+
+        // The front answers but its pool does not: no document, the coin is not listed.
+        let mut away = stats.clone();
+        away["up"] = json!(false);
+        away["shear"] = Value::Null;
+        assert!(shear_entry(&ext, &away, &ctx(NOW)).is_none());
+
+        // Ten blocks listed, all of today: there may be more, so no count is claimed.
+        let mut busy = stats.clone();
+        busy["shear"]["recentBlocks"] = Value::Array(
+            (0..10u64)
+                .map(|i| json!({ "status": "confirmed", "foundAt": (NOW - 60 * i) * 1000 }))
+                .collect(),
+        );
+        busy["shear"]["lastFoundAt"] = json!(NOW * 1000);
+        let doc = shear_entry(&ext, &busy, &ctx(NOW)).unwrap().doc;
         assert!(doc["pool"].get("blocks_24h").is_none());
         assert_eq!(doc["pool"]["last_block_at"], iso(NOW));
     }

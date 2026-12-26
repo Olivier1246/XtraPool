@@ -12,7 +12,8 @@
 # Pools that run beside Miningcore are relayed and listed on the website by this script too:
 # Lataris where its pool program runs on this machine, FIZZY where --fizzy-upstream was given
 # (its pool runs on a machine of the local network: installation/fizzy/), Canary where
-# --canary-upstream was given (likewise: installation/canary/).
+# --canary-upstream was given (likewise: installation/canary/), Shear where --shear-upstream
+# was given (likewise: installation/shear/).
 #
 # Usage (as root, from a copy of the repository):
 #   sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168.1.0/24
@@ -52,6 +53,10 @@ CANARY_UPSTREAM=""
 CANARY_STATS_PORT=""
 CANARY_MAX_PER_ADDRESS=""
 NO_CANARY=0
+SHEAR_UPSTREAM=""
+SHEAR_STATS_PORT=""
+SHEAR_MAX_PER_ADDRESS=""
+NO_SHEAR=0
 # XtraPool's own copy of the NINJAK1DD fork: its "xtrapool" branch starts from the fork's
 # v0.4.0-rc.3 and carries the pool's additions (hash algorithms). Each version is a branch
 # named xtrapool-N that is never moved once published.
@@ -129,6 +134,19 @@ Usage: install.sh --host NAME [options]     first installation
                        (default 64: one per mining computer)
   --no-canary          Close the Canary miners' ports, remove the relays and forget
                        --canary-upstream. The firewall rules are left to remove by hand
+  --shear-upstream IP  Open the Shear miners' port on this machine (the pool's own port
+                       number, 3346 unless changed there) and list Shear on the website.
+                       IP is the machine that runs the Shear node and pool
+                       (installation/shear/install-pool.sh), reached through the tunnel.
+                       The miners' port is served by xtrapool-relay, not by nginx. Kept in
+                       /etc/xtrapool/shear.env: later runs need no option
+  --shear-stats-port PORT
+                       Port of the pool's read-only figures on that machine (default 8658)
+  --shear-max-per-address N
+                       Connections one miner address may hold open at the same time
+                       (default 64: one per mining computer, two for a moment at each new job)
+  --no-shear           Close the Shear miners' port, remove the relays and forget
+                       --shear-upstream. The firewall rule is left to remove by hand
   -h, --help           This help
 
 The administrator password is asked on the terminal (12 characters minimum), or read
@@ -164,6 +182,10 @@ while [ $# -gt 0 ]; do
         --canary-stats-port) CANARY_STATS_PORT="${2:-}"; shift 2 ;;
         --canary-max-per-address) CANARY_MAX_PER_ADDRESS="${2:-}"; shift 2 ;;
         --no-canary)    NO_CANARY=1; shift ;;
+        --shear-upstream) SHEAR_UPSTREAM="${2:-}"; shift 2 ;;
+        --shear-stats-port) SHEAR_STATS_PORT="${2:-}"; shift 2 ;;
+        --shear-max-per-address) SHEAR_MAX_PER_ADDRESS="${2:-}"; shift 2 ;;
+        --no-shear)     NO_SHEAR=1; shift ;;
         -h|--help)      usage; exit 0 ;;
         *)              usage >&2; die "option inconnue : $1" ;;
     esac
@@ -208,6 +230,18 @@ if [ -n "$CANARY_STATS_PORT" ]; then
 fi
 if [ -n "$CANARY_MAX_PER_ADDRESS" ]; then
     [[ "$CANARY_MAX_PER_ADDRESS" =~ ^[0-9]{1,4}$ ]] && [ "$CANARY_MAX_PER_ADDRESS" -ge 1 ] || die "--canary-max-per-address : un nombre de 1 à 9999."
+fi
+if [ -n "$SHEAR_UPSTREAM" ]; then
+    [ "$NO_SHEAR" -eq 0 ] || die "--shear-upstream et --no-shear ne vont pas ensemble."
+    [[ "$SHEAR_UPSTREAM" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "--shear-upstream : une adresse IPv4, sans port, par exemple 192.168.0.47."
+    case "$SHEAR_UPSTREAM" in 127.*|0.*) die "--shear-upstream : l'adresse de la machine de la pool sur le réseau local, pas $SHEAR_UPSTREAM." ;; esac
+fi
+if [ -n "$SHEAR_STATS_PORT" ]; then
+    [[ "$SHEAR_STATS_PORT" =~ ^[0-9]{4,5}$ ]] && [ "$SHEAR_STATS_PORT" -ge 1024 ] && [ "$SHEAR_STATS_PORT" -le 65535 ] \
+        || die "--shear-stats-port : un numéro de port entre 1024 et 65535."
+fi
+if [ -n "$SHEAR_MAX_PER_ADDRESS" ]; then
+    [[ "$SHEAR_MAX_PER_ADDRESS" =~ ^[0-9]{1,4}$ ]] && [ "$SHEAR_MAX_PER_ADDRESS" -ge 1 ] || die "--shear-max-per-address : un nombre de 1 à 9999."
 fi
 if [ -n "$FIZZY_PORT" ]; then
     [[ "$FIZZY_PORT" =~ ^[0-9]{4,5}$ ]] && [ "$FIZZY_PORT" -ge 1024 ] && [ "$FIZZY_PORT" -le 65535 ] \
@@ -1111,11 +1145,40 @@ else
     fi
 fi
 
+# Shear, served by the Shear project's own pool server on a machine of the local network
+# (installation/shear/): nothing is done for it unless --shear-upstream was given, now or
+# at an earlier run.
+SHEAR_ENV=/etc/xtrapool/shear.env
+SHEAR_SITE="$LOCATIONS/shear.conf"
+SHEAR_UNIT=/etc/systemd/system/xtrapool-relay-shear.service
+SHEAR_KEPT_PORT=""
+WANT_SHEAR=0
+SHEAR_NO_SITE=0       # set where nginx cannot take the relays of the site: the miners are served all the same
+if [ "$NO_SHEAR" -eq 1 ]; then
+    rm -f "$SHEAR_ENV"
+    info "Shear : non servie (--no-shear)"
+else
+    if [ -r "$SHEAR_ENV" ]; then
+        [ -n "$SHEAR_UPSTREAM" ] || SHEAR_UPSTREAM="$(sed -n 's/^SHEAR_UPSTREAM=\([0-9.]\{7,15\}\)[[:space:]]*$/\1/p' "$SHEAR_ENV" | tail -n 1)"
+        [ -n "$SHEAR_STATS_PORT" ] || SHEAR_STATS_PORT="$(sed -n 's/^SHEAR_STATS_PORT=\([0-9]\{4,5\}\)[[:space:]]*$/\1/p' "$SHEAR_ENV" | tail -n 1)"
+        [ -n "$SHEAR_MAX_PER_ADDRESS" ] || SHEAR_MAX_PER_ADDRESS="$(sed -n 's/^SHEAR_MAX_PER_ADDRESS=\([0-9]\{1,4\}\)[[:space:]]*$/\1/p' "$SHEAR_ENV" | tail -n 1)"
+        # What the pool said at the last run that reached it.
+        SHEAR_KEPT_PORT="$(sed -n 's/^SHEAR_PORT=\([0-9]\{4,5\}\)[[:space:]]*$/\1/p' "$SHEAR_ENV" | tail -n 1)"
+    fi
+    [ -n "$SHEAR_STATS_PORT" ] || SHEAR_STATS_PORT=8658
+    [ -n "$SHEAR_MAX_PER_ADDRESS" ] || SHEAR_MAX_PER_ADDRESS=64
+    if [ -z "$SHEAR_UPSTREAM" ]; then
+        info "Shear : --shear-upstream jamais donné sur cette machine ; rien à faire"
+    else
+        WANT_SHEAR=1
+    fi
+fi
+
 # The one line that makes xtrapool.conf read the files of $LOCATIONS. A configuration
 # written before this version does not have it: it is added once, the previous file is
 # kept beside it, and put back if nginx refuses the result.
 WANT_API=$((1 - NO_PUBLIC_API))
-if { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_API" -eq 1 ]; } && ! grep -qF "$INCLUDE_LINE" "$SITE"; then
+if { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_SHEAR" -eq 1 ] || [ "$WANT_API" -eq 1 ]; } && ! grep -qF "$INCLUDE_LINE" "$SITE"; then
     cp -p "$SITE" "$SITE.before-lataris"
     if XP_INCLUDE="$INCLUDE_LINE" python3 - "$SITE" <<'PY'
 import os, sys
@@ -1139,6 +1202,7 @@ PY
             WANT_LATARIS=0
             WANT_FIZZY=0
             CANARY_NO_SITE=1
+            SHEAR_NO_SITE=1
             WANT_API=0
         fi
     else
@@ -1147,15 +1211,17 @@ PY
         WANT_LATARIS=0
         WANT_FIZZY=0
         CANARY_NO_SITE=1
+        SHEAR_NO_SITE=1
         WANT_API=0
     fi
 fi
 
-if [ ! -s "$PUBLIC_HEADERS" ] && { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_API" -eq 1 ]; }; then
+if [ ! -s "$PUBLIC_HEADERS" ] && { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_SHEAR" -eq 1 ] || [ "$WANT_API" -eq 1 ]; }; then
     info "ATTENTION : $PUBLIC_HEADERS absent ; Lataris et FIZZY non affichées, API publique non servie."
     WANT_LATARIS=0
     WANT_FIZZY=0
     CANARY_NO_SITE=1
+    SHEAR_NO_SITE=1
     WANT_API=0
 fi
 if [ "$WANT_LATARIS" -eq 1 ]; then
@@ -1641,6 +1707,220 @@ else
     [ "$NO_CANARY" -eq 0 ] || info "Canary : les règles du pare-feu, s'il y en a, restent à retirer (ufw status numbered, puis ufw delete NUMÉRO)"
 fi
 
+# Shear: the miners' port (xtrapool-relay), the relays of the site, the entry of the website.
+# The pool's front says itself which port it serves (its read-only figures, through the
+# tunnel): nothing of that is typed twice. Without an answer, the port of the last run that
+# got one is kept; with none, nothing is served. The Shear pool reads no PROXY line.
+SHEAR_RELAY_BIN=/usr/local/bin/xtrapool-relay
+shear_list() {      # $1: miners' port; leaves Shear's entry for external.json
+    XP_PORT="$1" python3 - "$EXT_PARTS/4-shear.json" <<'PY'
+import json, os, sys
+pool = {
+    "id": "shear", "kind": "shear-pool", "label": "Shear", "symbol": "SHE",
+    "algorithm": "ShearHash v3 (RandomX)",
+    # The front's own document (the pool's figures inside it), and one worker name.
+    "stats": "/shear/stats", "miner": "/shear/miner/",
+    # The miners' port on this machine: the pool's own number. One port: the chain itself
+    # shares every block among all the shares of the network.
+    "port": int(os.environ["XP_PORT"]),
+    # Shear aims at one block every 90 seconds.
+    "blockSeconds": 90,
+    "minerUrl": "https://github.com/r45ku1/SHEAR/releases",
+}
+with open(sys.argv[1], "w") as out:
+    json.dump(pool, out)
+PY
+}
+shear_off() {       # the miners' port closes, the relay of the site goes
+    if [ "$HAVE_SYSTEMD" -eq 1 ] && [ -e "$SHEAR_UNIT" ]; then
+        systemctl disable --now --quiet xtrapool-relay-shear 2>/dev/null || true
+    fi
+    for file in "$SHEAR_UNIT" "$SHEAR_SITE"; do
+        if [ -e "$file" ]; then rm -f "$file"; info "Shear : retiré $file"; fi
+    done
+    [ "$HAVE_SYSTEMD" -eq 0 ] || systemctl daemon-reload
+}
+if [ "$WANT_SHEAR" -eq 1 ]; then
+    say "Shear (pool sur $SHEAR_UPSTREAM)"
+    SHEAR_ANSWER="$(curl -s -m 5 "http://$SHEAR_UPSTREAM:$SHEAR_STATS_PORT/pool/stats" 2>/dev/null || true)"
+    SHEAR_SAID="$(printf '%s' "$SHEAR_ANSWER" | python3 -c '
+import json, sys
+try:
+    s = json.load(sys.stdin)
+    assert s["pool"] == "xtrapool-shear"
+    port = s["port"]
+    assert isinstance(port, int) and 1024 <= port <= 65535
+    assert s["proxy_protocol"] is False
+    fee = s["fee_percent"]
+    assert fee in (0, 0.5, 1, 1.5, 2)
+    version = s["version"]
+    assert isinstance(version, str) and version.replace(".", "").isalnum() and len(version) <= 16
+    network = s["network"] if isinstance(s["network"], str) and s["network"].isalnum() else "-"
+    print(port, fee, network, version, 1 if s["up"] is True else 0)
+except Exception:
+    pass
+' 2>/dev/null || true)"
+    SHEAR_NOTE=""
+    if [ -n "$SHEAR_SAID" ]; then
+        read -r SHEAR_PORT SHEAR_FEE SHEAR_NETWORK SHEAR_VERSION SHEAR_UP <<< "$SHEAR_SAID"
+        info "Shear : la machine $SHEAR_UPSTREAM répond (relais local xtrapool-shear $SHEAR_VERSION, réseau $SHEAR_NETWORK) : port des mineurs $SHEAR_PORT, frais $SHEAR_FEE %"
+        [ "$SHEAR_UP" -eq 1 ] || info "ATTENTION : Shear : le relais local de la pool répond, mais la pool elle-même ne lui répond pas (elle reprend la chaîne à chaque démarrage ; là-bas : shearctl status)."
+        [ "$SHEAR_NETWORK" = mainnet ] || [ "$SHEAR_UP" -eq 0 ] || info "ATTENTION : Shear : cette pool n'est pas sur le réseau principal ($SHEAR_NETWORK)."
+    elif [ -n "$SHEAR_KEPT_PORT" ]; then
+        SHEAR_PORT="$SHEAR_KEPT_PORT"
+        SHEAR_NOTE="unreachable"
+        info "ATTENTION : Shear : la pool $SHEAR_UPSTREAM:$SHEAR_STATS_PORT ne répond pas depuis cette machine ;"
+        info "            le port du dernier passage est gardé ($SHEAR_PORT)."
+    else
+        WANT_SHEAR=0
+        info "ATTENTION : Shear : la pool $SHEAR_UPSTREAM:$SHEAR_STATS_PORT ne répond pas depuis cette machine ; rien n'est servi."
+        info "            Vérifier les couples « $SHEAR_UPSTREAM . PORT » dans la liste de la passerelle (port des"
+        info "            mineurs et $SHEAR_STATS_PORT), le pare-feu de la machine de la pool, et le service shear-front ;"
+        info "            puis relancer ce script (l'adresse est notée : plus besoin de l'option)."
+        install -d -m 0755 -o root -g root /etc/xtrapool
+        printf '# Written by install.sh (--shear-upstream). No secret here.\nSHEAR_UPSTREAM=%s\nSHEAR_STATS_PORT=%s\nSHEAR_MAX_PER_ADDRESS=%s\n' \
+            "$SHEAR_UPSTREAM" "$SHEAR_STATS_PORT" "$SHEAR_MAX_PER_ADDRESS" > "$SHEAR_ENV"
+        chmod 0644 "$SHEAR_ENV"
+    fi
+fi
+if [ "$WANT_SHEAR" -eq 1 ]; then
+    # First time on this machine: a miners' port already taken by another program than the
+    # relay, and nothing is done. Later runs leave that to the service, whose journal says it.
+    if [ ! -e "$SHEAR_UNIT" ] && command -v ss >/dev/null && [ -n "$(ss -H -ltnp "sport = :$SHEAR_PORT" 2>/dev/null | grep -v '"xtrapool-relay"')" ]; then
+        WANT_SHEAR=0
+        info "ATTENTION : Shear : port $SHEAR_PORT déjà utilisé sur cette machine par un autre programme (ss -ltnp) ; rien n'est fait."
+        info "            Changer le port de la pool (install-pool.sh --port), puis relancer ce script."
+    elif ! command -v cargo >/dev/null; then
+        WANT_SHEAR=0
+        info "ATTENTION : Shear : cargo absent (installation faite avec --binary) : xtrapool-relay ne peut pas être compilé ; rien n'est servi."
+    elif ! (cd "$REPO/xtrapool-relay" && cargo build --release --locked --quiet); then
+        WANT_SHEAR=0
+        info "ATTENTION : Shear : compilation de xtrapool-relay en échec ; rien n'est servi."
+    fi
+fi
+if [ "$WANT_SHEAR" -eq 1 ]; then
+    if cmp -s "$REPO/xtrapool-relay/target/release/xtrapool-relay" "$SHEAR_RELAY_BIN"; then
+        info "Shear : déjà à jour : $SHEAR_RELAY_BIN"
+    else
+        install -m 0755 -o root -g root "$REPO/xtrapool-relay/target/release/xtrapool-relay" "$SHEAR_RELAY_BIN.new"
+        mv -f "$SHEAR_RELAY_BIN.new" "$SHEAR_RELAY_BIN"
+        info "Shear : installé : $SHEAR_RELAY_BIN"
+    fi
+    id xtrapool-relay >/dev/null 2>&1 || { useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin xtrapool-relay; info "compte xtrapool-relay créé"; }
+    # One socket serves IPv4 and IPv6 where this machine has IPv6 and lets it (the default).
+    SHEAR_LISTEN="0.0.0.0"
+    if [ -s /proc/net/if_inet6 ] && [ "$(cat /proc/sys/net/ipv6/bindv6only 2>/dev/null || echo 1)" = 0 ]; then SHEAR_LISTEN="[::]"; fi
+    # The project's miner asks for each job on a new connection (one a minute at least, one
+    # more at each new block), and closes the one before once it has it: the count of new
+    # connections a minute follows the count of connections held.
+    SHEAR_NEW_PER_MINUTE=$((SHEAR_MAX_PER_ADDRESS * 4))
+    [ "$SHEAR_NEW_PER_MINUTE" -ge 120 ] || SHEAR_NEW_PER_MINUTE=120
+    SHEAR_OPTIONS="--route $SHEAR_LISTEN:$SHEAR_PORT=$SHEAR_UPSTREAM:$SHEAR_PORT --max-per-address $SHEAR_MAX_PER_ADDRESS --new-per-minute $SHEAR_NEW_PER_MINUTE"
+    # shellcheck disable=SC2086
+    "$SHEAR_RELAY_BIN" --check $SHEAR_OPTIONS >/dev/null || die "Shear : options du relais refusées par xtrapool-relay : $SHEAR_OPTIONS"
+    install -d -m 0755 -o root -g root /etc/xtrapool
+    {
+        printf '# Written by install.sh (--shear-upstream, --shear-stats-port, --shear-max-per-address). No secret here.\n'
+        printf 'SHEAR_UPSTREAM=%s\nSHEAR_STATS_PORT=%s\nSHEAR_MAX_PER_ADDRESS=%s\n' "$SHEAR_UPSTREAM" "$SHEAR_STATS_PORT" "$SHEAR_MAX_PER_ADDRESS"
+        printf '# What the pool itself said at the last run that reached it: the port of its miners.\n'
+        printf 'SHEAR_PORT=%s\n' "$SHEAR_PORT"
+        printf '# Read by xtrapool-relay-shear.service.\n'
+        printf 'SHEAR_RELAY_OPTIONS="%s"\n' "$SHEAR_OPTIONS"
+    } > "$SHEAR_ENV.tmp"
+    chmod 0644 "$SHEAR_ENV.tmp"; mv -f "$SHEAR_ENV.tmp" "$SHEAR_ENV"
+    install -m 0644 -o root -g root "$HERE/systemd/xtrapool-relay-shear.service" "$SHEAR_UNIT"
+    if [ "$HAVE_SYSTEMD" -eq 1 ]; then
+        systemctl daemon-reload
+        systemctl enable --quiet xtrapool-relay-shear
+        systemctl restart xtrapool-relay-shear || true
+        sleep 1
+        if systemctl is-active --quiet xtrapool-relay-shear; then
+            info "Shear : service xtrapool-relay-shear démarré : port $SHEAR_PORT relayé vers $SHEAR_UPSTREAM, $SHEAR_MAX_PER_ADDRESS connexions au plus par adresse"
+        else
+            info "ATTENTION : Shear : le service xtrapool-relay-shear ne démarre pas. Dernières lignes de son journal :"
+            journalctl -u xtrapool-relay-shear -n 10 --no-pager 2>&1 | sed 's/^/      /'
+        fi
+    else
+        info "Shear : systemd inactif : relais des mineurs non démarré ($SHEAR_UNIT)"
+    fi
+
+    # The relay of the site, kept only if nginx accepts it.
+    install -d -m 0755 -o root -g root "$LOCATIONS"
+    if [ "$SHEAR_NO_SITE" -eq 1 ]; then
+        rm -f "$SHEAR_SITE"
+        info "ATTENTION : Shear : les mineurs sont servis, mais le site n'affiche pas Shear (voir plus haut, nginx)."
+    else
+    [ ! -e "$SHEAR_SITE" ] || cp -p "$SHEAR_SITE" "$SHEAR_SITE.previous~"
+    XP_UPSTREAM="$SHEAR_UPSTREAM:$SHEAR_STATS_PORT" python3 - "$HERE/nginx/locations/shear.conf" "$SHEAR_SITE" <<'PY'
+import os, sys
+site = open(sys.argv[1]).read()
+assert site.count("http://192.0.2.1:8658") == 2, "upstream lines of locations/shear.conf"
+with open(sys.argv[2], "w") as out:
+    out.write(site.replace("http://192.0.2.1:8658", "http://%s" % os.environ["XP_UPSTREAM"]))
+os.chmod(sys.argv[2], 0o644)
+PY
+    if nginx -t 2>/tmp/xtrapool-nginx-test.log; then
+        rm -f "$SHEAR_SITE.previous~"
+        shear_list "$SHEAR_PORT"
+        info "Shear : affichée sur le site (/shear/stats, /shear/miner/NOM)"
+    else
+        cat /tmp/xtrapool-nginx-test.log >&2
+        fizzy_restore "$SHEAR_SITE"
+        if [ -e "$SHEAR_SITE" ]; then
+            shear_list "$SHEAR_PORT"
+            info "ATTENTION : nginx refuse le nouveau relais du site pour Shear ; celui d'avant est remis."
+        else
+            info "ATTENTION : nginx refuse le relais du site pour Shear ; il est retiré. Les mineurs sont servis, le site n'affiche pas Shear."
+        fi
+    fi
+    fi
+    # The firewall of this machine refuses what is not opened. Opening a TCP port changes
+    # nothing for the other services; an existing rule is left as it is.
+    if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+        if ufw allow "$SHEAR_PORT/tcp" comment 'XtraPool Shear' >/dev/null 2>&1; then
+            info "Shear : port $SHEAR_PORT/tcp ouvert dans ufw"
+        else
+            info "ATTENTION : ufw a refusé la règle ; à passer à la main : ufw allow $SHEAR_PORT/tcp comment 'XtraPool Shear'"
+        fi
+    else
+        info "Shear : ufw absent ou inactif ; si un autre pare-feu protège cette machine, y ouvrir le port $SHEAR_PORT (tcp)"
+    fi
+    # One miner's first line, through the relay of this machine, the tunnel and the gateway,
+    # to the pool: the whole path a miner takes from here on. The pool answers with a job, or
+    # says it is still syncing; it counts the name as a machine seen once.
+    if [ "$SHEAR_NOTE" != unreachable ]; then
+        if command -v ss >/dev/null && [ -z "$(ss -H -ltn "sport = :$SHEAR_PORT" 2>/dev/null)" ]; then
+            [ "$HAVE_SYSTEMD" -eq 0 ] || info "ATTENTION : Shear : port $SHEAR_PORT : rien n'écoute sur cette machine ; mineurs non servis."
+        else
+            SHEAR_FIRST="$(python3 - "$SHEAR_PORT" <<'PY' 2>/dev/null || true
+import socket, sys
+with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5) as s:
+    s.settimeout(8)
+    s.sendall(b'{"worker":"xtrapool-check"}\n')
+    answer = b""
+    while b"\n" not in answer and len(answer) < 65536:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        answer += chunk
+line = answer.split(b"\n")[0]
+print("job" if line.startswith(b'{"ok":true') else "syncing" if b"pool_syncing" in line else "other" if line else "")
+PY
+)"
+            case "$SHEAR_FIRST" in
+                job)     info "Shear : port $SHEAR_PORT : la pool donne du travail à un mineur par le relais" ;;
+                syncing) info "Shear : port $SHEAR_PORT : la pool répond par le relais, mais elle rattrape encore son nœud (« pool_syncing »)" ;;
+                other)   info "ATTENTION : Shear : port $SHEAR_PORT : réponse inattendue de la pool par le relais (shearctl log pool, là-bas)." ;;
+                *)       info "ATTENTION : Shear : port $SHEAR_PORT : pas de réponse de la pool par le relais (journalctl -u xtrapool-relay-shear)."
+                         info "            Vérifier le couple « $SHEAR_UPSTREAM . $SHEAR_PORT » dans la liste de la passerelle." ;;
+            esac
+        fi
+    fi
+else
+    shear_off
+    [ "$NO_SHEAR" -eq 0 ] || info "Shear : la règle du pare-feu, s'il y en a une, reste à retirer (ufw status numbered, puis ufw delete NUMÉRO)"
+fi
+
 # One list for the website, from the pools that ended up served; empty where there is none.
 python3 - /var/www/xtrapool/external.json "$EXT_PARTS" <<'PY'
 import json, os, sys
@@ -1679,12 +1959,16 @@ install -d -m 0755 -o root -g root /etc/xtrapool
 XP_LTR_STATS="$([ "$WANT_LATARIS" -eq 1 ] && echo "${LTR_STATS_PORT:-}" || true)" \
 XP_FIZZY="$([ "$WANT_FIZZY" -eq 1 ] && echo "${FIZZY_UPSTREAM:-}" || true)" \
 XP_CANARY="$([ "$WANT_CANARY" -eq 1 ] && [ -e "$CANARY_SITE" ] && echo "$CANARY_UPSTREAM:$CANARY_STATS_PORT" || true)" \
+XP_SHEAR="$([ "$WANT_SHEAR" -eq 1 ] && [ -e "$SHEAR_SITE" ] && echo "$SHEAR_UPSTREAM:$SHEAR_STATS_PORT" || true)" \
 python3 - "$API_SETTINGS" <<'PY'
 import json, os, sys
 sources = {}
 ltr, fizzy, canary = os.environ["XP_LTR_STATS"], os.environ["XP_FIZZY"], os.environ["XP_CANARY"]
+shear = os.environ["XP_SHEAR"]
 if canary:
     sources["/canary/stats"] = {"url": "http://%s/pool/stats" % canary}
+if shear:
+    sources["/shear/stats"] = {"url": "http://%s/pool/stats" % shear}
 if ltr:
     # ltr-pool only answers to the name "localhost".
     sources["/lataris/stats"] = {"url": "http://127.0.0.1:%s/stats" % ltr, "host": "localhost"}

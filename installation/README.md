@@ -269,6 +269,25 @@ Canary est servie par la pool écrite pour XtraPool (`xtrapool-canary`), qui tou
 
 Essais du 24/12/2026 (laboratoire, cette partie du script jouée seule par `outils-labo/fzy_install_part.sh --canary-upstream`, la pool sur une chaîne privée dans un espace réseau séparé, `outils-labo/canary_lab_up.sh`) : `Installer_Canary.md`, « Essais du serveur de la pool ». **Non essayé : le script entier, systemd, `ufw` actif, IPv6, le serveur d'Olivier, Caddy devant nginx.**
 
+### Shear : relais des mineurs (xtrapool-relay) et affichage sur le site (26/12/2026)
+
+Shear est servie par le serveur de pool du projet Shear lui-même, qui tourne avec son nœud sur une machine du réseau local (`Installer_Shear.md`). Cette pool ne détient aucun fonds et ne paie personne : la chaîne répartit chaque bloc entre les parts récentes de tout le réseau, et chaque mineur réclame avec son propre portefeuille. Un seul port de mineurs, tenu ici par `xtrapool-relay`.
+
+| Lancement | Ce que fait le script |
+| --- | --- |
+| `--shear-upstream IP` (la machine de la pool), une fois | 1. Lit `http://IP:8658/pool/stats` par le tunnel : le relais local de la pool (`xtrapool-shear-front`) dit son port de mineurs, ses frais et son réseau. 2. Compile et installe `xtrapool-relay`, compte `xtrapool-relay`, unité `xtrapool-relay-shear.service`, réglages dans `/etc/xtrapool/shear.env`. 3. Pose `/etc/nginx/xtrapool-locations/shear.conf` (`/shear/stats`, `/shear/miner/NOM`, lecture seule), gardé si `nginx -t` l'accepte. 4. Ajoute Shear à `external.json` et à `/etc/xtrapool/api.json`. 5. Si `ufw` est actif : ouvre le port des mineurs. 6. Envoie la première ligne d'un mineur à la pool par le relais et dit ce qu'elle répond |
+| Sans option, ensuite | Refait la même chose : le port est relu auprès de la pool à chaque passage |
+| Pool injoignable | Premier passage : rien n'est servi, l'adresse est notée. Ensuite : le port du dernier passage est gardé |
+| `--shear-stats-port PORT`, `--shear-max-per-address N` | Port des chiffres de la pool (8658) ; connexions par adresse de mineur (64). Le nombre de nouvelles connexions par minute et par adresse est quatre fois ce chiffre, 120 au moins : le mineur du projet demande chaque travail sur une connexion neuve |
+| `--no-shear` | Arrête et retire le service, le relais du site, `shear.env` et l'entrée de `external.json`. La règle `ufw` reste à retirer à la main |
+| Jamais d'option `--shear-upstream` sur la machine | Rien |
+
+- Le port des mineurs sur ce serveur est celui de la pool (3346 par défaut) : il se change sur la machine de la pool, puis ce script est relancé.
+- Le contrôle de fin se présente à la pool sous le nom de machine `xtrapool-check` : elle le compte comme une machine vue une fois.
+- Pas de ligne PROXY : la pool de Shear ne la lit pas.
+
+Essais du 26/12/2026 (laboratoire, cette partie du script jouée seule par `outils-labo/api_install_part.sh --shear-upstream`, la pool installée par `shear/install-pool.sh` sur une chaîne privée dans un espace réseau séparé, `outils-labo/shear_lab_up.sh`) : `Installer_Shear.md`, « Essais ». **Non essayé : le script entier, systemd, `ufw` actif, IPv6, le serveur d'Olivier, Caddy devant nginx.**
+
 ### API publique : service xtrapool-api et lecture depuis d'autres sites (21/12/2026)
 
 À chaque passage, sauf avec `--no-public-api`, le script :
@@ -634,6 +653,11 @@ La configuration nginx traite ce point : une seule copie de `/api/pools` pour to
 | `canary/install-node.sh`, `canary/install-wallet.sh`, `canary/install-pool.sh`, `canary/pool/`, `canary/labo/` | Pour la machine du nœud Canary, pas pour ce serveur : `Installer_Canary.md` |
 | `../outils-labo/canary_lab_up.sh` | Laboratoire Canary côté serveur : la pool dans un espace réseau séparé, nginx, le relais, des mineurs |
 | `../outils-labo/ui_canary_check.py` | Les pages Canary du site dans Chrome |
+| `nginx/locations/shear.conf` | Relais de `/shear/stats` et `/shear/miner/` ; posé seulement avec `--shear-upstream` |
+| `systemd/xtrapool-relay-shear.service` | Unité du relais des mineurs Shear (`../xtrapool-relay/`) |
+| `shear/install-node.sh`, `shear/install-pool.sh`, `shear/front/`, `shear/labo/` | Pour la machine du nœud Shear, pas pour ce serveur : `Installer_Shear.md` |
+| `../outils-labo/shear_lab_up.sh` | Laboratoire Shear côté serveur : la pool dans un espace réseau séparé, nginx, le relais, un mineur |
+| `../outils-labo/ui_shear_check.py` | Les pages Shear du site dans Chrome |
 | `fizzy/install-node.sh`, `fizzy/install-wallet.sh`, `fizzy/install-pool.sh` | Pour la machine du nœud FIZZY, pas pour ce serveur : `Installer_Fizzy.md` |
 | `../outils-labo/fzy_lab_up.sh`, `../outils-labo/fzy_install_part.sh` | Laboratoire FIZZY : chaîne privée, pool et relais ; partie FIZZY de `install.sh` jouée seule |
 | `../outils-labo/ui_fizzy_check.py` | Les pages FIZZY du site dans Chrome |

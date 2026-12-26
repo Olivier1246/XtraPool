@@ -46,4 +46,5 @@ Ce n'est pas le PROXY protocol de nginx (écarté lui aussi) : seulement cette l
 | `src/main.rs` | Options, écoute, relais, journal |
 | `src/limits.rs` | Qui peut ouvrir une connexion de plus |
 | `src/tests.rs` | Les essais ci-dessus |
-| `../installation/systemd/xtrapool-relay-canary.service` | L'unité |
+| `../installation/systemd/xtrapool-relay-canary.service` | L'unité, pour Canary |
+| `../installation/systemd/xtrapool-relay-shear.service` | L'unité, pour Shear (26/12/2026) : une route, sans `,proxy`, et `--new-per-minute` relevé (`installation/README.md`, « Shear ») |
