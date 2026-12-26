@@ -107,7 +107,7 @@ shearctl log
 
 - Le nœud écrit une ligne par minute : `height N, peers N, waiting transactions N`.
 - `peers` doit dépasser 0. La hauteur doit rejoindre celle de l'explorateur du projet, `https://explorer.shear.digital`.
-- Durée de la première synchronisation : **non mesurée**.
+- Durée de la première synchronisation : environ 2 heures pour 5 900 blocs, à 40 à 50 blocs par minute (mesuré le 26/12/2026 ; plus long si la mémoire manque).
 
 ### Options
 
@@ -296,7 +296,7 @@ puis `nft -c -f /etc/nftables.conf && nft -f /etc/nftables.conf`. Attention à l
 
 ## 7. Le serveur de la pool (VPS) et le site
 
-**Écrit et essayé sur le laboratoire ; fusionné sur GitHub le 26/12/2026 (demande n° 43). Le VPS reste à mettre à jour.**
+**Fusionné sur GitHub (demande n° 43) et installé sur le VPS d'Olivier le 26/12/2026.**
 
 ```
 mineur --> VPS :3346 (xtrapool-relay, limite par adresse) --> tunnel WireGuard
