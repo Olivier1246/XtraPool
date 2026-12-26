@@ -113,7 +113,7 @@ Une réponse `0.0.0.0` vient de ton filtre DNS : y autoriser ce nom. Le nœud ap
 
 ### Mise à jour
 
-Ce projet change vite (quatre versions étiquetées entre le 21 et le 23/12/2026). Pour une nouvelle version : me donner le lien, je la relis et je mets les scripts à jour. La pool et le nœud doivent être de la même version : `install-pool.sh` le contrôle et refuse sinon.
+Ce projet change vite (quatre versions en cinq jours, du 21 au 25/12/2026). Pour une nouvelle version : me donner le lien, je la relis et je mets les scripts à jour. La pool et le nœud doivent être de la même version : `install-pool.sh` le contrôle et refuse sinon.
 
 ## 3. Le portefeuille : Continuum, sur ton PC
 
