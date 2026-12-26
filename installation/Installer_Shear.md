@@ -9,7 +9,7 @@ Demande d'Olivier (26/12/2026) : tous les scripts, frais de pool de 0,5 %.
 | Nœud | Script `install-node.sh`, essayé sur le laboratoire |
 | Portefeuille | **Aucun script : le nœud n'a pas de portefeuille.** Marche à suivre pour Continuum sous Windows, **non essayée** |
 | Pool | Script `install-pool.sh` (serveur de pool du projet Shear, frais 0,5 %, relais local), essayé sur le laboratoire |
-| Serveur de la pool (VPS) et site | Option `--shear-upstream` de `install.sh`, relais des mineurs, pages du site, API publique, administration : écrits et essayés sur le laboratoire. **Sur GitHub dans une demande de fusion, pas encore fusionnée** |
+| Serveur de la pool (VPS) et site | Option `--shear-upstream` de `install.sh`, relais des mineurs, pages du site, API publique, administration : écrits et essayés sur le laboratoire. **Sur GitHub dans la demande de fusion n° 43 (`https://github.com/Olivier1246/XtraPool/pull/43`), pas encore fusionnée** |
 
 **Les essais ont été faits sur le laboratoire, sans systemd, sur une chaîne privée.** Rien n'a été connecté au réseau principal, et rien n'a été installé chez Olivier.
 
@@ -252,7 +252,7 @@ puis `nft -c -f /etc/nftables.conf && nft -f /etc/nftables.conf`. Attention à l
 
 ## 7. Le serveur de la pool (VPS) et le site
 
-**Écrit et essayé sur le laboratoire ; à fusionner sur GitHub avant de mettre le VPS à jour.**
+**Écrit et essayé sur le laboratoire ; la demande de fusion n° 43 est à fusionner sur GitHub avant de mettre le VPS à jour.**
 
 ```
 mineur --> VPS :3346 (xtrapool-relay, limite par adresse) --> tunnel WireGuard
@@ -360,4 +360,4 @@ Une première version affichait « Shared by the chain » sur l'accueil : la lig
 | `shear/labo/install-pool.head.sh`, `shear/labo/pack.sh` | Le corps de `install-pool.sh`, et ce qui le rassemble avec le relais local après un changement |
 | `shear/Etude_Shear.md`, `shear/Installer_Shear.md` | L'étude et ce guide |
 
-Dans le dépôt GitHub XtraPool (demande de fusion du 26/12/2026) : les scripts sous `installation/shear/`, ce guide sous `installation/Installer_Shear.md`, et le côté serveur (`installation/install.sh`, `installation/nginx/locations/shear.conf`, `installation/systemd/xtrapool-relay-shear.service`, `site-public/app.js`, `xtrapool-api/`, `xtrapool-admin/`, `outils-labo/`).
+Dans le dépôt GitHub XtraPool (demande de fusion n° 43 du 26/12/2026, branche `shear-pool`) : les scripts sous `installation/shear/`, ce guide sous `installation/Installer_Shear.md`, et le côté serveur (`installation/install.sh`, `installation/nginx/locations/shear.conf`, `installation/systemd/xtrapool-relay-shear.service`, `site-public/app.js`, `xtrapool-api/`, `xtrapool-admin/`, `outils-labo/`).
