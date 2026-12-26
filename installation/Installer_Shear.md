@@ -107,7 +107,7 @@ shearctl log
 
 - Le nœud écrit une ligne par minute : `height N, peers N, waiting transactions N`.
 - `peers` doit dépasser 0. La hauteur doit rejoindre celle de l'explorateur du projet, `https://explorer.shear.digital`.
-- Durée de la première synchronisation : environ 2 heures pour 5 900 blocs, à 40 à 50 blocs par minute (mesuré le 26/12/2026 ; plus long si la mémoire manque).
+- Durée de la première synchronisation : 40 à 50 blocs par minute mesurés le 26/12/2026, soit environ 2 heures pour 5 900 blocs (calcul : chez Olivier elle a été interrompue par le manque de mémoire).
 
 ### Options
 
