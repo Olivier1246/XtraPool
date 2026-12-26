@@ -65,6 +65,7 @@ ALLOW=(); ALLOW_GIVEN=0
 MAX_CONNECTIONS=""; MEMORY_MAX=""
 TAG_GIVEN=""; COMMIT_GIVEN=""
 SKIP_PACKAGES=0
+NO_RESTART=0
 
 usage() {
     cat <<'EOF'
@@ -85,8 +86,11 @@ Usage: install-pool.sh [options]          (as root, after install-node.sh)
   --no-allow           Forget the machines given with --allow (rules already in ufw are
                        left to remove by hand)
   --max-connections N  Miner connections held at once by the front (default 2000)
-  --memory-max MB      Memory the pool may use before systemd stops it (default 1536,
-                       the figure of the project's own unit)
+  --memory-max MB      Memory the pool may use before systemd stops it (default 8192:
+                       it peaked at 5.0 GB on the main network on 2026-12-26)
+  --no-restart         Write everything and leave the running pool alone: what changed for it
+                       applies at its next start (a start has it take the whole chain again,
+                       for hours)
   --tag TAG --commit HEX
                        Another tag of the Shear source, with its full commit. Both are
                        needed. It must be the tag of the node's version. NOT read or tried
@@ -114,6 +118,7 @@ while [ $# -gt 0 ]; do
         --tag)             TAG_GIVEN="${2:-}"; shift 2 ;;
         --commit)          COMMIT_GIVEN="${2:-}"; shift 2 ;;
         --skip-packages)   SKIP_PACKAGES=1; shift ;;
+        --no-restart)      NO_RESTART=1; shift ;;
         -h|--help)         usage; exit 0 ;;
         *)                 usage >&2; die "option inconnue : $1" ;;
     esac
@@ -162,7 +167,10 @@ fi
 [ -n "$LISTEN" ] || LISTEN="$(kept "$STATE" POOL_LISTEN)"
 [ -n "$GATEWAY" ] || GATEWAY="$(kept "$STATE" POOL_GATEWAY)"; [ -n "$GATEWAY" ] || GATEWAY=192.168.0.38
 [ -n "$MAX_CONNECTIONS" ] || MAX_CONNECTIONS="$(kept "$STATE" POOL_MAX_CONNECTIONS)"; [ -n "$MAX_CONNECTIONS" ] || MAX_CONNECTIONS=2000
-[ -n "$MEMORY_MAX" ] || MEMORY_MAX="$(kept "$STATE" POOL_MEMORY_MAX)"; [ -n "$MEMORY_MAX" ] || MEMORY_MAX=1536
+[ -n "$MEMORY_MAX" ] || MEMORY_MAX="$(kept "$STATE" POOL_MEMORY_MAX)"; # (1536 was the default until 2026-12-26, the figure of the project's own unit: on the main
+# network the pool went past it. A kept 1536 is that old default, not a choice.)
+[ "$MEMORY_MAX" != 1536 ] || MEMORY_MAX=""
+[ -n "$MEMORY_MAX" ] || MEMORY_MAX=8192
 if [ "$ALLOW_GIVEN" -eq 0 ]; then read -r -a ALLOW <<< "$(kept "$STATE" POOL_ALLOW)"; fi
 
 case "$FEE" in 0) FEE_BPS=0 ;; 0.5) FEE_BPS=50 ;; 1) FEE_BPS=100 ;; 1.5) FEE_BPS=150 ;; 2) FEE_BPS=200 ;;
@@ -208,6 +216,26 @@ fi
 if [ "$FEE_BPS" -ne 0 ] && [ -z "$FEE_TAG_HEX" ]; then
     die "des frais de $FEE % demandent l'étiquette de minage du portefeuille qui les réclamera : --fee-tag shc1…
          (Continuum, onglet Flux). Pour un premier essai sans portefeuille : --fee 0."
+fi
+
+# What the pool runs on now: its unit, its settings and its code. Unchanged at the end, the
+# pool is not started again.
+POOL_BEFORE=""
+if [ -e /etc/systemd/system/shear-pool.service ]; then
+    POOL_BEFORE="$(cat /etc/systemd/system/shear-pool.service "$POOL_ENV" 2>/dev/null | sha256sum | cut -d' ' -f1) $(sed -n '1p' "$BASE/.xtrapool-src" 2>/dev/null || true)"
+fi
+
+# Measured on the main network on 2026-12-26 (block 5,900): the pool peaked at 5.0 GB while it
+# took the chain (3.1 GB afterwards), beside a node at 2.2 GB (5.4 GB during its own first sync).
+MEM_MB="$(awk '/^MemTotal:/ { printf "%d", $2 / 1024 }' /proc/meminfo 2>/dev/null || true)"
+if [[ "$MEM_MB" =~ ^[0-9]+$ ]] && [ "$NETWORK" = mainnet ]; then
+    if [ "$MEM_MB" -lt 7800 ]; then
+        die "mémoire de cette machine : $MEM_MB Mo. Mesuré le 26/12/2026 sur le réseau principal : la pool monte à 5,0 Go et le nœud tient 2,2 Go à côté. Donner 12 Go à cette machine (8 Go au strict minimum), puis relancer. Rien n'est installé."
+    elif [ "$MEM_MB" -lt 11500 ]; then
+        info "ATTENTION : mémoire de cette machine : $MEM_MB Mo. 12 Go sont conseillés : la pool est montée à 5,0 Go et le nœud à 5,4 Go le 26/12/2026."
+    else
+        info "mémoire : $MEM_MB Mo"
+    fi
 fi
 
 say "Paquets du système"
@@ -333,6 +361,56 @@ CHECKED="$(runuser -u "$FRONT_USER" -- env XSF_CHECK=1 $(grep -v '^#' "$FRONT_EN
     || die "le front refuse ses réglages : $CHECKED"
 info "installé : $FRONT_BIN ; mineurs $LISTEN:$PORT, chiffres $LISTEN:$STATS_PORT (lecture seule)"
 
+# The pool is started only once its node follows the network. Started in front of a node that
+# still takes the chain, it does the node's work a second time on the same machine, and on
+# 2026-12-26 it stayed at block 80 for 1 h 43 behind a node at block 4,000.
+WAIT_BIN=/usr/local/lib/shear/shear-wait-node
+install -d -m 0755 /usr/local/lib/shear
+cat > "$WAIT_BIN" <<'WAIT'
+#!/usr/bin/env bash
+# Written by install-pool.sh; run by shear-pool.service before the pool (as root: it reads the
+# node's journal). Returns once the node follows the network: at least one peer, and no more
+# than 6 blocks taken over its last three status lines (one a minute; a node that takes the
+# chain takes 30 to 50 a minute, the network makes less than one).
+#   SHEAR_WAIT_LINES_CMD  what prints the node's lines (lab; default: its journal)
+#   SHEAR_WAIT_EVERY      seconds between two looks (default 30)
+#   SHEAR_WAIT_ONCE=1     look once: exit 0 when the node follows, 1 when it does not
+set -u
+LINES_CMD="${SHEAR_WAIT_LINES_CMD:-journalctl -u shear-sentinel -n 80 --no-pager -o cat}"
+EVERY="${SHEAR_WAIT_EVERY:-30}"
+look() {
+    # The status lines since the node last started: "height N, peers P".
+    $LINES_CMD 2>/dev/null | awk '
+        BEGIN { n = 0 }
+        /node up:/ { n = 0 }
+        / height [0-9]+, peers [0-9]+/ {
+            for (i = 1; i < NF; i++) { if ($i == "height") h = $(i + 1); if ($i == "peers") p = $(i + 1) }
+            gsub(",", "", h); gsub(",", "", p); hs[n] = h; ps[n] = p; n++
+        }
+        END {
+            if (n < 3) { print "few", (n > 0 ? hs[n - 1] : "-"); exit }
+            if (ps[n - 1] < 1) { print "alone", hs[n - 1]; exit }
+            print ((hs[n - 1] - hs[n - 3] <= 6) ? "level" : "behind"), hs[n - 1]
+        }'
+}
+SAID=""
+while :; do
+    read -r WHAT AT <<< "$(look)"
+    [ "${WHAT:-}" = level ] && { echo "shear-wait-node : le nœud suit le réseau (bloc $AT) : la pool démarre"; exit 0; }
+    case "${WHAT:-few}" in
+        behind) NOW="le nœud prend encore la chaîne (bloc $AT) : la pool attend" ;;
+        alone)  NOW="le nœud n'a aucun pair (bloc $AT) : la pool attend" ;;
+        *)      NOW="le nœud vient de démarrer : la pool attend ses trois premières lignes d'état" ;;
+    esac
+    [ "$NOW" = "$SAID" ] || echo "shear-wait-node : $NOW"
+    SAID="$NOW"
+    [ "${SHEAR_WAIT_ONCE:-0}" = 1 ] && exit 1
+    sleep "$EVERY"
+done
+WAIT
+chmod 0755 "$WAIT_BIN"
+if [ "$NETWORK" = mainnet ]; then WAIT_LINES="ExecStartPre=+$WAIT_BIN"$'\n'"TimeoutStartSec=infinity"; else WAIT_LINES="# (a private chain: the pool does not wait for its node)"; fi
+
 say "Services"
 cat > /etc/systemd/system/shear-pool.service <<EOF
 # Written by install-pool.sh. The Shear project's pool server, in front of the Shear
@@ -353,9 +431,12 @@ Restart=always
 RestartSec=5
 # Exit 2: the settings were refused. Starting again would change nothing.
 RestartPreventExitStatus=2
-# The pool holds its own copy of the chain in memory.
+$WAIT_LINES
+# The pool holds its own copy of the chain in memory, and its use goes up and down by
+# gigabytes while it takes the chain. No MemoryHigh: on 2026-12-26 a threshold at 1 GB had the
+# kernel slow the pool down 1.5 million times, for hours, instead of letting it work.
 MemoryAccounting=yes
-MemoryHigh=$((MEMORY_MAX * 2 / 3))M
+MemoryHigh=infinity
 MemoryMax=${MEMORY_MAX}M
 LimitNOFILE=16384
 NoNewPrivileges=yes
@@ -433,8 +514,21 @@ say "Démarrage"
 if [ "$HAVE_SYSTEMD" -eq 1 ]; then
     systemctl daemon-reload
     systemctl is-active --quiet shear-sentinel || die "le nœud ne tourne pas (systemctl status shear-sentinel) : la pool n'est pas démarrée."
+    # A limit set by hand with "systemctl set-property" would hide the unit's own.
+    rm -f /etc/systemd/system.control/shear-pool.service.d/50-MemoryHigh.conf /etc/systemd/system.control/shear-pool.service.d/50-MemoryMax.conf
+    systemctl daemon-reload
     systemctl enable --quiet shear-pool shear-front
-    systemctl restart shear-pool
+    POOL_NOW="$(cat /etc/systemd/system/shear-pool.service "$POOL_ENV" 2>/dev/null | sha256sum | cut -d' ' -f1) $(sed -n '1p' "$BASE/.xtrapool-src" 2>/dev/null || true)"
+    if [ "$NO_RESTART" -eq 1 ] && [ -n "$POOL_BEFORE" ] && systemctl is-active --quiet shear-pool; then
+        POOL_KEPT=1
+        [ "$POOL_NOW" = "$POOL_BEFORE" ] || info "pool : laissée en marche (--no-restart) ; ce qui a changé pour elle vaudra à son prochain démarrage (la limite de mémoire vaut dès maintenant)"
+    elif [ "$POOL_NOW" = "$POOL_BEFORE" ] && [ "$(systemctl show shear-pool -p ActiveState --value)" != inactive ] && [ "$(systemctl show shear-pool -p ActiveState --value)" != failed ]; then
+        POOL_KEPT=1
+        info "pool : rien n'a changé pour elle, elle n'est pas redémarrée (un redémarrage lui fait reprendre toute la chaîne, pendant des heures)"
+    else
+        [ -z "$POOL_BEFORE" ] || [ "$(systemctl show shear-pool -p ActiveState --value)" = inactive ] || info "ATTENTION : les réglages de la pool ont changé : elle redémarre et reprend toute la chaîne (des heures sans travail pour les mineurs)."
+        systemctl restart --no-block shear-pool
+    fi
     systemctl restart shear-front
 else
     info "systemd inactif : services non démarrés. À la main, dans deux terminaux :"
@@ -444,14 +538,22 @@ fi
 
 # The pool takes the chain from its node again at every start, then opens its two ports.
 READY=0
+NODE_BEHIND=0
 if [ "$HAVE_SYSTEMD" -eq 1 ]; then
-    info "la pool reprend la chaîne auprès du nœud ; attente de sa réponse (trois minutes au plus)…"
+    if [ "$NETWORK" = mainnet ] && ! SHEAR_WAIT_ONCE=1 "$WAIT_BIN" > /dev/null 2>&1; then
+        NODE_BEHIND=1
+        info "le nœud n'a pas encore rejoint le réseau : la pool attend, et démarrera seule quand il le suivra."
+        info "Suivre : shearctl status. Elle reprendra alors toute la chaîne à son tour (des heures) avant de donner du travail."
+    else
+        info "la pool reprend la chaîne auprès du nœud ; attente de sa réponse (trois minutes au plus)…"
+    fi
     for _ in $(seq 1 90); do
+        [ "$NODE_BEHIND" -eq 0 ] || break
         if curl -s -o /dev/null --max-time 2 "http://$POOL_STATS/api/stats"; then READY=1; break; fi
         systemctl is-active --quiet shear-pool || { sleep 6; systemctl is-active --quiet shear-pool || break; }
         sleep 2
     done
-    if [ "$READY" -eq 0 ]; then
+    if [ "$READY" -eq 0 ] && [ "$NODE_BEHIND" -eq 0 ]; then
         if systemctl is-active --quiet shear-pool; then
             info "la pool tourne mais ne répond pas encore : elle n'a pas fini de reprendre la chaîne. Suivre : shearctl log pool ; puis shearctl status"
         else
