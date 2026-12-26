@@ -774,6 +774,10 @@ async fn dashboard(
             external::Kind::Ltr => ("La pool répond", "ltr-pool, sur ce serveur"),
             external::Kind::Fizzy => ("Le relais répond", "pool du projet, sur une autre machine"),
             external::Kind::Canary => ("La pool répond", "xtrapool-canary, sur une autre machine"),
+            external::Kind::Shear => (
+                "La pool répond",
+                "pool du projet Shear, sur une autre machine",
+            ),
         };
         let node = match &reading.stats {
             Ok(_) => format!(
@@ -1562,6 +1566,7 @@ async fn external_ports_section(settings: &Settings) -> String {
             external::Kind::Ltr => ("statistiques de ltr-pool", "service xtrapool-ltr"),
             external::Kind::Fizzy => ("relais vers la pool", "relais vers le nœud"),
             external::Kind::Canary => ("chiffres de la pool", "second document"),
+            external::Kind::Shear => ("chiffres de la pool", "second document"),
         };
         let mut read_on = answer(&reading.stats_from, stats_word, reading.stats.is_ok());
         if let Some(service) = &reading.service {
@@ -1685,6 +1690,7 @@ async fn external_page(
         external::Kind::Ltr => "Connexions",
         external::Kind::Fizzy => "Mineurs connectés",
         external::Kind::Canary => "Mineurs connectés",
+        external::Kind::Shear => "Machines connectées",
     };
 
     let mut cards = String::new();

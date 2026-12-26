@@ -1,0 +1,44 @@
+[Unit]
+Description=XtraPool: miners' port of the Shear pool, relayed to the pool's machine (xtrapool-relay)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/xtrapool/shear.env
+
+[Service]
+Type=simple
+User=xtrapool-relay
+Group=xtrapool-relay
+# SHEAR_RELAY_OPTIONS, written by install.sh (--shear-upstream): the --route of the miners'
+# port, and the limits per address. No secret there.
+EnvironmentFile=/etc/xtrapool/shear.env
+ExecStart=/usr/local/bin/xtrapool-relay $SHEAR_RELAY_OPTIONS
+# The relay holds nothing: a restart only makes the miners connect again.
+Restart=always
+RestartSec=2
+# Two sockets per miner connection (2000 connections at most), and some room.
+LimitNOFILE=8192
+
+MemoryMax=256M
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

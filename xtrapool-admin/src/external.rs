@@ -22,6 +22,9 @@ pub enum Kind {
     /// Canary: XtraPool's own pool program for it, on another machine; its miners' ports
     /// are served here by xtrapool-relay.
     Canary,
+    /// Shear: the Shear project's own pool server, on another machine; its miners' port is
+    /// served here by xtrapool-relay. That pool holds no coins and pays nobody.
+    Shear,
 }
 
 /// One pool as the installer declared it in `external.json`.
@@ -81,6 +84,7 @@ pub fn pools_from(doc: &Value) -> Vec<Pool> {
             "ltr-pool" => Kind::Ltr,
             "fizzy-pool" => Kind::Fizzy,
             "canary-pool" => Kind::Canary,
+            "shear-pool" => Kind::Shear,
             _ => continue,
         };
         let id = text("id");
@@ -445,6 +449,20 @@ pub fn summary(pool: &Pool, reading: &Reading) -> Summary {
                     pool.symbol,
                     live::amount_text(number(stats.get("pending")))
                 )),
+            }
+        }
+        Kind::Shear => {
+            // The front answers for itself even when its pool does not.
+            if stats.get("up") != Some(&Value::Bool(true)) {
+                return Summary::default();
+            }
+            Summary {
+                answers: true,
+                height: whole(at(stats, &["shear", "height"])),
+                miners: whole(at(stats, &["shear", "miners"])),
+                power: live::hashrate_text(number(at(stats, &["shear", "hashrate"])), "H/s"),
+                // This pool holds no coins: miners claim from the chain with their own wallets.
+                due: None,
             }
         }
         Kind::Canary => {
@@ -942,6 +960,139 @@ pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
                 },
             ]
         }
+        Kind::Shear => {
+            let text =
+                |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or_default().to_string();
+            let sh = |key: &str| at(stats, &["shear", key]);
+            let mut first = vec![row(
+                "Programme",
+                format!(
+                    "serveur de pool du projet Shear {} · relais local xtrapool-shear {}",
+                    text(stats.get("sentinel")),
+                    text(stats.get("version"))
+                ),
+            )];
+            let network_name = text(stats.get("network"));
+            if network_name != "mainnet" {
+                first.push(Row {
+                    tone: Tone::Bad,
+                    ..remarked(
+                        "Réseau",
+                        network_name,
+                        "ce n'est pas le réseau principal".into(),
+                    )
+                });
+            }
+            first.push(remarked(
+                "Port des mineurs",
+                pool.port.to_string(),
+                "un seul port : le partage entre mineurs est fait par la chaîne".into(),
+            ));
+            first.push(remarked(
+                "Frais de la pool",
+                percent(number(stats.get("fee_percent"))),
+                "prélevés par la chaîne sur chaque part minée ici".into(),
+            ));
+            first.push(remarked(
+                "Puissance",
+                live::hashrate_text(number(sh("hashrate")), "H/s"),
+                "estimée sur les parts des dix dernières minutes".into(),
+            ));
+            first.push(remarked(
+                "Machines connectées",
+                count(sh("miners")),
+                format!("{} connexion(s)", count(sh("connections"))),
+            ));
+            first.push(row(
+                "Parts acceptées / périmées / refusées",
+                format!(
+                    "{} / {} / {}",
+                    count(sh("accepted")),
+                    count(sh("stale")),
+                    count(sh("refused"))
+                ),
+            ));
+            first.push(remarked(
+                "Blocs trouvés",
+                count(sh("blocks")),
+                "depuis le dernier démarrage de la pool".into(),
+            ));
+            first.push(remarked(
+                "En marche depuis",
+                duration_text(whole(sh("uptimeMs")) / 1000),
+                "les chiffres repartent de zéro à chaque démarrage".into(),
+            ));
+            first.push(row(
+                "Nœuds au même niveau que la pool",
+                count(sh("nodesOnline")),
+            ));
+            let bits = number(sh("bits"));
+            let per_block = if bits > 0.0 && bits < 64.0 {
+                bits.exp2()
+            } else {
+                0.0
+            };
+            let seconds = number(sh("targetBlockIntervalMs")) / 1000.0;
+            let floor = number(sh("shareBits"));
+            let network = vec![
+                row("Hauteur", count(sh("height"))),
+                remarked(
+                    "Difficulté",
+                    format!("{} bits", live::amount_text((bits * 100.0).round() / 100.0)),
+                    format!(
+                        "{} hachages par bloc en moyenne",
+                        live::count_text(per_block as u64)
+                    ),
+                ),
+                remarked(
+                    "Puissance du réseau",
+                    if seconds > 0.0 {
+                        live::hashrate_text(per_block / seconds, "H/s")
+                    } else {
+                        "—".to_string()
+                    },
+                    "estimée : difficulté divisée par la durée visée d'un bloc".into(),
+                ),
+                remarked(
+                    "Part la plus petite",
+                    if floor > 0.0 && floor < 64.0 {
+                        format!("{} hachages", live::count_text(floor.exp2() as u64))
+                    } else {
+                        "—".to_string()
+                    },
+                    "fixée par la chaîne, pas par la pool".into(),
+                ),
+            ];
+            let payments = vec![
+                remarked(
+                    "Paiements aux mineurs",
+                    "aucun".into(),
+                    "la pool ne détient aucun fonds : chaque mineur réclame avec son portefeuille".into(),
+                ),
+                remarked(
+                    "Frais de la pool",
+                    "à réclamer".into(),
+                    "avec Continuum, à partir du fichier pool-fee-shares.ndjson de la machine de la pool".into(),
+                ),
+            ];
+            vec![
+                Section {
+                    title: "Pool".into(),
+                    rows: first,
+                    note: "Une machine envoie peu de parts, de grande taille : la puissance affichée varie beaucoup sur une petite pool.".into(),
+                },
+                Section {
+                    title: "Réseau".into(),
+                    rows: network,
+                    note: String::new(),
+                },
+                Section {
+                    title: "Paiements".into(),
+                    rows: payments,
+                    note: "Le fichier des frais se garde comme un portefeuille : sans une de ses lignes, les frais de cette part ne sont à personne.".into(),
+                },
+            ]
+        }
     }
 }
 
@@ -961,6 +1112,11 @@ pub fn elsewhere(pool: &Pool) -> Vec<(&'static str, &'static str)> {
             ("Frais, paiement minimum, confirmations, ports, modes", "Sur la machine de la pool : installation/canary/install-pool.sh (--fee, --min-payout, --confirmations, --pplns-port, --solo-port), puis installation/install.sh sur ce serveur, qui relit les ports."),
             ("Relais des mineurs, limite par adresse", "installation/install.sh : --canary-upstream, --canary-max-per-address. Son option --no-canary ferme les ports des mineurs."),
         ],
+        Kind::Shear => vec![
+            ("Frais, étiquette des frais, port", "Sur la machine de la pool : installation/shear/install-pool.sh (--fee, --fee-tag, --port), puis installation/install.sh sur ce serveur, qui relit le port."),
+            ("Réclamer les frais", "Sur la machine de la pool : shearctl fees export ; puis, dans le portefeuille Continuum, onglet Flux, « Import mined shares » et « Claim »."),
+            ("Relais des mineurs, limite par adresse", "installation/install.sh : --shear-upstream, --shear-max-per-address. Son option --no-shear ferme le port des mineurs."),
+        ],
     }
 }
 
@@ -973,6 +1129,10 @@ pub fn place(pool: &Pool) -> (&'static str, &'static str) {
             "Autre machine",
             "nœud, portefeuille et pool ; ici, le relais des mineurs",
         ),
+        Kind::Shear => (
+            "Autre machine",
+            "nœud et pool, sans portefeuille ; ici, le relais des mineurs",
+        ),
     }
 }
 
@@ -982,6 +1142,7 @@ pub fn set_by(pool: &Pool) -> &'static str {
         Kind::Ltr => "/etc/lataris/pool.env et installation/install.sh",
         Kind::Fizzy => "installation/install.sh : --fizzy-port, --fizzy-upstream",
         Kind::Canary => "la pool elle-même (install-pool.sh), relue par installation/install.sh : --canary-upstream",
+        Kind::Shear => "la pool elle-même (install-pool.sh), relue par installation/install.sh : --shear-upstream",
     }
 }
 
@@ -1001,6 +1162,7 @@ pub fn units(pool: &Pool) -> &'static [&'static str] {
         Kind::Ltr => &["lataris-pool.service", "xtrapool-ltr.service"],
         Kind::Fizzy => &[],
         Kind::Canary => &["xtrapool-relay-canary.service"],
+        Kind::Shear => &["xtrapool-relay-shear.service"],
     }
 }
 
@@ -1230,6 +1392,76 @@ mod tests {
             ..reading(json!({}), None)
         };
         assert_eq!(summary(pool, &down), Summary::default());
+    }
+
+    #[test]
+    fn shear_is_read_through_its_front() {
+        let declared = json!({ "pools": [
+            { "id": "shear", "kind": "shear-pool", "label": "Shear", "symbol": "SHE", "algorithm": "ShearHash v3 (RandomX)",
+              "stats": "/shear/stats", "miner": "/shear/miner/", "port": 3346, "blockSeconds": 90 }
+        ] });
+        let pools = pools_from(&declared);
+        assert_eq!(
+            (pools[0].kind, pools[0].port, pools[0].second_port),
+            (Kind::Shear, 3346, None)
+        );
+        assert_eq!(units(&pools[0]), ["xtrapool-relay-shear.service"]);
+        let pool = &pools[0];
+        let stats = json!({ "pool": "xtrapool-shear", "version": "0.1.0", "sentinel": "11.3.1", "network": "mainnet", "port": 3346,
+            "fee_percent": 0.5, "proxy_protocol": false, "front_connections": 7, "up": true,
+            "shear": { "ok": true, "miners": 3, "connections": 7, "hashrate": 1500.0, "accepted": 40, "stale": 1, "refused": 2,
+                "blocks": 5, "uptimeMs": 7_500_000, "height": 5600, "bits": 23.0, "shareBits": 16,
+                "targetBlockIntervalMs": 90000, "nodesOnline": 1, "recentBlocks": [] } });
+        let read = reading(stats.clone(), None);
+        let line = summary(pool, &read);
+        assert_eq!((line.answers, line.height, line.miners), (true, 5600, 3));
+        assert_eq!(line.power, "1,5 kH/s");
+        // No coins held: nothing is owed by this pool.
+        assert_eq!(line.due, None);
+        let shown = sections(pool, &read);
+        let value = |section: usize, label: &str| {
+            shown[section]
+                .rows
+                .iter()
+                .find(|r| r.label == label)
+                .map(|r| r.value.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(shown.len(), 3);
+        assert_eq!(
+            value(0, "Programme"),
+            "serveur de pool du projet Shear 11.3.1 · relais local xtrapool-shear 0.1.0"
+        );
+        assert_eq!(value(0, "Port des mineurs"), "3346");
+        assert_eq!(value(0, "Frais de la pool"), "0,5 %");
+        assert_eq!(
+            value(0, "Parts acceptées / périmées / refusées"),
+            "40 / 1 / 2"
+        );
+        assert_eq!(value(0, "En marche depuis"), "2 h 5 min");
+        assert_eq!(value(1, "Hauteur"), live::count_text(5600));
+        assert_eq!(value(1, "Difficulté"), "23 bits");
+        assert_eq!(value(1, "Puissance du réseau"), "93,2 kH/s");
+        assert_eq!(
+            value(1, "Part la plus petite"),
+            format!("{} hachages", live::count_text(65_536))
+        );
+        assert_eq!(value(2, "Paiements aux mineurs"), "aucun");
+        // On the main network, no "Réseau" warning row.
+        assert!(shown[0].rows.iter().all(|r| r.label != "Réseau"));
+
+        // The front answers, its pool does not: the pool is shown as not answering.
+        let mut away = stats.clone();
+        away["up"] = json!(false);
+        away["shear"] = Value::Null;
+        assert_eq!(summary(pool, &reading(away, None)), Summary::default());
+
+        // Another network is said in red.
+        let mut test_net = stats.clone();
+        test_net["network"] = json!("regtest");
+        let shown = sections(pool, &reading(test_net, None));
+        let row = shown[0].rows.iter().find(|r| r.label == "Réseau").unwrap();
+        assert_eq!((row.value.as_str(), row.tone), ("regtest", Tone::Bad));
     }
 
     #[test]

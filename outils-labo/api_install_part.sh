@@ -7,6 +7,7 @@
 #
 # Usage: api_install_part.sh [--no-public-api] [--no-lataris] [--fizzy-upstream IP:PORT] [--no-fizzy]
 #                             [--canary-upstream IP] [--no-canary]
+#                             [--shear-upstream IP] [--no-shear]
 # xtrapool.conf must be in place. Without systemd, as on the lab, the service is started
 # here once its settings are written; nginx is reloaded at the end.
 set -euo pipefail
@@ -16,6 +17,7 @@ SITE=/etc/nginx/conf.d/xtrapool.conf
 NO_LATARIS=0; LTR_MINER_READY=0; FIZZY_UPSTREAM=""; FIZZY_PORT=""; NO_FIZZY=0; NO_PUBLIC_API=0
 FIZZY_NODE_PORT=""; NO_FIZZY_NODE=0
 CANARY_UPSTREAM=""; CANARY_STATS_PORT=""; CANARY_MAX_PER_ADDRESS=""; NO_CANARY=0
+SHEAR_UPSTREAM=""; SHEAR_STATS_PORT=""; SHEAR_MAX_PER_ADDRESS=""; NO_SHEAR=0
 HAVE_SYSTEMD=0; [ -d /run/systemd/system ] && HAVE_SYSTEMD=1
 export PATH="/opt/rust/cargo/bin:/opt/rust/bin:$PATH"
 say()  { printf '\n== %s\n' "$*"; }
@@ -29,6 +31,10 @@ while [ $# -gt 0 ]; do
         --no-fizzy)       NO_FIZZY=1; shift ;;
         --canary-upstream) CANARY_UPSTREAM="$2"; shift 2 ;;
         --no-canary)      NO_CANARY=1; shift ;;
+        --shear-upstream) SHEAR_UPSTREAM="$2"; shift 2 ;;
+        --shear-stats-port) SHEAR_STATS_PORT="$2"; shift 2 ;;
+        --shear-max-per-address) SHEAR_MAX_PER_ADDRESS="$2"; shift 2 ;;
+        --no-shear)       NO_SHEAR=1; shift ;;
         *) die "option inconnue : $1" ;;
     esac
 done

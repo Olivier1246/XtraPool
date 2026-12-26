@@ -213,6 +213,7 @@ async fn external_group(
             .collect(),
         Some("fizzy-pool") => model::fizzy_entries(ext, &stats, second.as_ref(), ctx),
         Some("canary-pool") => model::canary_entry(ext, &stats, ctx).into_iter().collect(),
+        Some("shear-pool") => model::shear_entry(ext, &stats, ctx).into_iter().collect(),
         _ => Vec::new(),
     })
 }
