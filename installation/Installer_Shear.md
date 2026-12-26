@@ -1,6 +1,6 @@
 # Installer Shear (SHE) : nœud, portefeuille, pool, serveur de la pool
 
-État au 26/12/2026 (Shear Sentinel 11.3.1, étiquette `v11.3.1`, commit `df8a329`). Deux scripts pour la machine du nœud, la marche à suivre pour le portefeuille sous Windows, et le côté serveur de la pool (VPS). Étude préalable : `Etude_Shear.md`.
+État au 26/12/2026 au soir (Shear Sentinel 11.3.1, étiquette `v11.3.1`, commit `df8a329`). **En service chez Olivier depuis le 26/12/2026 à 16:36 UTC** : voir « Constaté sur le réseau principal ». Deux scripts pour la machine du nœud, la marche à suivre pour le portefeuille sous Windows, et le côté serveur de la pool (VPS). Étude préalable : `Etude_Shear.md`.
 
 Demande d'Olivier (26/12/2026) : tous les scripts, frais de pool de 0,5 %.
 
@@ -9,9 +9,32 @@ Demande d'Olivier (26/12/2026) : tous les scripts, frais de pool de 0,5 %.
 | Nœud | Script `install-node.sh`, essayé sur le laboratoire |
 | Portefeuille | **Aucun script : le nœud n'a pas de portefeuille.** Marche à suivre pour Continuum sous Windows, **non essayée** |
 | Pool | Script `install-pool.sh` (serveur de pool du projet Shear, frais 0,5 %, relais local), essayé sur le laboratoire |
-| Serveur de la pool (VPS) et site | Option `--shear-upstream` de `install.sh`, relais des mineurs, pages du site, API publique, administration : écrits et essayés sur le laboratoire. **Sur GitHub dans la demande de fusion n° 43 (`https://github.com/Olivier1246/XtraPool/pull/43`), pas encore fusionnée** |
+| Serveur de la pool (VPS) et site | Option `--shear-upstream` de `install.sh`, relais des mineurs, pages du site, API publique, administration : fusionnés (demande n° 43) et installés sur le VPS le 26/12/2026 |
 
-**Les essais ont été faits sur le laboratoire, sans systemd, sur une chaîne privée.** Rien n'a été connecté au réseau principal, et rien n'a été installé chez Olivier.
+Les essais des scripts ont été faits sur le laboratoire, sans systemd, sur une chaîne privée. La première installation réelle (conteneur « Shear », 192.168.0.47) a montré trois défauts de ces scripts, corrigés le soir même : mémoire sous-estimée, limite de mémoire de la pool trop basse, pool lancée avant la fin du nœud.
+
+## Constaté sur le réseau principal (26/12/2026, chez Olivier)
+
+Conteneur Proxmox « Shear », d'abord 2 Go de mémoire, puis 6 Go, puis 12 Go avec 2 Go de swap. Chaîne à la hauteur 5 900 environ.
+
+| Mesure | Valeur |
+| --- | --- |
+| Première synchronisation du nœud | 48 blocs par minute au début, 38 ensuite |
+| Mémoire du nœud | **Pic à 5,4 Go** pendant sa synchronisation, 2,2 Go en marche |
+| Avec 2 Go dans le conteneur | Le noyau a tué le nœud 7 fois (« oom-kill ») ; il tournait en rond au bloc 4 043. systemd l'a relancé à chaque fois |
+| Reprise de la chaîne par la pool, à chaque démarrage | **4 h 18** (12:18 → 16:36 UTC), dont plus de 2 heures freinées par la limite de mémoire d'alors ; 4 h 28 de processeur. Une fois libre : 8 blocs par minute sur les blocs récents, 9 secondes de calcul par bloc |
+| Mémoire de la pool | **Pic à 5,0 Go** pendant la reprise, 3,1 Go en marche. Elle monte et redescend de plus d'un gigaoctet à chaque lot de blocs |
+| Pool pendant sa reprise | Répond « pool_syncing » aux mineurs, et ne répond à ses chiffres qu'entre deux lots de blocs |
+| Limite `MemoryHigh` à 1 Go (ancien script) | Le noyau a freiné la pool 1 576 196 fois : elle n'avançait presque plus. Relevée à chaud par `systemctl set-property`, sans redémarrage |
+| Pool lancée devant un nœud encore en synchronisation | Restée au bloc 80 pendant 1 h 43, le nœud étant au bloc 4 000. Cause non établie (la mémoire manquait aussi à ce moment-là) |
+| Mineur `shear-k` de Windows par `xtrapool.net:3346` | « the pool takes 0.5% of each share you find », 276 H/s. Première part : pas encore rapportée |
+| systemd | Les trois unités démarrent et tiennent ; le nœud repart de son disque en 15 secondes |
+
+Conséquences :
+
+- **12 Go de mémoire pour le conteneur**, et un peu de swap.
+- **Un redémarrage de la pool coûte des heures sans travail pour les mineurs**, et cette durée grandira avec la chaîne. Olivier a écarté le 26/12/2026 les deux moyens de l'éviter : une copie de la chaîne sur disque pour la pool (espace disque limité), et une modification du code de Shear pour qu'elle lise les fichiers du nœud (non engagée).
+- Le site affiche « syncing its chain » pendant la reprise, et non « offline ».
 
 Choix pris par défaut, à me dire s'ils ne conviennent pas :
 
@@ -36,7 +59,7 @@ Choix pris par défaut, à me dire s'ils ne conviennent pas :
 | --- | --- |
 | Modèle | **Ubuntu 24.04 ou plus récent** (ou Debian 13). Le pack de Shear demande glibc 2.39 : Ubuntu 22.04 et Debian 12 sont refusés |
 | Type | Non privilégié. Si un service s'arrête sur « status=226/NAMESPACE », cocher l'option « nesting » du conteneur |
-| Processeur, mémoire, disque | 2 cœurs, 4 Go, 20 Go : mon estimation. Le projet écrit seulement « a few GB of memory ». Mesuré au laboratoire sur une chaîne presque vide : nœud 220 Mo, pool 780 Mo, relais local 66 Mo. **Non mesuré sur le réseau principal** |
+| Processeur, mémoire, disque | 2 cœurs, **12 Go de mémoire et 2 Go de swap** (mesuré le 26/12/2026 : pics à 5,4 Go pour le nœud et 5,0 Go pour la pool ; `install-pool.sh` refuse sous 8 Go). Disque : non mesuré |
 | Réseau | Adresse fixe. Aucun port à ouvrir sur la box |
 | Horloge | Celle de l'hôte Proxmox : elle doit être juste. Le nœud refuse un bloc en avance de plus de 15 s sur sa propre horloge. `install-node.sh` la compare à celle de github.com |
 | Démarrage | Au démarrage de l'hôte |
@@ -84,7 +107,7 @@ shearctl log
 
 - Le nœud écrit une ligne par minute : `height N, peers N, waiting transactions N`.
 - `peers` doit dépasser 0. La hauteur doit rejoindre celle de l'explorateur du projet, `https://explorer.shear.digital`.
-- Durée de la première synchronisation : **non mesurée**.
+- Durée de la première synchronisation : 40 à 50 blocs par minute mesurés le 26/12/2026, soit environ 2 heures pour 5 900 blocs (calcul : chez Olivier elle a été interrompue par le manque de mémoire).
 
 ### Options
 
@@ -160,6 +183,8 @@ Le mineur garde le secret de chaque part dans `%LOCALAPPDATA%\Shear\shear-mainne
 
 `shc1…` est l'étiquette de minage de ton portefeuille (étape 3). Sans portefeuille encore, un premier essai est possible sans frais : `./install-pool.sh --fee 0`.
 
+**Attendre que le nœud ait rejoint le réseau avant de s'occuper de la pool.** Le script peut être lancé avant : la pool attend alors d'elle-même que le nœud suive le réseau (au moins un pair, et pas plus de 6 blocs pris sur ses trois dernières lignes d'état), puis démarre. Elle reprend ensuite toute la chaîne à son tour, pendant des heures, avant de donner du travail. `shearctl status` dit où elle en est.
+
 | Sujet | Valeur | D'où elle vient |
 | --- | --- | --- |
 | Frais de pool | 0,5 % | Ta décision du 26/12/2026 |
@@ -188,7 +213,9 @@ Ce qu'il fait, dans l'ordre :
 7. Si `ufw` est actif, n'ouvre les deux ports qu'à la passerelle (et aux machines données par `--allow`). S'il est inactif, il le dit et donne les commandes.
 8. Démarre, attend la pool, lit ses chiffres par le relais local et lui envoie la première ligne d'un mineur.
 
-Options : `--fee 0|0.5|1|1.5|2`, `--fee-tag`, `--port`, `--stats-port`, `--listen ADRESSE`, `--gateway 192.168.0.38`, `--allow IP`, `--no-allow`, `--max-connections 2000`, `--memory-max 1536`. Une option non donnée garde la valeur en place.
+Options : `--fee 0|0.5|1|1.5|2`, `--fee-tag`, `--port`, `--stats-port`, `--listen ADRESSE`, `--gateway 192.168.0.38`, `--allow IP`, `--no-allow`, `--max-connections 2000`, `--memory-max 8192`, `--no-restart`. Une option non donnée garde la valeur en place.
+
+**Relancer le script ne redémarre plus la pool si rien n'a changé pour elle** (son unité, ses réglages, son code). Si quelque chose a changé, il prévient qu'elle redémarre. `--no-restart` écrit tout et laisse la pool en marche : le changement vaudra à son prochain démarrage. Le relais local, lui, est toujours relancé : les mineurs se reconnectent seuls.
 
 ### Premier essai, depuis ton réseau
 
@@ -224,20 +251,37 @@ Copier ce fichier vers le PC (WinSCP, `scp`), puis Continuum, « Flux », « Imp
 | Besoin | Commande, dans le conteneur |
 | --- | --- |
 | État du nœud et de la pool | `shearctl status` |
-| Journaux | `shearctl log`, `shearctl log pool`, `shearctl log front` |
+| Journaux, suivis en continu | `shearctl log`, `shearctl log pool`, `shearctl log front` |
+| Les 40 dernières lignes d'un journal | `shearctl log pool 40` |
+| État de la pool vu par le site | `curl -s http://IP_DU_CONTENEUR:8658/pool/stats` : `state` vaut `ready`, `syncing` (avec `sync_height`) ou `down` |
 | Chiffres | `curl -s http://IP_DU_CONTENEUR:8658/pool/stats` |
 | Une machine | `curl -s http://IP_DU_CONTENEUR:8658/pool/miner/NOM` |
-| Changer un réglage | `./install-pool.sh --fee 1` : il redémarre la pool |
+| Changer un réglage | `./install-pool.sh --fee 1` : il redémarre la pool, qui reprend toute la chaîne (des heures) |
 
 ### Ce que cette pool ne fait pas
 
 - **Pas de paiement, pas de solde par mineur.** Si un mineur perd son fichier de parts, personne ne peut l'aider.
 - Pas de port chiffré.
 - Pas d'historique : les chiffres sont en mémoire et repartent de zéro à chaque redémarrage de la pool.
-- **À chaque démarrage, la pool reprend toute la chaîne auprès du nœud** et répond « pool_syncing » en attendant. Durée non mesurée sur le réseau principal.
-- La pool est plafonnée à 1 536 Mo de mémoire, le chiffre de l'unité du projet. Si systemd l'arrête pour cela (`shearctl log pool`) : `./install-pool.sh --memory-max 3072`.
+- **À chaque démarrage, la pool reprend toute la chaîne auprès du nœud** et répond « pool_syncing » en attendant : 4 h 18 le 26/12/2026 (voir « Constaté »). Le code de Shear garde cette chaîne en mémoire seulement, sans réglage pour qu'il en soit autrement. Ne redémarrer la pool, le conteneur ou l'hôte que par nécessité.
+- La pool est plafonnée à 8 192 Mo de mémoire (pic mesuré : 5,0 Go), sans seuil de ralentissement. Si systemd l'arrête pour cela (`shearctl log pool 40`) : `./install-pool.sh --memory-max 12288`, avec la mémoire du conteneur en rapport.
+- La pool ne démarre qu'une fois son nœud à jour. Limite de ce contrôle : il ne connaît pas la hauteur du réseau. Un nœud qui n'avance plus, avec un pair, est pris pour un nœud à jour.
 - **Pas de garde-fou « nœud seul »** comme pour FIZZY : le nœud ne publie son nombre de pairs que dans son journal. La pool ne donne du travail que tant qu'elle est au niveau de son nœud, mais un nœud isolé du réseau continuerait à faire miner sur sa propre chaîne. À surveiller par `shearctl status` ; je peux écrire une surveillance du journal si tu la veux.
 - La puissance affichée vient des parts des dix dernières minutes ; une machine en envoie environ une par heure. Sur une petite pool, ce chiffre varie beaucoup.
+
+### Mettre à jour une installation faite avant le 26/12/2026 au soir
+
+Dans le conteneur, avec les nouveaux scripts, sans arrêter la pool :
+
+```bash
+./install-node.sh
+./install-pool.sh --no-restart
+systemctl show shear-pool -p MemoryHigh -p MemoryMax
+```
+
+- `install-node.sh` ne redémarre pas le nœud si rien n'a changé pour lui ; il réécrit `shearctl`.
+- `install-pool.sh --no-restart` écrit la nouvelle unité de la pool et relance le relais local (les mineurs se reconnectent seuls). La pool continue. Il retire les limites posées à la main par `systemctl set-property` : celles de l'unité valent alors (`MemoryHigh=infinity`, `MemoryMax` 8 192 Mo).
+- Puis le VPS, comme d'habitude (`git pull`, `install.sh` sans option).
 
 ## 6. La passerelle
 
@@ -252,7 +296,7 @@ puis `nft -c -f /etc/nftables.conf && nft -f /etc/nftables.conf`. Attention à l
 
 ## 7. Le serveur de la pool (VPS) et le site
 
-**Écrit et essayé sur le laboratoire ; la demande de fusion n° 43 est à fusionner sur GitHub avant de mettre le VPS à jour.**
+**Fusionné sur GitHub (demande n° 43) et installé sur le VPS d'Olivier le 26/12/2026.**
 
 ```
 mineur --> VPS :3346 (xtrapool-relay, limite par adresse) --> tunnel WireGuard
@@ -260,7 +304,7 @@ mineur --> VPS :3346 (xtrapool-relay, limite par adresse) --> tunnel WireGuard
 site   --> VPS nginx /shear/stats, /shear/miner/NOM --> tunnel --> conteneur :8658 (lecture seule)
 ```
 
-Une fois la fusion faite :
+Sur le VPS :
 
 ```bash
 cd ~/XtraPool && git pull
@@ -336,15 +380,18 @@ La pool tournait dans un espace réseau séparé (10.99.0.2), joint par son adre
 | Administration : tests du programme | 128 réussis, dont celui de Shear |
 | Unité `xtrapool-relay-shear.service` | `systemd-analyze verify` sans remarque |
 
+Corrections du 26/12/2026 au soir, sur le laboratoire : tests du relais local 8 sur 8 (états `ready`, `syncing`, `down`) ; le relais lu devant une vraie pool en reprise, à jour, figée puis arrêtée ; `install.sh` devant une pool en reprise (« la pool reprend sa chaîne… bloc 4864 ») ; le site dans Chrome, pool en reprise (`outils-labo/ui_shear_sync_check.py`, 18 contrôles sur 18, captures regardées) puis pool en marche avec un mineur (`ui_shear_check.py`, 37 sur 37) ; script d'attente du nœud sur six cas ; tests de l'administration 128 réussis.
+
 Une première version affichait « Shared by the chain » sur l'accueil : la ligne débordait de 7 points à 1 180 points de large. Raccourci en « Shared ».
 
 ## Non essayé
 
-- **Le réseau principal** : synchronisation du nœud, sa durée, sa mémoire, son disque ; la pool derrière un nœud synchronisé, le temps qu'elle met à reprendre la chaîne, sa mémoire ; une part et un bloc réels.
-- **systemd** : les unités ont été contrôlées, pas démarrées. **Proxmox**, `ufw` actif, Debian.
+- Sur le réseau principal : une part acceptée et un bloc trouvé par la pool (pas encore rapportés) ; la place prise sur le disque ; plus d'un mineur.
+- Les corrections du 26/12/2026 au soir n'ont tourné que sur le laboratoire : la pool qui attend son nœud sous systemd (le script d'attente a été essayé sur des lignes de journal fabriquées, l'unité contrôlée par `systemd-analyze verify`), le script qui ne redémarre pas une pool inchangée, `--no-restart`, `shearctl log N`.
+- `ufw` actif dans le conteneur, Debian.
 - **Continuum et Windows** : création du portefeuille, lecture de ton nœud, import des parts, réclamation des gains, **réclamation des frais de la pool**.
 - Que l'étiquette de minage reste utilisable si le portefeuille en change un jour.
-- Sur le VPS : `install.sh` en entier, le tunnel et la passerelle réels, Caddy devant nginx, `ufw`.
+- Sur le VPS : `install.sh` en entier, tunnel, passerelle et Caddy ont servi le 26/12/2026 chez Olivier pour la demande n° 43 ; l'affichage « syncing its chain » n'y a pas encore tourné.
 - Les pages de l'administration dans un navigateur : seuls les tests du programme ont été lancés.
 - Les autres contrôles du site (`ui_canary_check.py`, `ui_fizzy_check.py`…) n'ont pas été relancés ; la page « My miner » a été vérifiée pour Shear et pour une pool de Miningcore.
 - Plus d'un mineur à la fois ; plusieurs jours de marche ; la limite de 2 000 connexions.
@@ -360,4 +407,4 @@ Une première version affichait « Shared by the chain » sur l'accueil : la lig
 | `shear/labo/install-pool.head.sh`, `shear/labo/pack.sh` | Le corps de `install-pool.sh`, et ce qui le rassemble avec le relais local après un changement |
 | `shear/Etude_Shear.md`, `shear/Installer_Shear.md` | L'étude et ce guide |
 
-Dans le dépôt GitHub XtraPool (demande de fusion n° 43 du 26/12/2026, branche `shear-pool`) : les scripts sous `installation/shear/`, ce guide sous `installation/Installer_Shear.md`, et le côté serveur (`installation/install.sh`, `installation/nginx/locations/shear.conf`, `installation/systemd/xtrapool-relay-shear.service`, `site-public/app.js`, `xtrapool-api/`, `xtrapool-admin/`, `outils-labo/`).
+Dans le dépôt GitHub XtraPool (demande n° 43, fusionnée le 26/12/2026) : les scripts sous `installation/shear/`, ce guide sous `installation/Installer_Shear.md`, et le côté serveur (`installation/install.sh`, `installation/nginx/locations/shear.conf`, `installation/systemd/xtrapool-relay-shear.service`, `site-public/app.js`, `xtrapool-api/`, `xtrapool-admin/`, `outils-labo/`).

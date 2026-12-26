@@ -603,6 +603,13 @@
   const SHEAR_CONFIRMED_BLOCKS = 9;   // the pool's own count before it says "confirmed"
 
   /** The figures of an xtrapool-shear-front /pool/stats document, as numbers; null when the pool did not answer. */
+  /** A pool that runs and gives no work yet, because it is reading its chain again: { height } (null when unknown), or null. */
+  function extSyncing(ext) {
+    const s = S.extStats.get(ext.id);
+    if (!s || typeof s !== 'object' || s.state !== 'syncing') return null;
+    return { height: Number.isSafeInteger(s.sync_height) && s.sync_height >= 0 ? s.sync_height : null };
+  }
+
   function shearFigures(ext) {
     const s = S.extStats.get(ext.id);
     if (!s || s.up !== true || !s.shear || typeof s.shear !== 'object') return null;
@@ -650,7 +657,10 @@
     const coin = { coin: ext.id, label: ext.label };
     const symbol = ext.symbol;
     const host = stratumHost();
-    const fee = f ? f.fee : null;
+    // The fee is the front's own word: known while the pool behind it reads its chain again.
+    const said = S.extStats.get(ext.id);
+    const saidFee = said && typeof said === 'object' && [0, 0.5, 1, 1.5, 2].includes(said.fee_percent) ? said.fee_percent : null;
+    const fee = f ? f.fee : (extSyncing(ext) ? saidFee : null);
     const code = el('code', {});
     const line = () => 'shear-k --claim-key ' + (tag.value() || 'shc1YOUR_MINING_TAG') + ' --pool ' + host + ':' + ext.port
       + ' --worker ' + (worker.value() || 'NAME') + (fee !== null ? ' --max-fee ' + fee : '');
@@ -662,6 +672,7 @@
     worker.node.className = '';
     refresh();
     const last = f && f.recent.length ? f.recent[0] : null;
+    const syncing = f ? null : extSyncing(ext);
     const share = f && f.networkRate > 0 && f.hashrate <= f.networkRate ? ' · ' + fmtPercent(f.hashrate / f.networkRate) + ' of the network' : '';
 
     const tiles = f ? el('div', { class: 'tiles' },
@@ -673,7 +684,7 @@
       tile('Block height', fmtNumber(f.height, 0), 'the latest block of the chain'),
       tile('Blocks found', fmtNumber(f.found, 0), f.since ? 'since ' + fmtDate(f.since) + ', when the pool program started' : null),
       tile('Shares', fmtNumber(f.accepted, 0), fmtNumber(f.stale, 0) + ' stale · ' + fmtNumber(f.refused, 0) + ' refused'))
-      : el('p', { class: 'banner bad' }, 'The statistics of this pool are unavailable for now.');
+      : syncing ? null : el('p', { class: 'banner bad' }, 'The statistics of this pool are unavailable for now.');
 
     const limits = [
       'This pool holds no coins and makes no payment. What you mine is credited by the chain itself to your mining tag, and you claim it in your Continuum wallet: Flux tab, "Import mined shares", then "Claim".',
@@ -700,11 +711,15 @@
           el('h1', {}, ext.label),
           el('span', { class: 'chip' }, symbol),
           ext.algorithm ? el('span', { class: 'chip' }, String(ext.algorithm)) : null,
-          f ? el('span', { class: 'chip' }, f.fee > 0 ? 'fee ' + fmtNumber(f.fee, 2) + '%' : 'no fee') : null,
+          fee !== null ? el('span', { class: 'chip' }, fee > 0 ? 'fee ' + fmtNumber(fee, 2) + '%' : 'no fee') : null,
+          syncing ? el('span', { class: 'chip' }, 'syncing') : null,
           el('span', { class: 'chip' }, 'no custody')),
         el('p', { class: 'muted' }, ext.label + ' has its own miner, and its chain pays miners itself: this pool hands out work and holds nothing. '
           + 'It runs beside the others and shows current figures only, without history charts.'),
         f && f.network && f.network !== 'mainnet' ? el('p', { class: 'banner bad' }, 'This pool is on the ' + f.network + ' network, not on the main network: its coins have no value.') : null,
+        syncing ? el('p', { class: 'banner', id: 'shear-syncing' }, 'Syncing its chain' + (syncing.height !== null ? ' (block ' + fmtNumber(syncing.height, 0) + ' so far)' : '')
+          + '. The pool reads the whole chain again after a restart, which takes hours, and gives no work until it is level with its node. '
+          + 'A miner can stay connected: it starts by itself when the pool is ready.') : null,
         tiles),
       el('section', {}, el('div', { class: 'connect' },
         el('h2', {}, 'Connect your miner'),
@@ -723,7 +738,7 @@
         el('ul', { class: 'muted limits' }, limits.map((text) => el('li', {}, text))))),
       el('section', {}, el('h2', {}, 'Recent blocks'),
         table([{ label: 'Height', right: true }, { label: 'Status' }, { label: 'Block' }, { label: 'Found' }], blockRows,
-          f ? 'No block found since the pool program started.' : 'Unavailable for now.'),
+          f ? 'No block found since the pool program started.' : syncing ? 'The pool is syncing its chain.' : 'Unavailable for now.'),
         f ? el('p', { class: 'muted small' }, 'The last 10 blocks found through this pool. A block pays every recent share of the network, not its finder alone.') : null),
     ];
   }
@@ -1009,7 +1024,7 @@
       rows.push(el('tr', {},
         el('td', {}, el('div', { class: 'coin' }, badge(coin, ext.symbol),
           el('div', {}, el('a', { class: 'name', href: '#' + ext.id }, ext.label),
-            el('div', { class: 'sub' }, f ? ext.symbol : 'statistics unavailable')))),
+            el('div', { class: 'sub' }, f ? ext.symbol : extSyncing(ext) ? 'syncing its chain' : 'statistics unavailable')))),
         el('td', {}, two ? f.algos.map((a) => el('div', {}, el('span', { class: 'chip' }, a.label)))
           : ext.algorithm ? el('span', { class: 'chip' }, String(ext.algorithm)) : '—'),
         el('td', { class: 'muted' }, extModes(ext, f),
@@ -2009,7 +2024,11 @@
       }
     }
     const figures = S.site ? S.ext.map((ext) => ({ ext, f: extFigures(ext) })) : [];
-    for (const { ext, f } of figures) if (!f) items.push({ key: 'off-' + ext.id, cls: 'bad', text: ext.label + ' pool offline' });
+    for (const { ext, f } of figures) {
+      if (f) continue;
+      if (extSyncing(ext)) items.push({ key: 'sync-' + ext.id, cls: 'warn', text: ext.label + ' pool: syncing its chain, no work for miners yet' });
+      else items.push({ key: 'off-' + ext.id, cls: 'bad', text: ext.label + ' pool offline' });
+    }
     if (site.payoutsPaused === true && mined.length) {
       items.push({ key: 'paused', cls: 'warn', text: 'Payouts paused: ' + mined.map((c) => c.label).join(', ') + '. Balances keep being counted.' });
     }

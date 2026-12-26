@@ -1756,15 +1756,24 @@ try:
     version = s["version"]
     assert isinstance(version, str) and version.replace(".", "").isalnum() and len(version) <= 16
     network = s["network"] if isinstance(s["network"], str) and s["network"].isalnum() else "-"
-    print(port, fee, network, version, 1 if s["up"] is True else 0)
+    # The front says since 0.2.0 what its pool is doing ("state"); before, only whether it answered.
+    state = s.get("state") if s.get("state") in ("ready", "syncing", "down") else ("ready" if s["up"] is True else "down")
+    at = s.get("sync_height")
+    print(port, fee, network, version, 1 if s["up"] is True else 0, state, at if isinstance(at, int) and at >= 0 else "-")
 except Exception:
     pass
 ' 2>/dev/null || true)"
     SHEAR_NOTE=""
     if [ -n "$SHEAR_SAID" ]; then
-        read -r SHEAR_PORT SHEAR_FEE SHEAR_NETWORK SHEAR_VERSION SHEAR_UP <<< "$SHEAR_SAID"
+        read -r SHEAR_PORT SHEAR_FEE SHEAR_NETWORK SHEAR_VERSION SHEAR_UP SHEAR_STATE SHEAR_AT <<< "$SHEAR_SAID"
         info "Shear : la machine $SHEAR_UPSTREAM répond (relais local xtrapool-shear $SHEAR_VERSION, réseau $SHEAR_NETWORK) : port des mineurs $SHEAR_PORT, frais $SHEAR_FEE %"
-        [ "$SHEAR_UP" -eq 1 ] || info "ATTENTION : Shear : le relais local de la pool répond, mais la pool elle-même ne lui répond pas (elle reprend la chaîne à chaque démarrage ; là-bas : shearctl status)."
+        if [ "$SHEAR_STATE" = syncing ]; then
+            if [ "$SHEAR_AT" != "-" ]; then SHEAR_AT_TEXT=" (bloc $SHEAR_AT pour l'instant)"; else SHEAR_AT_TEXT=""; fi
+            info "Shear : la pool reprend sa chaîne auprès de son nœud$SHEAR_AT_TEXT : elle ne donne pas encore de travail."
+            info "        Cela dure des heures après chaque démarrage de la pool ; le site l'affiche « syncing its chain »."
+        elif [ "$SHEAR_UP" -ne 1 ]; then
+            info "ATTENTION : Shear : le relais local de la pool répond, mais la pool elle-même est arrêtée (là-bas : shearctl status)."
+        fi
         [ "$SHEAR_NETWORK" = mainnet ] || [ "$SHEAR_UP" -eq 0 ] || info "ATTENTION : Shear : cette pool n'est pas sur le réseau principal ($SHEAR_NETWORK)."
     elif [ -n "$SHEAR_KEPT_PORT" ]; then
         SHEAR_PORT="$SHEAR_KEPT_PORT"

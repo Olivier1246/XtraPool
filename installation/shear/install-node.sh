@@ -213,6 +213,18 @@ if [ "$(printf '%s\n%s\n' "$GLIBC_NEEDED" "$HAVE_GLIBC" | sort -V | head -n 1)" 
 fi
 [ "$(uname -m)" = x86_64 ] || die "processeur $(uname -m) : le pack publié est pour x86_64 seulement."
 info "glibc $HAVE_GLIBC, $(uname -m) : convient"
+# Measured on the main network on 2026-12-26 (block 5,900): the node peaked at 5.4 GB while it
+# took the chain and ran at 2.2 GB afterwards. With 2 GB the kernel killed it over and over.
+MEM_MB="$(awk '/^MemTotal:/ { printf "%d", $2 / 1024 }' /proc/meminfo 2>/dev/null || true)"
+if [[ "$MEM_MB" =~ ^[0-9]+$ ]]; then
+    if [ "$MEM_MB" -lt 5800 ] && [ "$NETWORK" = mainnet ]; then
+        info "ATTENTION : mémoire de cette machine : $MEM_MB Mo. Mesuré le 26/12/2026 sur le réseau principal : le nœud"
+        info "            monte à 5,4 Go pendant sa première synchronisation (2,2 Go ensuite). Avec moins, le noyau"
+        info "            le tue et il recommence sans avancer. Donner 6 Go au moins, 12 Go avec la pool."
+    else
+        info "mémoire : $MEM_MB Mo"
+    fi
+fi
 [ "$PACK_VERSION" = "$REVIEWED_VERSION" ] || info "ATTENTION : la version $PACK_VERSION n'est pas celle qui a été lue et essayée ($REVIEWED_VERSION)."
 
 say "Pack Shear Sentinel $PACK_VERSION"
@@ -367,8 +379,13 @@ let t = ""; process.stdin.on("data", (c) => { t += c; }).on("end", () => {
     console.log(`        ${d.miners} nom(s) de machine, ${d.connections} connexion(s), ${Math.round(d.hashrate)} H/s ; parts : ${d.accepted} acceptées, ${d.stale} périmées, ${d.refused} refusées ; blocs : ${d.blocks}`);
   } catch { console.log("        réponse illisible de la pool"); }
 });'
+            elif [ -d /run/systemd/system ] && [ "$(systemctl show shear-pool -p ActiveState --value 2>/dev/null)" != active ] && [ "$(systemctl show shear-pool -p ActiveState --value 2>/dev/null)" != activating ]; then
+                echo "        la pool est arrêtée (systemctl start shear-pool ; elle reprendra toute la chaîne, pendant des heures)"
+            elif [ "$(systemctl show shear-pool -p ActiveState --value 2>/dev/null)" = activating ]; then
+                echo "        la pool attend que le nœud ait rejoint le réseau, puis démarre seule (shearctl log pool 20)"
             else
-                echo "        la pool ne répond pas sur $STATS (elle reprend la chaîne auprès du nœud à chaque démarrage : journalctl -u shear-pool)"
+                echo "        la pool ne répond pas sur $STATS : après chaque démarrage elle reprend toute la chaîne auprès du nœud,"
+                echo "        pendant des heures, et répond peu entre-temps (avancement : curl -s http://$(kept /etc/shear/front.env XSF_LISTEN):$(kept /etc/shear/front.env XSF_STATS_PORT)/pool/stats)"
             fi
             FEE="$(kept /etc/shear/pool.env SHEAR_FEE_BPS)"
             if [ -n "$FEE" ] && [ "$FEE" != 0 ]; then
@@ -383,11 +400,18 @@ let t = ""; process.stdin.on("data", (c) => { t += c; }).on("end", () => {
         ;;
     log)
         case "${2:-node}" in
-            node) exec journalctl -u shear-sentinel -f ;;
-            pool) exec journalctl -u shear-pool -f ;;
-            front) exec journalctl -u shear-front -f ;;
-            *) echo "shearctl log node|pool|front" >&2; exit 1 ;;
+            node) UNIT=shear-sentinel ;;
+            pool) UNIT=shear-pool ;;
+            front) UNIT=shear-front ;;
+            *) echo "shearctl log [node|pool|front] [LIGNES]" >&2; exit 1 ;;
         esac
+        # With a number: the last lines, and back to the shell (usable in a pipe). Without: followed.
+        if [ -n "${3:-}" ]; then
+            [[ "$3" =~ ^[0-9]{1,5}$ ]] || { echo "shearctl log [node|pool|front] [LIGNES] : un nombre de lignes." >&2; exit 1; }
+            exec journalctl -u "$UNIT" -n "$3" --no-pager
+        fi
+        if [ ! -t 1 ]; then exec journalctl -u "$UNIT" -n 40 --no-pager; fi
+        exec journalctl -u "$UNIT" -f
         ;;
     config)
         exec runuser -u shear -- "$PACK/shear-sentinel" --datadir /var/lib/shear --config /etc/shear/sentinel.json --print-config

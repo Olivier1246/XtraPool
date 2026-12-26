@@ -452,7 +452,20 @@ pub fn summary(pool: &Pool, reading: &Reading) -> Summary {
             }
         }
         Kind::Shear => {
-            // The front answers for itself even when its pool does not.
+            // The front answers for itself even when its pool does not. A pool that reads its
+            // chain again after a start gives no work for hours: said so, with how far it is.
+            if stats.get("state").and_then(Value::as_str) == Some("syncing") {
+                return Summary {
+                    answers: true,
+                    height: stats
+                        .get("sync_height")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
+                    miners: 0,
+                    power: "synchronisation en cours".to_string(),
+                    due: None,
+                };
+            }
             if stats.get("up") != Some(&Value::Bool(true)) {
                 return Summary::default();
             }
@@ -1454,7 +1467,26 @@ mod tests {
         let mut away = stats.clone();
         away["up"] = json!(false);
         away["shear"] = Value::Null;
-        assert_eq!(summary(pool, &reading(away, None)), Summary::default());
+        assert_eq!(
+            summary(pool, &reading(away.clone(), None)),
+            Summary::default()
+        );
+
+        // The pool reads its chain again: said so, with the block it has reached.
+        let mut syncing = away;
+        syncing["state"] = json!("syncing");
+        syncing["sync_height"] = json!(4864);
+        let said = summary(pool, &reading(syncing, None));
+        assert_eq!(
+            (
+                said.answers,
+                said.height,
+                said.miners,
+                said.power.as_str(),
+                said.due
+            ),
+            (true, 4864, 0, "synchronisation en cours", None)
+        );
 
         // Another network is said in red.
         let mut test_net = stats.clone();

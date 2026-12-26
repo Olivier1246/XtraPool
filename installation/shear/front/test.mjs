@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import http from 'node:http';
-import { settings, startMiners, startFigures, statsDocument, networkOf, VERSION } from './xtrapool-shear-front.mjs';
+import { settings, startMiners, startFigures, statsDocument, stateOf, networkOf, VERSION } from './xtrapool-shear-front.mjs';
 
 const listen = (server) => new Promise((done) => server.listen(0, '127.0.0.1', () => done(server.address().port)));
 const base = (extra = {}) => ({ XSF_LISTEN: '127.0.0.1', ...extra });
@@ -36,7 +36,10 @@ test('settings: defaults, and what is refused', () => {
 
 test('the document: the pool\'s own figures inside, the network from its book', () => {
   const s = settings(base({ XSF_FEE_BPS: '50', XSF_SENTINEL_VERSION: '11.3.1' }));
-  const doc = statsDocument(s, { ok: true, book: 'shear-mainnet-q1', height: 7 }, 3);
+  const doc = statsDocument(s, { ok: true, book: 'shear-mainnet-q1', height: 7, nodesOnline: 1 }, 3);
+  assert.equal(doc.up, true);
+  assert.equal(doc.state, 'ready');
+  assert.equal(doc.sync_height, null);
   assert.equal(doc.pool, 'xtrapool-shear');
   assert.equal(doc.version, VERSION);
   assert.equal(doc.network, 'mainnet');
@@ -47,6 +50,7 @@ test('the document: the pool\'s own figures inside, the network from its book', 
   assert.equal(doc.shear.height, 7);
   const away = statsDocument(s, null, 0);
   assert.equal(away.up, false);
+  assert.equal(away.state, 'down');
   assert.equal(away.shear, null);
   assert.equal(away.network, null);
   assert.equal(statsDocument(s, { ok: false }, 0).up, false);
@@ -102,7 +106,7 @@ test('figures: the two addresses, read-only, and nothing else', async () => {
   let asked = 0;
   const pool = http.createServer((req, res) => {
     asked += 1;
-    if (req.url === '/api/stats') { res.end(JSON.stringify({ ok: true, book: 'shear-regtest-q1', height: 12, miners: 1 })); return; }
+    if (req.url === '/api/stats') { res.end(JSON.stringify({ ok: true, book: 'shear-regtest-q1', height: 12, miners: 1, connections: 1, nodesOnline: 0 })); return; }
     if (req.url === '/api/miner/rig1') { res.end(JSON.stringify({ ok: true, tag: 'rig1', accepted: 4 })); return; }
     res.statusCode = 404; res.end(JSON.stringify({ ok: false, reason: 'unknown_miner' }));
   });
@@ -135,13 +139,79 @@ test('figures: with the pool away the document says so, and a miner read answers
   const free = net.createServer();
   const dead = await listen(free);
   await new Promise((r) => free.close(r));
-  const s = settings(base({ XSF_POOL_STATS: `127.0.0.1:${dead}` }));
+  const s = settings(base({ XSF_POOL_STATS: `127.0.0.1:${dead}`, XSF_POOL_MINERS: `127.0.0.1:${dead}` }));
   const figures = startFigures(s, { live: new Set() });
   const port = await listen(figures.server);
   const doc = JSON.parse((await get(port, '/pool/stats')).body);
   assert.equal(doc.up, false);
+  assert.equal(doc.state, 'down');
   assert.equal(doc.shear, null);
   assert.equal(doc.port, 3346);
   assert.equal((await get(port, '/pool/miner/rig1')).status, 502);
   figures.server.close();
+});
+
+test('the state: ready, syncing or down, from the pool\'s figures and its miners\' port', () => {
+  // Level with its node, or a miner holds a job: it gives work.
+  assert.equal(stateOf({ ok: true, nodesOnline: 1, connections: 0 }, true), 'ready');
+  assert.equal(stateOf({ ok: true, nodesOnline: 0, connections: 2 }, true), 'ready');
+  // Behind its node and no miner with a job: it reads the chain again.
+  assert.equal(stateOf({ ok: true, nodesOnline: 0, connections: 0 }, true), 'syncing');
+  // No figures: busy on a stretch of blocks if its port listens, down if not.
+  assert.equal(stateOf(null, true), 'syncing');
+  assert.equal(stateOf(null, false), 'down');
+  assert.equal(stateOf({ ok: false }, false), 'down');
+  const s = settings(base({ XSF_FEE_BPS: '50' }));
+  const behind = statsDocument(s, { ok: true, book: 'shear-mainnet-q1', height: 80, nodesOnline: 0, connections: 0 }, 0, true);
+  assert.equal(behind.up, false);
+  assert.equal(behind.state, 'syncing');
+  assert.equal(behind.sync_height, 80);
+  assert.equal(behind.shear, null);
+  assert.equal(behind.network, 'mainnet');
+  assert.equal(behind.figures_age_seconds, 0);
+  // Busy: the last figures it gave say how far it is, with their age.
+  const busy = statsDocument(s, null, 0, true, { at: 1_000, shear: { ok: true, book: 'shear-mainnet-q1', height: 4864, nodesOnline: 0 } }, 61_000);
+  assert.equal(busy.state, 'syncing');
+  assert.equal(busy.sync_height, 4864);
+  assert.equal(busy.figures_age_seconds, 60);
+  assert.equal(busy.network, 'mainnet');
+  // It gave work a moment ago and answers late: still ready for two minutes, with those figures.
+  const was = { at: 1_000, shear: { ok: true, book: 'shear-mainnet-q1', height: 5946, nodesOnline: 1, connections: 3 } };
+  const late = statsDocument(s, null, 3, true, was, 91_000);
+  assert.equal(late.state, 'ready');
+  assert.equal(late.up, true);
+  assert.equal(late.shear.height, 5946);
+  assert.equal(late.figures_age_seconds, 90);
+  assert.equal(statsDocument(s, null, 3, true, was, 122_000).state, 'syncing');
+  assert.equal(statsDocument(s, null, 3, false, was, 5_000).state, 'down');
+  // Down: nothing of the past is shown.
+  const down = statsDocument(s, null, 0, false, { at: 1_000, shear: { ok: true, book: 'shear-mainnet-q1', height: 4864 } }, 61_000);
+  assert.equal(down.state, 'down');
+  assert.equal(down.sync_height, null);
+  assert.equal(down.network, null);
+});
+
+test('figures: a pool that listens and gives no figures is syncing, and its last height is kept', async () => {
+  let answer = true;
+  const pool = http.createServer((req, res) => {
+    if (!answer) { req.socket.destroy(); return; }
+    res.end(JSON.stringify({ ok: true, book: 'shear-regtest-q1', height: 48, nodesOnline: 0, connections: 0 }));
+  });
+  const poolPort = await listen(pool);
+  const minersSide = net.createServer((sock) => sock.on('error', () => {}));
+  const minersPort = await listen(minersSide);
+  const s = settings(base({ XSF_POOL_STATS: `127.0.0.1:${poolPort}`, XSF_POOL_MINERS: `127.0.0.1:${minersPort}` }));
+  const figures = startFigures(s, { live: new Set() });
+  const port = await listen(figures.server);
+  const first = JSON.parse((await get(port, '/pool/stats')).body);
+  assert.equal(first.state, 'syncing');
+  assert.equal(first.sync_height, 48);
+  answer = false;
+  await new Promise((r) => setTimeout(r, 2_100));
+  const second = JSON.parse((await get(port, '/pool/stats')).body);
+  assert.equal(second.state, 'syncing');
+  assert.equal(second.up, false);
+  assert.equal(second.sync_height, 48);
+  assert.ok(second.figures_age_seconds >= 2);
+  figures.server.close(); pool.close(); minersSide.close();
 });

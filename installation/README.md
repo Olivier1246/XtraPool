@@ -285,6 +285,7 @@ Shear est servie par le serveur de pool du projet Shear lui-même, qui tourne av
 - Le port des mineurs sur ce serveur est celui de la pool (3346 par défaut) : il se change sur la machine de la pool, puis ce script est relancé.
 - Le contrôle de fin se présente à la pool sous le nom de machine `xtrapool-check` : elle le compte comme une machine vue une fois.
 - Pas de ligne PROXY : la pool de Shear ne la lit pas.
+- Après chaque démarrage, cette pool reprend toute sa chaîne auprès de son nœud, pendant des heures (4 h 18 le 26/12/2026). Son relais local le dit (`"state": "syncing"`, depuis sa version 0.2.0) : le script l'écrit, le site affiche « syncing its chain » au lieu de « offline », l'administration « synchronisation en cours ». L'API publique ne liste pas la pool pendant ce temps.
 
 Essais du 26/12/2026 (laboratoire, cette partie du script jouée seule par `outils-labo/api_install_part.sh --shear-upstream`, la pool installée par `shear/install-pool.sh` sur une chaîne privée dans un espace réseau séparé, `outils-labo/shear_lab_up.sh`) : `Installer_Shear.md`, « Essais ». **Non essayé : le script entier, systemd, `ufw` actif, IPv6, le serveur d'Olivier, Caddy devant nginx.**
 
@@ -658,6 +659,7 @@ La configuration nginx traite ce point : une seule copie de `/api/pools` pour to
 | `shear/install-node.sh`, `shear/install-pool.sh`, `shear/front/`, `shear/labo/` | Pour la machine du nœud Shear, pas pour ce serveur : `Installer_Shear.md` |
 | `../outils-labo/shear_lab_up.sh` | Laboratoire Shear côté serveur : la pool dans un espace réseau séparé, nginx, le relais, un mineur |
 | `../outils-labo/ui_shear_check.py` | Les pages Shear du site dans Chrome |
+| `../outils-labo/ui_shear_sync_check.py` | Les mêmes pages quand la pool reprend sa chaîne |
 | `fizzy/install-node.sh`, `fizzy/install-wallet.sh`, `fizzy/install-pool.sh` | Pour la machine du nœud FIZZY, pas pour ce serveur : `Installer_Fizzy.md` |
 | `../outils-labo/fzy_lab_up.sh`, `../outils-labo/fzy_install_part.sh` | Laboratoire FIZZY : chaîne privée, pool et relais ; partie FIZZY de `install.sh` jouée seule |
 | `../outils-labo/ui_fizzy_check.py` | Les pages FIZZY du site dans Chrome |

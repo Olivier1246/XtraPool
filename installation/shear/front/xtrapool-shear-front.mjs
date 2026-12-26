@@ -30,7 +30,7 @@
 import net from 'node:net';
 import http from 'node:http';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 const WORKER_NAME = /^[A-Za-z0-9_-]{1,32}$/;
 const FEES_BPS = new Set([0, 50, 100, 150, 200]);
 
@@ -149,30 +149,71 @@ function poolGet(s, path, { timeoutMs = 3_000, maxBytes = 2 * 1024 * 1024 } = {}
   });
 }
 
+// Whether the pool's miners' port takes a connection. Nothing is sent on it: the pool counts a
+// worker from its login, and there is none.
+function poolListens(s, timeoutMs = 1_500) {
+  return new Promise((resolve) => {
+    const sock = net.connect({ host: s.poolMiners.host, port: s.poolMiners.port });
+    const done = (yes) => { sock.destroy(); resolve(yes); };
+    sock.setTimeout(timeoutMs, () => done(false));
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
+}
+
 // The network a book names: 'shear-mainnet-q1' is mainnet. Any other text is given as it is.
 export function networkOf(book) {
   const m = typeof book === 'string' ? /^shear-(mainnet|testnet|regtest)-/.exec(book) : null;
   return m ? m[1] : null;
 }
 
-export function statsDocument(s, shear, minerConnections) {
-  const up = shear !== null && typeof shear === 'object' && shear.ok === true;
+// What the pool is doing, from its own figures (`shear`, null when it gave none) and from
+// whether its miners' port takes a connection (`listening`):
+//   'ready'    it gives work: it is level with its node (nodesOnline counts the node peers at
+//              its tip), or a miner holds a job (the pool counts a connection from the job it
+//              gives, and gives none while it is behind);
+//   'syncing'  it runs and gives no work yet: it reads the whole chain again from its node at
+//              each start, and answers little meanwhile;
+//   'down'     nothing listens on its miners' port.
+export function stateOf(shear, listening) {
+  const answered = shear !== null && typeof shear === 'object' && shear.ok === true;
+  if (!answered) return listening ? 'syncing' : 'down';
+  return Number(shear.nodesOnline) >= 1 || Number(shear.connections) > 0 ? 'ready' : 'syncing';
+}
+
+const HOLD_READY_MS = 120_000;
+
+// last: { at, shear } of the pool's last own figures, or null: shown while it syncs and does
+// not answer, with their age, so that its height can be followed.
+export function statsDocument(s, shear, minerConnections, listening = false, last = null, now = Date.now()) {
+  const answered = shear !== null && typeof shear === 'object' && shear.ok === true;
+  // A pool at work answers late now and then (the check of a block takes seconds): for two
+  // minutes after figures that said it gave work, it is still said to, with those figures.
+  const held = !answered && listening && last !== null && now - last.at <= HOLD_READY_MS && stateOf(last.shear, true) === 'ready';
+  const state = held ? 'ready' : stateOf(shear, listening);
+  const up = state === 'ready';
+  const shown = answered ? shear : ((held || state === 'syncing') && last !== null ? last.shear : null);
   return {
     pool: 'xtrapool-shear',
     version: VERSION,
     sentinel: s.sentinelVersion,
-    network: up ? networkOf(shear.book) : null,
+    network: shown !== null ? networkOf(shown.book) : null,
     port: s.minersPort,
     fee_percent: s.feeBps / 100,
     proxy_protocol: false,
     front_connections: minerConnections,
+    // `up`: the pool gives work. (Before 0.2.0 it meant only that the pool answered.)
     up,
-    shear: up ? shear : null,
+    state,
+    sync_height: state === 'syncing' && shown !== null && Number.isSafeInteger(shown.height) ? shown.height : null,
+    figures_age_seconds: !answered && shown !== null ? Math.max(0, Math.round((now - last.at) / 1000)) : 0,
+    shear: up ? shown : null,
   };
 }
 
 export function startFigures(s, miners) {
   let kept = null;      // { at, text }: the pool is asked once every two seconds at most
+  let last = null;      // { at, shear }: the pool's last own figures
   let asking = null;
   async function stats() {
     const now = Date.now();
@@ -184,7 +225,10 @@ export function startFigures(s, miners) {
         if (got !== null && got.status === 200) {
           try { shear = JSON.parse(got.body.toString('utf8')); } catch { shear = null; }
         }
-        kept = { at: Date.now(), text: `${JSON.stringify(statsDocument(s, shear, miners.live.size))}\n` };
+        const answered = shear !== null && typeof shear === 'object' && shear.ok === true;
+        if (answered) last = { at: Date.now(), shear };
+        const listening = answered ? true : await poolListens(s);
+        kept = { at: Date.now(), text: `${JSON.stringify(statsDocument(s, shear, miners.live.size, listening, last))}\n` };
         asking = null;
         return kept.text;
       })();
