@@ -895,6 +895,18 @@ Page « Réglages de la pool », champ « Adresse e-mail de contact » : l'adres
 
 Tests du service : 127 passés (1 nouveau). Contrôle au navigateur : `site-public/README.md`, « Pied de page ».
 
+## Liens des monnaies (27/12/2026)
+
+Page « Réglages de la pool », tableau « Liens des monnaies » : une ligne par monnaie qui a une page sur le site (celles de Miningcore, puis les pools à côté), trois champs — site du projet, explorateur, code source. Le site les affiche sous le titre de la page de la monnaie.
+
+- Passe par « Vérifier les changements » puis « Appliquer », sans redémarrer Miningcore. Gardé dans le fichier d'état (`links`) et écrit dans `site.json` pour les seules monnaies qui ont au moins un lien.
+- Une adresse doit être en `https://`, avec un nom d'hôte, 200 caractères au plus, sans espace ; sinon le changement est refusé en nommant la monnaie et le champ. Champ vide : pas de lien.
+- **« proposé »** : tant que rien n'a été appliqué pour une monnaie, les champs sont remplis avec ce que le service trouve — pour une monnaie de Miningcore, `website`, `github` et le site de `explorerBlockLink` de sa liste (`coins.json`) ; pour une pool à côté, le dépôt GitHub du mineur que l'installation a écrit dans `external.json`. Ces adresses ne sont pas sur le site tant que le formulaire n'est pas appliqué, et sont à vérifier : l'explorateur proposé est la page d'accueil du site, pas celle de la monnaie (pour Bitcoin, `https://www.blockchain.com/`).
+- Appliquer le formulaire enregistre la réponse pour chaque monnaie listée, ligne vidée comprise : une monnaie vidée n'est plus proposée.
+- Seul le formulaire de cette page change les liens.
+
+Tests du service : 130 passés (2 nouveaux). Contrôle au navigateur : `site-public/README.md`, « Liens d'une monnaie ». Non essayé : le serveur réel ; une monnaie définie depuis la page ; Canary et Shear dans le tableau.
+
 ## Durée réelle d'un redémarrage
 
 Mesuré le 08/12/2026 : le port de minage rouvre en **5,9 s sans mineur connecté, mais en 64 s avec 50 mineurs connectés**. Le fork réserve ses ports de façon exclusive et doit attendre que le système libère les anciennes connexions ; c'est voulu et documenté par lui (`docs/configuration.md`, « Stratum listener reservation »), sans réglage pour le raccourcir. Tout changement appliqué depuis cette page (case à cocher ou accès à un nœud) coupe donc le minage **environ une minute** en conditions réelles. Les 7 à 8 secondes indiquées dans `Specification_activation_monnaies.md` avaient été mesurées sans mineur.
@@ -906,7 +918,7 @@ Mesures complémentaires du même jour, pendant les essais d'ajout de monnaie : 
 ## Compilation
 
 ```bash
-cargo test                # 113 tests, plus deux essais réservés au laboratoire (`-- --ignored live`)
+cargo test                # 130 tests au 27/12/2026, plus deux essais réservés au laboratoire (`-- --ignored live`)
 cargo build --release     # binaire : target/release/xtrapool-admin
 ```
 

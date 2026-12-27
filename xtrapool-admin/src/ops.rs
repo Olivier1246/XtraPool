@@ -192,6 +192,46 @@ pub struct State {
         skip_serializing_if = "Option::is_none"
     )]
     pub contact_email: Option<String>,
+    /// Links shown on the page of each coin of the website, by coin (or by the id of a pool
+    /// that runs beside Miningcore). An entry, even empty, is what the operator applied.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub links: BTreeMap<String, CoinLinks>,
+}
+
+/// The project's website, a block explorer and its source code, for one coin.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct CoinLinks {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explorer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+impl CoinLinks {
+    pub fn is_empty(&self) -> bool {
+        self.website.is_none() && self.explorer.is_none() && self.source.is_none()
+    }
+}
+
+/// An address fit for a link of the website: `https://`, a host name with a dot, then at
+/// most a path; 200 characters, no space, quote, bracket or brace.
+pub fn valid_link(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    text.len() <= 200
+        && host.contains('.')
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && rest[host.len()..]
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !"\"<>\\^`{|}".contains(c))
 }
 
 /// An e-mail address plain enough to be shown and put in a `mailto:` link: letters,
@@ -324,6 +364,7 @@ pub fn load_state(settings: &Settings, model: &Model) -> Result<State, String> {
             external: BTreeMap::new(),
             notice: None,
             contact_email: None,
+            links: BTreeMap::new(),
         },
         Err(e) => return Err(format!("lecture de {} : {e}", settings.state_file)),
     };
@@ -447,6 +488,11 @@ pub fn site_json_at(
     if let Some(notice) = state.notice.as_ref().filter(|n| n.live(now)) {
         doc["notice"] =
             json!({ "text": notice.text, "level": notice.level, "until": notice.until });
+    }
+    let links: BTreeMap<&String, &CoinLinks> =
+        state.links.iter().filter(|(_, l)| !l.is_empty()).collect();
+    if !links.is_empty() {
+        doc["links"] = json!(links);
     }
     if let Some(email) = &state.contact_email {
         doc["contactEmail"] = json!(email);

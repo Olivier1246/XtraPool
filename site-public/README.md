@@ -265,6 +265,14 @@ Demande d'Olivier : l'adresse e-mail de l'administrateur au pied des pages. Le p
 
 Essayé le 25/12/2026 au laboratoire (Bitcoin et Bitcoin Cash en regtest, Chrome sans écran, politique de contenu du vrai site), `outils-labo/ui_contact_check.py`, 22 vérifications passées : rien sans adresse ; cinq saisies invalides refusées par l'administration ; adresse et lien sur l'accueil, une monnaie, « My miner », « Calculator », « API » et une page inconnue ; pas de défilement horizontal à 360 px ; formulaire du tableau de bord sans effet sur l'adresse ; champ vidé, l'adresse disparaît et l'état de l'administration redevient celui du départ ; aucune erreur de console. Non essayé : le serveur réel, l'ouverture du logiciel de messagerie par le lien, un autre navigateur que Chrome.
 
+## Liens d'une monnaie (27/12/2026)
+
+Demande d'Olivier : voir sur la page de chaque monnaie le site du projet, l'explorateur et le lien GitHub. Sous le titre de la page d'une monnaie, une ligne de liens : « Website », « Explorer », et « GitHub » (« Source code » quand l'adresse n'est pas sur github.com). Ils s'ouvrent dans un nouvel onglet, sans transmettre l'adresse de la page d'origine.
+
+Les adresses viennent de `links` dans `site.json`, par monnaie (ou par identifiant de pool à côté de Miningcore) : `website`, `explorer`, `source`. Elles sont saisies dans « Réglages de la pool » de l'administration (`xtrapool-admin/README.md`, « Liens des monnaies »). Une adresse qui n'est pas en `https://` n'est pas affichée ; sans adresse, pas de ligne. Les autres pages (accueil, « My miner », « Calculator », « API ») n'ont pas cette ligne.
+
+Essayé le 27/12/2026 au laboratoire (Bitcoin et Bitcoin Cash sur Miningcore, Lataris et FIZZY déclarées à côté, Chrome sans écran, politique de contenu du vrai site), `outils-labo/ui_links_check.py`, 24 vérifications passées : rien avant l'application ; les trois liens de Bitcoin avec leurs libellés ; aucun lien pour une monnaie vidée ; GitHub seul pour FIZZY ; « Source code » pour un dépôt hors de GitHub ; pas de ligne sur l'accueil ni sur « My miner » ; pas de défilement horizontal à 360 px ; aucune erreur de console. Non essayé : le serveur réel, les pages de Canary et de Shear (même fonction, non jouées), un autre navigateur que Chrome.
+
 ## Page « API » (21/12/2026)
 
 Quatrième entrée du menu, adresse `#api`. Elle décrit en anglais les routes de lecture : règles (lecture seule, `GET`, limite de débit, ouverture aux autres sites), la route unifiée `/api/v1/` avec la table de ses champs, les routes d'un mineur et celles des blocs et paiements d'une pool. Les exemples sont écrits avec l'adresse du site ouvert, la liste des monnaies est lue dans `/api/v1/pools` (la page s'affiche sans elle), et les exemples par pool prennent un identifiant de pool réel. Service, règles et essais : `xtrapool-api/README.md` ; contrôles dans Chrome : `outils-labo/ui_api_check.py` (22 contrôles réussis le 21/12/2026, à 1180 px et 390 px).

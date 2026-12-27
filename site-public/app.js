@@ -558,6 +558,7 @@
           ports.map((p) => el('span', { class: 'chip' }, p.label)),
           f ? el('span', { class: 'chip' }, 'fee ' + fmtNumber(f.fee, 2) + '%') : null,
           f && f.payoutMin ? el('span', { class: 'chip' }, 'minimum payout ' + fmtAmount(f.payoutMin, symbol)) : null),
+        coinLinks(ext.id),
         el('p', { class: 'muted' }, ext.label + ' has its own proof of work and its own miner. This pool runs beside the others: '
           + 'it shows current figures only, without history charts. Rates are in tickets per second, the measure of that miner.'),
         f && f.network && f.network !== 'mainnet' ? el('p', { class: 'banner bad' }, 'This pool is on the ' + f.network + ' network, not on the main network: its coins have no value.') : null,
@@ -714,6 +715,7 @@
           fee !== null ? el('span', { class: 'chip' }, fee > 0 ? 'fee ' + fmtNumber(fee, 2) + '%' : 'no fee') : null,
           syncing ? el('span', { class: 'chip' }, 'syncing') : null,
           el('span', { class: 'chip' }, 'no custody')),
+        coinLinks(ext.id),
         el('p', { class: 'muted' }, ext.label + ' has its own miner, and its chain pays miners itself: this pool hands out work and holds nothing. '
           + 'It runs beside the others and shows current figures only, without history charts.'),
         f && f.network && f.network !== 'mainnet' ? el('p', { class: 'banner bad' }, 'This pool is on the ' + f.network + ' network, not on the main network: its coins have no value.') : null,
@@ -1251,6 +1253,7 @@
           api && api.coin ? el('span', { class: 'chip' }, api.coin.algorithm) : null,
           api ? el('span', { class: 'chip' }, 'fee ' + fmtNumber(api.poolFeePercent, 2) + '%') : null,
           api ? el('span', { class: 'chip' }, pool.directSolo ? 'paid in the block' : 'minimum payout ' + fmtAmount(pay.minimumPayment, symbol)) : null),
+        coinLinks(coin.coin),
         tabs,
         tiles),
       charts,
@@ -1322,6 +1325,7 @@
           el('span', { class: 'chip' }, 'PPLNS'),
           f ? el('span', { class: 'chip' }, 'fee ' + fmtNumber(f.fee, 2) + '%') : null,
           f && f.payoutMin ? el('span', { class: 'chip' }, 'minimum payout ' + fmtAmount(f.payoutMin, symbol)) : null),
+        coinLinks(ext.id),
         el('p', { class: 'muted' }, ext.label + ' has its own pool protocol and its own miner, and two mining algorithms on one chain. This pool runs beside the others: '
           + 'it shows current figures only, without history charts.'),
         f && !f.payouts ? el('p', { class: 'banner bad' }, 'Payments are paused on this pool for now. Shares and balances keep being counted.') : null,
@@ -1413,6 +1417,7 @@
           el('span', { class: 'chip' }, 'PPLNS'),
           f ? el('span', { class: 'chip' }, 'fee ' + fmtNumber(f.fee, 2) + '%') : null,
           minPayout ? el('span', { class: 'chip' }, 'minimum payout ' + fmtAmount(minPayout, symbol)) : null),
+        coinLinks(ext.id),
         el('p', { class: 'muted' }, ext.label + ' has its own pool protocol and its own miner. This pool runs beside the others: '
           + 'it shows current figures only, without history charts.'),
         tiles),
@@ -1988,6 +1993,24 @@
         el('p', {}, route('/api/pools/' + poolId + '/performance')),
         el('p', { class: 'muted' }, 'These three, and the routes of one miner, are those of the pool software itself (Miningcore); ', el('code', {}, '/api/pools'), ' lists every pool in its own format.')),
     ];
+  }
+
+  // ------------------------------------------------------------ links of a coin
+  //
+  // Under the title of a coin's page: the project's website, a block explorer and its source
+  // code, as the operator typed them in the administration (site.json, "links", by coin).
+
+  function coinLinks(key) {
+    const set = S.site && S.site.links && typeof S.site.links === 'object' ? S.site.links[key] : null;
+    if (!set || typeof set !== 'object') return null;
+    const fine = (url) => typeof url === 'string' && url.length <= 200 && /^https:\/\/[A-Za-z0-9.-]+\.[A-Za-z0-9-]+(\/[^\s"<>\\^`{|}]*)?$/.test(url);
+    const items = [
+      ['Website', set.website],
+      ['Explorer', set.explorer],
+      [fine(set.source) && /^https:\/\/github\.com\//.test(set.source) ? 'GitHub' : 'Source code', set.source],
+    ].filter(([, url]) => fine(url));
+    if (!items.length) return null;
+    return el('p', { class: 'links' }, items.map(([label, url]) => el('a', { href: url, rel: 'noopener noreferrer', target: '_blank' }, label)));
   }
 
   // ------------------------------------------------------------ news ticker
