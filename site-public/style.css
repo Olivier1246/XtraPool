@@ -19,6 +19,10 @@ a{color:var(--accent)} a:hover{color:var(--accent-hi)}
 .strong{font-weight:600}
 
 .top,.foot,main,.banner{max-width:75rem;margin:0 auto;padding-left:1.5rem;padding-right:1.5rem}
+/* Picture above the header, centred: a row of mining machines with the name of the site. */
+.masthead{display:flex;justify-content:center;padding:1rem 1.5rem 0}
+.masthead a{display:block;line-height:0;border-radius:4px}
+.masthead img{display:block;width:100%;max-width:468px;height:auto}
 .top{display:flex;flex-wrap:wrap;gap:.75rem 1.5rem;align-items:center;justify-content:space-between;padding-top:1.1rem;padding-bottom:1.1rem}
 .top::after{content:"";flex:0 0 100%;border-bottom:1px solid var(--line);margin-top:.35rem}
 .brand{font-weight:800;font-size:1.4rem;letter-spacing:-.02em;color:var(--ink);text-decoration:none}
