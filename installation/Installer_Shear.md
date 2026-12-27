@@ -268,10 +268,11 @@ Copier ce fichier vers le PC (WinSCP, `scp`), puis Continuum, « Flux », « Imp
 - La pool ne démarre qu'une fois son nœud à jour. Limite de ce contrôle : il ne connaît pas la hauteur du réseau. Un nœud qui n'avance plus, avec un pair, est pris pour un nœud à jour.
 - **Pas de garde-fou « nœud seul »** comme pour FIZZY : le nœud ne publie son nombre de pairs que dans son journal. La pool ne donne du travail que tant qu'elle est au niveau de son nœud, mais un nœud isolé du réseau continuerait à faire miner sur sa propre chaîne. À surveiller par `shearctl status` ; je peux écrire une surveillance du journal si tu la veux.
 - La puissance affichée vient des parts des dix dernières minutes ; une machine en envoie environ une par heure. Sur une petite pool, ce chiffre varie beaucoup.
+- **Blocs affichés : seulement ceux que la chaîne a gardés** (demande d'Olivier du 27/12/2026). Le compteur de la pool compte toute part qui valait un bloc à son arrivée, même si le bloc d'un autre mineur l'a devancée : le 27/12/2026 il disait 2 pour un seul bloc gardé (le 6 947). Le relais local (0.3.0) remplace donc ce chiffre par le nombre de blocs gardés, qu'il tient lui-même à partir de la liste des dix derniers blocs de la pool, et qu'il garde dans `/var/lib/shear-front/kept-blocks.json` ; le compteur d'origine reste lisible sous `blocksFound`. Un bloc compte dès qu'il est dans la liste et pour de bon une fois confirmé. Limites : le compte repart de zéro avec la pool, comme tous ses chiffres ; le nombre de blocs par machine (« My miner ») reste celui de la pool ; une pool qui trouverait plus de dix blocs en un quart d'heure serait sous-comptée (vu au laboratoire, à un bloc toutes les 5 secondes).
 
 ### Mettre à jour une installation faite avant le 26/12/2026 au soir
 
-Dans le conteneur, avec les nouveaux scripts, sans arrêter la pool :
+Même marche pour toute mise à jour des scripts (dernière : 27/12/2026, relais local 0.3.0). Dans le conteneur, avec les nouveaux scripts, sans arrêter la pool :
 
 ```bash
 ./install-node.sh

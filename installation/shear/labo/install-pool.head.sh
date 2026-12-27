@@ -476,6 +476,10 @@ Restart=always
 RestartSec=2
 LimitNOFILE=16384
 MemoryMax=256M
+# The one place it writes: the list of the pool's blocks the chain kept.
+StateDirectory=shear-front
+StateDirectoryMode=0700
+Environment=XSF_STATE_DIR=/var/lib/shear-front
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -544,6 +548,8 @@ if [ "$HAVE_SYSTEMD" -eq 1 ]; then
         NODE_BEHIND=1
         info "le nœud n'a pas encore rejoint le réseau : la pool attend, et démarrera seule quand il le suivra."
         info "Suivre : shearctl status. Elle reprendra alors toute la chaîne à son tour (des heures) avant de donner du travail."
+    elif [ "${POOL_KEPT:-0}" -eq 1 ]; then
+        info "la pool n'a pas été redémarrée : elle garde sa chaîne."
     else
         info "la pool reprend la chaîne auprès du nœud ; attente de sa réponse (trois minutes au plus)…"
     fi
@@ -569,12 +575,19 @@ fi
 
 if [ "$READY" -eq 1 ]; then
     say "Contrôle"
-    DOC="$(curl -s --max-time 5 "http://$LISTEN:$STATS_PORT/pool/stats" 2>/dev/null || true)"
+    # The front was just started again: it is given a few seconds to listen.
+    DOC=""
+    for _ in $(seq 1 10); do
+        DOC="$(curl -s --max-time 5 "http://$LISTEN:$STATS_PORT/pool/stats" 2>/dev/null || true)"
+        [ -z "$DOC" ] || break
+        sleep 1
+    done
     if [ -n "$DOC" ]; then
         printf '%s' "$DOC" | "$RUNTIME" -e '
 let t = ""; process.stdin.on("data", (c) => { t += c; }).on("end", () => {
   try {
     const d = JSON.parse(t);
+    if (d.state === "syncing") { console.log(`   le front répond (xtrapool-shear ${d.version}) ; la pool reprend sa chaîne${Number.isInteger(d.sync_height) ? ` (bloc ${d.sync_height})` : ""} : pas encore de travail pour les mineurs.`); return; }
     if (!d.up) { console.log("   ATTENTION : le front répond, mais la pool ne lui répond pas."); return; }
     console.log(`   le front répond : xtrapool-shear ${d.version}, réseau ${d.network}, port des mineurs ${d.port}, frais ${d.fee_percent} %`);
     console.log(`   pool : hauteur ${d.shear.height}, ${Number(d.shear.bits).toFixed(2)} bits, ${d.shear.miners} machine(s)`);

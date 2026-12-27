@@ -286,6 +286,7 @@ Shear est servie par le serveur de pool du projet Shear lui-même, qui tourne av
 - Le contrôle de fin se présente à la pool sous le nom de machine `xtrapool-check` : elle le compte comme une machine vue une fois.
 - Pas de ligne PROXY : la pool de Shear ne la lit pas.
 - Après chaque démarrage, cette pool reprend toute sa chaîne auprès de son nœud, pendant des heures (4 h 18 le 26/12/2026). Son relais local le dit (`"state": "syncing"`, depuis sa version 0.2.0) : le script l'écrit, le site affiche « syncing its chain » au lieu de « offline », l'administration « synchronisation en cours ». L'API publique ne liste pas la pool pendant ce temps.
+- Le nombre de blocs que le site, l'API et l'administration affichent pour Shear est celui des blocs que la chaîne a gardés : le relais local (0.3.0) le met à la place du compteur de la pool, qui compte aussi les blocs devancés. Rien à changer sur ce serveur.
 
 Essais du 26/12/2026 (laboratoire, cette partie du script jouée seule par `outils-labo/api_install_part.sh --shear-upstream`, la pool installée par `shear/install-pool.sh` sur une chaîne privée dans un espace réseau séparé, `outils-labo/shear_lab_up.sh`) : `Installer_Shear.md`, « Essais ». **Non essayé : le script entier, systemd, `ufw` actif, IPv6, le serveur d'Olivier, Caddy devant nginx.**
 
