@@ -28,7 +28,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use nodes::Family;
-use ops::{DrainInfo, ExternalChoice, Notice, NoticeLevel, Outcome, Settings, State};
+use ops::{CoinLinks, DrainInfo, ExternalChoice, Notice, NoticeLevel, Outcome, Settings, State};
 use rules::{next_state, CoinState, Model};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -1044,6 +1044,7 @@ async fn settings_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) ->
 <input type="hidden" name="contact_present" value="1">
 <p><input type="text" name="contact_email" value="{contact_email}" maxlength="254" placeholder="contact@exemple.org"></p>
 <p class="muted">Affichée au pied de chaque page du site, avec un lien pour écrire. Elle devient publique. Champ vide : rien n'est affiché. La changer ne redémarre rien.</p>
+{links_block}
 <h2 id="bandeau">Bandeau du site</h2>
 <p class="muted">Le site affiche de lui-même les pools hors ligne, les paiements suspendus et, sur sa page d'accueil, les derniers blocs trouvés. Ce message s'y ajoute, sur toutes les pages. L'enregistrer ne redémarre rien.</p>
 <input type="hidden" name="notice_present" value="1">
@@ -1056,6 +1057,7 @@ async fn settings_page(AxumState(app): AxumState<Shared>, headers: HeaderMap) ->
 <p><button type="submit">Vérifier les changements</button></p>
 </form>"#,
         contact_email = esc(view.state.contact_email.as_deref().unwrap_or_default()),
+        links_block = links_block(&app.settings, &view),
         notice_on = if notice.is_some_and(|n| n.shown) {
             " checked"
         } else {
@@ -1154,6 +1156,7 @@ async fn wanted_state(
     }
     let notice = wanted_notice(&view.state, form, ops::unix_now())?;
     let contact_email = wanted_contact(&view.state, form)?;
+    let links = wanted_links(&app.settings, view, form)?;
     Ok(State {
         pool_name: name,
         stratum_host,
@@ -1161,7 +1164,182 @@ async fn wanted_state(
         external,
         notice,
         contact_email,
+        links,
     })
+}
+
+/// The coins that have a page on the website, with their display name: those Miningcore
+/// serves, then the pools that run beside it. The key is the one of the page's address.
+fn link_rows(settings: &Settings, view: &View) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = view
+        .model
+        .coins
+        .iter()
+        .map(|coin| (coin.clone(), settings.label(&view.model, coin)))
+        .collect();
+    for pool in external::declared(settings) {
+        if !rows.iter().any(|(key, _)| *key == pool.id) {
+            rows.push((pool.id, pool.label));
+        }
+    }
+    rows
+}
+
+/// What is offered for a coin nothing was applied for yet: the website, the explorer and
+/// the source code that Miningcore's list of coins gives, or, for a pool beside Miningcore,
+/// the repository of the miner the installer named. Offered in the form, published only
+/// once the operator applies it.
+fn suggested_links(settings: &Settings, key: &str) -> CoinLinks {
+    let text = |value: &serde_json::Value| -> Option<String> {
+        value
+            .as_str()
+            .map(|v| v.trim().to_string())
+            .filter(|v| ops::valid_link(v))
+    };
+    let read = |path: &str| -> Option<serde_json::Value> {
+        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    };
+    let mut files = vec![settings.coins_file.clone()];
+    if let Some(custom) = &settings.custom_coins_file {
+        files.push(custom.clone());
+    }
+    let mut links = CoinLinks::default();
+    for doc in files.iter().filter_map(|path| read(path)) {
+        let def = &doc[key];
+        if !def.is_object() {
+            continue;
+        }
+        links = CoinLinks {
+            website: text(&def["website"]),
+            // The list gives the address of a block: the explorer is the site it is on.
+            explorer: def["explorerBlockLink"]
+                .as_str()
+                .and_then(|link| link.strip_prefix("https://"))
+                .and_then(|rest| rest.split('/').next())
+                .map(|host| format!("https://{host}/"))
+                .filter(|v| ops::valid_link(v)),
+            source: text(&def["github"]),
+        };
+    }
+    if links.is_empty() {
+        if let Some(doc) = read(&settings.external_file) {
+            let pool = doc["pools"]
+                .as_array()
+                .and_then(|pools| pools.iter().find(|p| p["id"] == key));
+            // `https://github.com/OWNER/REPO/releases…` → the repository itself.
+            links.source = pool
+                .and_then(|p| p["minerUrl"].as_str())
+                .and_then(|url| url.strip_prefix("https://github.com/"))
+                .map(|rest| rest.split('/').take(2).collect::<Vec<_>>())
+                .filter(|parts| parts.len() == 2 && parts.iter().all(|p| !p.is_empty()))
+                .map(|parts| format!("https://github.com/{}/{}", parts[0], parts[1]))
+                .filter(|v| ops::valid_link(v));
+        }
+    }
+    links
+}
+
+const LINK_FIELDS: [(&str, &str); 3] = [
+    ("w", "site du projet"),
+    ("e", "explorateur"),
+    ("s", "code source"),
+];
+
+/// The table of links of the page « Réglages de la pool ».
+fn links_block(settings: &Settings, view: &View) -> String {
+    let rows = link_rows(settings, view);
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut offered = false;
+    let lines: String = rows
+        .iter()
+        .map(|(key, label)| {
+            let (links, applied) = match view.state.links.get(key) {
+                Some(links) => (links.clone(), true),
+                None => (suggested_links(settings, key), false),
+            };
+            let proposed = !applied && !links.is_empty();
+            offered |= proposed;
+            let cell = |field: &str, value: &Option<String>| {
+                format!(
+                    r#"<td><input type="text" name="link_{field}_{key}" value="{}" maxlength="200" placeholder="https://…" aria-label="{} : {field}"></td>"#,
+                    esc(value.as_deref().unwrap_or_default()),
+                    esc(label),
+                    key = esc(key),
+                )
+            };
+            format!(
+                "<tr><th scope=\"row\">{}{}</th>{}{}{}</tr>",
+                esc(label),
+                if proposed { r#" <span class="tag warn">proposé</span>"# } else { "" },
+                cell("w", &links.website),
+                cell("e", &links.explorer),
+                cell("s", &links.source),
+            )
+        })
+        .collect();
+    format!(
+        r#"<h2 id="liens">Liens des monnaies</h2>
+<input type="hidden" name="links_present" value="1">
+<p class="muted">Affichés sur la page de chaque monnaie du site, sous son titre : le site du projet, un explorateur de blocs et le code source (GitHub ou autre). Adresses en <code>https://</code> ; champ vide : pas de lien. Les enregistrer ne redémarre rien.</p>
+<div class="scroll"><table><thead><tr><th>Monnaie</th><th>Site du projet</th><th>Explorateur</th><th>Code source</th></tr></thead><tbody>{lines}</tbody></table></div>{note}"#,
+        note = if offered {
+            r#"<p class="muted">« proposé » : rien n'est encore enregistré pour cette monnaie. Les adresses affichées viennent de la liste des monnaies de Miningcore, ou de la page du mineur donnée à l'installation : à vérifier, corriger ou vider. Elles n'apparaissent sur le site qu'une fois ce formulaire appliqué.</p>"#
+        } else {
+            ""
+        },
+    )
+}
+
+/// The links the form asks for. Only the form that shows them can change them; it then
+/// decides for every coin it lists, an emptied line included.
+fn wanted_links(
+    settings: &Settings,
+    view: &View,
+    form: &HashMap<String, String>,
+) -> Result<BTreeMap<String, CoinLinks>, String> {
+    if form.get("links_present").is_none_or(|v| v != "1") {
+        return Ok(view.state.links.clone());
+    }
+    let mut wanted = BTreeMap::new();
+    for (key, label) in link_rows(settings, view) {
+        let read = |field: &str, name: &str| -> Result<Option<String>, String> {
+            let typed = form
+                .get(&format!("link_{field}_{key}"))
+                .map(|v| v.trim())
+                .unwrap_or_default();
+            if typed.is_empty() {
+                Ok(None)
+            } else if ops::valid_link(typed) {
+                Ok(Some(typed.to_string()))
+            } else {
+                Err(format!(
+                    "Liens de {label} : {name} invalide. Attendu une adresse en https://, de 200 caractères au plus, sans espace."
+                ))
+            }
+        };
+        let links = CoinLinks {
+            website: read("w", LINK_FIELDS[0].1)?,
+            explorer: read("e", LINK_FIELDS[1].1)?,
+            source: read("s", LINK_FIELDS[2].1)?,
+        };
+        wanted.insert(key, links);
+    }
+    Ok(wanted)
+}
+
+/// One line saying which links a coin gets.
+fn links_text(links: Option<&CoinLinks>) -> String {
+    let Some(links) = links.filter(|l| !l.is_empty()) else {
+        return "aucun lien".to_string();
+    };
+    [&links.website, &links.explorer, &links.source]
+        .iter()
+        .zip(LINK_FIELDS)
+        .filter_map(|(value, (_, name))| value.as_ref().map(|v| format!("{name} {}", esc(v))))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The contact address the form asks for. Like the message of the ticker, only the form
@@ -1303,6 +1481,19 @@ fn changes(app: &App, view: &View, wanted: &State) -> Vec<String> {
             esc(after.as_deref().unwrap_or("aucune"))
         ));
     }
+    let link_labels: BTreeMap<String, String> =
+        link_rows(&app.settings, view).into_iter().collect();
+    for (key, links) in &wanted.links {
+        let before = view.state.links.get(key);
+        if before != Some(links) && !(before.is_none() && links.is_empty()) {
+            list.push(format!(
+                "Liens de {} : {} → {}",
+                esc(link_labels.get(key).unwrap_or(key)),
+                links_text(before),
+                links_text(Some(links))
+            ));
+        }
+    }
     if wanted.contact_email != view.state.contact_email {
         let shown = |e: &Option<String>| match e {
             Some(e) => format!("« {} »", esc(e)),
@@ -1432,6 +1623,21 @@ async fn preview(
                     esc(&pool.id)
                 ));
             }
+        }
+    }
+    if form.get("links_present").is_some_and(|v| v == "1") {
+        hidden.push_str(r#"<input type="hidden" name="links_present" value="1">"#);
+        let mut fields: Vec<(&String, &String)> = form
+            .iter()
+            .filter(|(name, _)| name.starts_with("link_"))
+            .collect();
+        fields.sort();
+        for (name, value) in fields {
+            hidden.push_str(&format!(
+                r#"<input type="hidden" name="{}" value="{}">"#,
+                esc(name),
+                esc(value.trim())
+            ));
         }
     }
     if form.get("contact_present").is_some_and(|v| v == "1") {
@@ -5099,6 +5305,7 @@ mod tests {
             external: BTreeMap::new(),
             notice: None,
             contact_email: None,
+            links: BTreeMap::new(),
         };
         // A state without any choice is written as before this version, and one written
         // before this version is read.
@@ -5170,6 +5377,7 @@ mod tests {
             external: BTreeMap::new(),
             notice: None,
             contact_email: None,
+            links: BTreeMap::new(),
         };
         let typed = |v: &str| HashMap::from([("stratum_host".to_string(), v.to_string())]);
 
@@ -5219,6 +5427,84 @@ mod tests {
     }
 
     #[test]
+    fn a_link_of_a_coin_is_an_https_address_and_nothing_else() {
+        for good in [
+            "https://zecnero.org/",
+            "https://www.blockchain.com/btc",
+            "https://github.com/monero-project/monero",
+            "https://explorer.example.org/block?x=1&y=2#top",
+        ] {
+            assert!(ops::valid_link(good), "{good}");
+        }
+        for bad in [
+            "",
+            "zecnero.org",
+            "http://zecnero.org/",
+            "https://",
+            "https://localhost/",
+            "https://zecnero.org/a b",
+            "https://zecnero.org/\"x",
+            "https://zecnero.org/<b>",
+            "javascript:alert(1)",
+            "https://user@zecnero.org/",
+            "https://zecnero.org:8443/",
+            "https://.org/",
+            "https://zecnero.org./x",
+            "https://zécnero.org/",
+        ] {
+            assert!(!ops::valid_link(bad), "{bad}");
+        }
+        assert!(!ops::valid_link(&format!(
+            "https://zecnero.org/{}",
+            "x".repeat(200)
+        )));
+    }
+
+    #[test]
+    fn the_links_of_the_coins_reach_the_site_file_once_applied_and_only_the_filled_ones() {
+        let settings = example_settings();
+        let model = rules::Model::from_base(&serde_json::json!({"pools": []})).unwrap();
+        let mut state = State {
+            pool_name: "XtraPool".into(),
+            stratum_host: None,
+            coins: BTreeMap::new(),
+            external: BTreeMap::new(),
+            notice: None,
+            contact_email: None,
+            links: BTreeMap::new(),
+        };
+        let site = |state: &State| -> serde_json::Value {
+            serde_json::from_str(&ops::site_json_at(&settings, &model, state, None, 100)).unwrap()
+        };
+        assert!(site(&state).get("links").is_none());
+        assert!(!serde_json::to_string(&state).unwrap().contains("links"));
+        state.links.insert("monero".into(), CoinLinks::default());
+        state.links.insert(
+            "zecnero".into(),
+            CoinLinks {
+                website: Some("https://zecnero.org/".into()),
+                explorer: None,
+                source: Some("https://gitlab.com/zecnero/zecnerod".into()),
+            },
+        );
+        let doc = site(&state);
+        assert_eq!(
+            doc["links"],
+            serde_json::json!({"zecnero": {"website": "https://zecnero.org/", "source": "https://gitlab.com/zecnero/zecnerod"}})
+        );
+        // the emptied line stays in the state: it is the operator's answer, not a gap to offer again
+        let text = serde_json::to_string(&state).unwrap();
+        let back: State = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, state);
+        assert!(back.links["monero"].is_empty());
+        assert_eq!(links_text(back.links.get("monero")), "aucun lien");
+        assert_eq!(
+            links_text(back.links.get("zecnero")),
+            "site du projet https://zecnero.org/, code source https://gitlab.com/zecnero/zecnerod"
+        );
+    }
+
+    #[test]
     fn the_contact_address_is_read_from_its_form_only_checked_and_given_to_the_site() {
         for good in [
             "xtrapool@cmails.eu",
@@ -5257,6 +5543,7 @@ mod tests {
             external: BTreeMap::new(),
             notice: None,
             contact_email: None,
+            links: BTreeMap::new(),
         };
         let form = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
             pairs
@@ -5307,6 +5594,7 @@ mod tests {
             external: BTreeMap::new(),
             notice: None,
             contact_email: None,
+            links: BTreeMap::new(),
         };
         let form = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
             pairs
@@ -5429,6 +5717,7 @@ mod tests {
             external: BTreeMap::new(),
             notice: None,
             contact_email: None,
+            links: BTreeMap::new(),
         };
         let site = |state: &State, paused: Option<bool>, now: u64| -> serde_json::Value {
             serde_json::from_str(&ops::site_json_at(&settings, &model, state, paused, now)).unwrap()
