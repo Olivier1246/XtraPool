@@ -1,4 +1,4 @@
-"""Headless-browser check of the picture above the header of the website (miners.svg):
+"""Headless-browser check of the picture above the header of the website (masthead.svg, the name of the site):
 loaded under the site's content policy, centred, on every page, and narrower screens.
 
 Usage: ui_masthead_check.py SITE SHOTS_DIR
@@ -37,11 +37,17 @@ with sync_playwright() as p:
         return pg.evaluate(LOOK)
 
     m = look("")
-    check("the file is served as an SVG picture", answers.get("miners.svg", (0, ""))[0] == 200 and "image/svg+xml" in answers["miners.svg"][1], answers)
+    check("the file is served as an SVG picture", answers.get("masthead.svg", (0, ""))[0] == 200 and "image/svg+xml" in answers["masthead.svg"][1], answers)
     check("loaded: 468 by 60", m["complete"] and m["nw"] == 468 and m["nh"] == 60 and abs(m["w"] - 468) < 0.5 and abs(m["h"] - 60) < 0.5, m)
     check("centred", abs(m["left"] - m["right"]) <= 1, m)
     check("above the header, not over it", m["top"] >= 0 and m["bottom"] <= m["headerTop"], m)
     check("one picture, named, links to the home page", m["count"] == 1 and m["alt"] == "XtraPool.net" and m["href"] == "#", m)
+    h = pg.evaluate("""() => { const n = document.querySelector('header.top nav').getBoundingClientRect(), w = document.documentElement.clientWidth;
+      return { brand: !!document.getElementById('brand') || !!document.querySelector('.brand'), left: n.left, right: w - n.right,
+               links: document.querySelectorAll('header.top nav a').length, title: document.title }; }""")
+    check("the name is no longer written a second time in the header", not h["brand"], h)
+    check("the menu is under the picture, centred, with its four links", h["links"] == 4 and abs(h["left"] - h["right"]) <= 1, h)
+    check("the tab still carries the name of the pool", h["title"] == "XtraPool", h)
     pg.screenshot(path=SHOTS + "/masthead-1280.png")
     pg.locator(".masthead").screenshot(path=SHOTS + "/masthead-only.png")
 
