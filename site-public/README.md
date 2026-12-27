@@ -99,7 +99,7 @@ L'historique existe déjà dans la base : Miningcore le garde 180 jours. Rien n'
 
 Ce que `site.json` pilote, vérifié en test :
 
-- **Nom de la pool** : titre de l'onglet et en-tête.
+- **Nom de la pool** : titre de l'onglet (et l'en-tête jusqu'au 27/12/2026 ; voir « Image d'en-tête »).
 - **Monnaie décochée dans l'administration** : sa ligne disparaît de l'accueil et sa page répond « Coin unavailable ». Elle reste proposée dans « My miner », avec la mention « mining stopped, payments still running », tant qu'elle n'est pas complètement éteinte.
 - **Minage fusionné** : la page Litecoin donne le mot de passe `doge=YOUR_DOGE_ADDRESS` ; la page Dogecoin explique qu'elle se mine par la connexion Litecoin. Si Dogecoin est décochée, le mot de passe Litecoin redevient `x`.
 - **Bitcoin solo direct** : la page indique que le bloc paie directement le mineur et n'affiche ni paiement minimum ni liste de paiements.
@@ -275,15 +275,15 @@ Essayé le 27/12/2026 au laboratoire (Bitcoin et Bitcoin Cash sur Miningcore, La
 
 ## Image d'en-tête (27/12/2026)
 
-Demande d'Olivier : une bannière de 468 × 60 en haut au centre du site, au nom « XtraPool.net », avec des dessins de machines de minage en arrière-plan. Il a retenu, parmi les maquettes, la rangée de machines vues de trois quarts, sans les symboles des monnaies.
+Demande d'Olivier : une bannière de 468 × 60 en haut au centre du site, au nom « XtraPool.net ». Une première version, le même jour, portait une rangée de machines de minage dessinées (fichier `miners.svg`) ; il l'a fait remplacer par le nom seul, et a fait retirer le nom « XtraPool » qui restait écrit dans l'en-tête.
 
-- Fichier `miners.svg` : un dessin vectoriel de 16 Ko, sans script, sans lien et sans ressource extérieure. Le nom y est écrit en texte, avec les polices du système du visiteur, comme le reste du site.
-- Elle est au-dessus de l'en-tête, centrée, sur toutes les pages ; un clic ramène à l'accueil. Sur un écran plus étroit que 468 px elle rétrécit en gardant ses proportions.
-- Le nom écrit dans l'image est fixe : il ne suit pas le nom de la pool saisi dans l'administration.
+- Fichier `masthead.svg` : le nom, en texte, avec les polices du système du visiteur comme le reste du site ; « .net » dans le vert du site. Sans script, sans lien, sans ressource extérieure, sans fond.
+- Elle est au-dessus du menu, centrée, sur toutes les pages ; un clic ramène à l'accueil. Sur un écran plus étroit que 468 px elle rétrécit en gardant ses proportions.
+- Le menu est centré dessous. L'en-tête ne porte plus le nom de la pool : celui saisi dans l'administration reste le titre de l'onglet, et le nom écrit dans l'image est fixe.
 - Ni le fichier ni sa classe (`masthead`) ne portent les mots « banner », « ad » ou « 468 », que les bloqueurs de publicité masquent.
-- `install.sh` copie le fichier avec les trois autres.
+- `install.sh` copie le fichier avec les trois autres, et retire `miners.svg` s'il est resté de la première version.
 
-Essayé le 27/12/2026 au laboratoire (site servi par `ext_lab_site.py` avec la politique de contenu du vrai site, Miningcore arrêté, Chrome sans écran), `outils-labo/ui_masthead_check.py`, 14 vérifications passées : fichier servi en `image/svg+xml`, 468 × 60, centrée, au-dessus de l'en-tête, présente sur l'accueil, « My miner », « Calculator », « API » et une page inconnue, retour à l'accueil au clic, largeurs de 800, 480 et 360 px sans défilement horizontal, rien de refusé par la politique de contenu. Regardé sur captures à 1 280 et 360 px. Non essayé : le serveur réel (nginx et Caddy devant le fichier), `install.sh` en entier, un autre navigateur que Chrome, un navigateur avec bloqueur de publicité.
+Essayé le 27/12/2026 au laboratoire (site servi par `ext_lab_site.py` avec la politique de contenu du vrai site, Miningcore arrêté, Chrome sans écran), `outils-labo/ui_masthead_check.py`, 17 vérifications passées : fichier servi en `image/svg+xml`, 468 × 60, centrée, au-dessus de l'en-tête, plus de second nom dans l'en-tête, menu centré avec ses quatre liens, titre de l'onglet inchangé, présente sur l'accueil, « My miner », « Calculator », « API » et une page inconnue, retour à l'accueil au clic, largeurs de 800, 480 et 360 px sans défilement horizontal, rien de refusé par la politique de contenu. Regardé sur capture à 1 280 px. Non essayé : le serveur réel (nginx et Caddy devant le fichier), `install.sh` en entier, un autre navigateur que Chrome, un navigateur avec bloqueur de publicité. `outils-labo/ui_check.py`, script ancien déjà hors d'usage, lit encore le nom dans l'en-tête.
 
 ## Page « API » (21/12/2026)
 
@@ -450,7 +450,7 @@ Deux blocs Litecoin n'ont pas été acceptés pendant la préparation des donné
 | Fichier | Rôle |
 | --- | --- |
 | `index.html` | Structure de la page. |
-| `miners.svg` | Image d'en-tête : rangée de machines de minage et nom du site. |
+| `masthead.svg` | Image d'en-tête : le nom du site. |
 | `style.css` | Apparence (un seul thème, sombre), courbes. |
 | `app.js` | Lecture de `site.json`, de l'API et de `external.json`, pages, courbes, calculateur, mise à jour. |
 | `external.json` | Liste vide des pools à côté de Miningcore ; `install.sh` la remplace là où `ltr-pool` existe ou là où `--fizzy-upstream` a été donné. |

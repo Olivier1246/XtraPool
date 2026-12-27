@@ -465,7 +465,7 @@ Non essayé sur le laboratoire : tout ce qui passe par systemd (démarrage des s
 | `/var/lib/xtrapool-admin/state/` | `xtrapool-admin:xtrapool-admin` | 0750 | `state.json`, et les saisies de la page : `pools.json` (monnaies ajoutées) et `nodes.json` (accès aux nœuds), qui contiennent des mots de passe RPC |
 | `/var/lib/xtrapool-admin/miningcore/` | `xtrapool-admin:miningcore` | 2750 | `config.json` lu par Miningcore, et sa copie précédente ; `coins.custom.json`, les monnaies définies depuis la page (non régénérable : à sauvegarder) |
 | `/var/lib/xtrapool-admin/public/` | `xtrapool-admin:www-data` | 2750 | `site.json` lu par nginx |
-| `/var/www/xtrapool/` | `root:root` | 0755 | `index.html`, `style.css`, `app.js`, `miners.svg` |
+| `/var/www/xtrapool/` | `root:root` | 0755 | `index.html`, `style.css`, `app.js`, `masthead.svg` |
 | `/usr/local/bin/xtrapool-admin` | `root:root` | 0755 | Programme |
 
 Le « 2 » de 2750 fait hériter le groupe du dossier aux fichiers créés : le service écrit ses fichiers en 0640, Miningcore lit `config.json` par le groupe `miningcore`, nginx lit `site.json` par le groupe `www-data`.
@@ -503,7 +503,7 @@ sudo ln -sfn /var/lib/xtrapool-admin/miningcore/config.json /etc/miningcore/conf
 # Programme et site
 sudo install -m 0755 -o root -g root xtrapool-admin /usr/local/bin/xtrapool-admin
 sudo install -d -m 0755 -o root -g root /var/www/xtrapool
-sudo install -m 0644 -o root -g root index.html style.css app.js miners.svg /var/www/xtrapool/
+sudo install -m 0644 -o root -g root index.html style.css app.js masthead.svg /var/www/xtrapool/
 ```
 
 ## 3. Miningcore

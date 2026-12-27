@@ -245,7 +245,6 @@
     S.pools = new Map((pools.pools || []).map((p) => [p.id, p]));
     S.loadedAt = Date.now();
     document.title = site.poolName;
-    document.getElementById('brand').textContent = site.poolName;
     await loadExternal();
   }
 
