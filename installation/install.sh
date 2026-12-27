@@ -281,7 +281,7 @@ REPO="$(cd "$HERE/.." && pwd)"
 for needed in "$HERE/nginx/xtrapool.conf" "$HERE/systemd/xtrapool-admin.service" \
               "$HERE/polkit/50-xtrapool-admin.rules" "$HERE/postgres/admin_readonly_role.sql" \
               "$HERE/postgres/admin_payout_role.sql" \
-              "$REPO/site-public/index.html" "$REPO/site-public/external.json" \
+              "$REPO/site-public/index.html" "$REPO/site-public/external.json" "$REPO/site-public/miners.svg" \
               "$HERE/nginx/locations/lataris.conf" "$HERE/systemd/xtrapool-ltr.service" \
               "$HERE/nginx/locations/fizzy.conf" "$HERE/nginx/fizzy-miners.conf" \
               "$HERE/nginx/fizzy-node.conf" "$HERE/fizzy/xtrapool-fizzy-hello" \
@@ -694,7 +694,7 @@ fi
 
 say "Site public"
 install -d -m 0755 -o root -g root /var/www/xtrapool
-install -m 0644 -o root -g root "$REPO/site-public/index.html" "$REPO/site-public/style.css" "$REPO/site-public/app.js" /var/www/xtrapool/
+install -m 0644 -o root -g root "$REPO/site-public/index.html" "$REPO/site-public/style.css" "$REPO/site-public/app.js" "$REPO/site-public/miners.svg" /var/www/xtrapool/
 # The list of pools that run beside Miningcore is decided further down (Lataris): the file in
 # place is kept until then, so that a listed pool does not leave the site during this run.
 [ -e /var/www/xtrapool/external.json ] || install -m 0644 -o root -g root "$REPO/site-public/external.json" /var/www/xtrapool/

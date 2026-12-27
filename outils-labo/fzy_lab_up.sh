@@ -36,7 +36,7 @@ fi
 # Website files, site.json, and nginx's cache directory, as install.sh puts them.
 install -d /var/www/xtrapool /var/lib/xtrapool-admin/public /var/lib/nginx/xtrapool_api
 chown www-data /var/lib/nginx/xtrapool_api
-install -m 0644 "$REPO/site-public/index.html" "$REPO/site-public/style.css" "$REPO/site-public/app.js" /var/www/xtrapool/
+install -m 0644 "$REPO/site-public/index.html" "$REPO/site-public/style.css" "$REPO/site-public/app.js" "$REPO/site-public/miners.svg" /var/www/xtrapool/
 [ -e /var/www/xtrapool/external.json ] || install -m 0644 "$REPO/site-public/external.json" /var/www/xtrapool/
 cat > /var/lib/xtrapool-admin/public/site.json <<'EOF'
 {"poolName": "XtraPool", "stratumHost": "pool.lan", "tlsFingerprint": null, "updated": 0,

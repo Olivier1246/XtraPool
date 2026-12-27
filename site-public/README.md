@@ -1,6 +1,6 @@
 # Site public XtraPool
 
-Site web des mineurs : trois fichiers statiques, sans dépendance et sans requête vers l'extérieur.
+Site web des mineurs : trois fichiers statiques et une image, sans dépendance et sans requête vers l'extérieur.
 
 **Depuis le 12/12/2026, le site est en anglais et n'a plus qu'un thème, sombre** (décision d'Olivier ; les pages d'administration restent en français). Les noms de pages et les libellés cités dans ce document sont ceux de l'écran, donc en anglais. Détail et essais : section « Version anglaise, style sombre (12/12/2026) ».
 
@@ -273,6 +273,18 @@ Les adresses viennent de `links` dans `site.json`, par monnaie (ou par identifia
 
 Essayé le 27/12/2026 au laboratoire (Bitcoin et Bitcoin Cash sur Miningcore, Lataris et FIZZY déclarées à côté, Chrome sans écran, politique de contenu du vrai site), `outils-labo/ui_links_check.py`, 24 vérifications passées : rien avant l'application ; les trois liens de Bitcoin avec leurs libellés ; aucun lien pour une monnaie vidée ; GitHub seul pour FIZZY ; « Source code » pour un dépôt hors de GitHub ; pas de ligne sur l'accueil ni sur « My miner » ; pas de défilement horizontal à 360 px ; aucune erreur de console. Non essayé : le serveur réel, les pages de Canary et de Shear (même fonction, non jouées), un autre navigateur que Chrome.
 
+## Image d'en-tête (27/12/2026)
+
+Demande d'Olivier : une bannière de 468 × 60 en haut au centre du site, au nom « XtraPool.net », avec des dessins de machines de minage en arrière-plan. Il a retenu, parmi les maquettes, la rangée de machines vues de trois quarts, sans les symboles des monnaies.
+
+- Fichier `miners.svg` : un dessin vectoriel de 16 Ko, sans script, sans lien et sans ressource extérieure. Le nom y est écrit en texte, avec les polices du système du visiteur, comme le reste du site.
+- Elle est au-dessus de l'en-tête, centrée, sur toutes les pages ; un clic ramène à l'accueil. Sur un écran plus étroit que 468 px elle rétrécit en gardant ses proportions.
+- Le nom écrit dans l'image est fixe : il ne suit pas le nom de la pool saisi dans l'administration.
+- Ni le fichier ni sa classe (`masthead`) ne portent les mots « banner », « ad » ou « 468 », que les bloqueurs de publicité masquent.
+- `install.sh` copie le fichier avec les trois autres.
+
+Essayé le 27/12/2026 au laboratoire (site servi par `ext_lab_site.py` avec la politique de contenu du vrai site, Miningcore arrêté, Chrome sans écran), `outils-labo/ui_masthead_check.py`, 14 vérifications passées : fichier servi en `image/svg+xml`, 468 × 60, centrée, au-dessus de l'en-tête, présente sur l'accueil, « My miner », « Calculator », « API » et une page inconnue, retour à l'accueil au clic, largeurs de 800, 480 et 360 px sans défilement horizontal, rien de refusé par la politique de contenu. Regardé sur captures à 1 280 et 360 px. Non essayé : le serveur réel (nginx et Caddy devant le fichier), `install.sh` en entier, un autre navigateur que Chrome, un navigateur avec bloqueur de publicité.
+
 ## Page « API » (21/12/2026)
 
 Quatrième entrée du menu, adresse `#api`. Elle décrit en anglais les routes de lecture : règles (lecture seule, `GET`, limite de débit, ouverture aux autres sites), la route unifiée `/api/v1/` avec la table de ses champs, les routes d'un mineur et celles des blocs et paiements d'une pool. Les exemples sont écrits avec l'adresse du site ouvert, la liste des monnaies est lue dans `/api/v1/pools` (la page s'affiche sans elle), et les exemples par pool prennent un identifiant de pool réel. Service, règles et essais : `xtrapool-api/README.md` ; contrôles dans Chrome : `outils-labo/ui_api_check.py` (22 contrôles réussis le 21/12/2026, à 1180 px et 390 px).
@@ -438,6 +450,7 @@ Deux blocs Litecoin n'ont pas été acceptés pendant la préparation des donné
 | Fichier | Rôle |
 | --- | --- |
 | `index.html` | Structure de la page. |
+| `miners.svg` | Image d'en-tête : rangée de machines de minage et nom du site. |
 | `style.css` | Apparence (un seul thème, sombre), courbes. |
 | `app.js` | Lecture de `site.json`, de l'API et de `external.json`, pages, courbes, calculateur, mise à jour. |
 | `external.json` | Liste vide des pools à côté de Miningcore ; `install.sh` la remplace là où `ltr-pool` existe ou là où `--fizzy-upstream` a été donné. |
