@@ -26,11 +26,14 @@
 //   XSF_FEE_BPS           the fee the pool was started with, in basis points (0, 50, 100, 150, 200)
 //   XSF_MAX_CONNECTIONS   miner connections held at once (default 2000)
 //   XSF_IDLE_SECONDS      a miner connection silent both ways this long is closed (default 1800)
+//   XSF_STATE_DIR         a folder of the front's own, where it keeps the list of the pool's
+//                         blocks the chain kept (optional: without it the list is in memory)
 //   XSF_SENTINEL_VERSION  the version of the node pack, for the document (optional)
 import net from 'node:net';
 import http from 'node:http';
+import fs from 'node:fs';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 const WORKER_NAME = /^[A-Za-z0-9_-]{1,32}$/;
 const FEES_BPS = new Set([0, 50, 100, 150, 200]);
 
@@ -67,6 +70,7 @@ export function settings(env = process.env) {
     feeBps: whole(env.XSF_FEE_BPS || '0', 'XSF_FEE_BPS', 0, 200),
     maxConnections: whole(env.XSF_MAX_CONNECTIONS || '2000', 'XSF_MAX_CONNECTIONS', 1, 100000),
     idleMs: whole(env.XSF_IDLE_SECONDS || '1800', 'XSF_IDLE_SECONDS', 30, 86400) * 1000,
+    stateDir: typeof env.XSF_STATE_DIR === 'string' && env.XSF_STATE_DIR.startsWith('/') ? env.XSF_STATE_DIR : null,
     sentinelVersion: /^[0-9A-Za-z.+-]{1,32}$/.test(env.XSF_SENTINEL_VERSION || '') ? env.XSF_SENTINEL_VERSION : null,
   };
   if (!FEES_BPS.has(s.feeBps)) bad('XSF_FEE_BPS: one of 0, 50, 100, 150, 200');
@@ -183,6 +187,47 @@ export function stateOf(shear, listening) {
 
 const HOLD_READY_MS = 120_000;
 
+// The pool's count of its blocks ("blocks") is of every share that was worth a block when it
+// came, and never goes down: a block another miner's beat is still in it. Its list
+// ("recentBlocks") holds only those the chain kept, and only the ten latest. Shown instead of
+// the count: how many of its blocks the chain kept, counted here from that list as it is read.
+// A block is counted for good once the pool says it confirmed, and while it is in the list
+// before that. The pool's figures start again with it ("since"), and so does this count.
+// Not seen, so not counted: blocks that came and left the ten latest while the front was down.
+export function keptBlocks(state, shear) {
+  const since = Number.isFinite(shear.since) ? shear.since : null;
+  let changed = false;
+  if (state.since !== since) { state.since = since; state.ids = new Set(); changed = true; }
+  let pending = 0;
+  for (const b of Array.isArray(shear.recentBlocks) ? shear.recentBlocks : []) {
+    if (b === null || typeof b !== 'object' || typeof b.id !== 'string' || !/^[0-9a-f]{16,128}$/.test(b.id)) continue;
+    if (b.status === 'confirmed') { if (!state.ids.has(b.id)) { state.ids.add(b.id); changed = true; } }
+    else if (!state.ids.has(b.id)) pending += 1;
+  }
+  return { kept: state.ids.size + pending, changed };
+}
+const KEPT_FILE = 'kept-blocks.json';
+export function loadKept(dir) {
+  const state = { since: null, ids: new Set() };
+  if (!dir) return state;
+  try {
+    const d = JSON.parse(fs.readFileSync(path.join(dir, KEPT_FILE), 'utf8'));
+    if (Number.isFinite(d.since) && Array.isArray(d.ids) && d.ids.length <= 100_000) {
+      state.since = d.since;
+      for (const id of d.ids) if (typeof id === 'string' && /^[0-9a-f]{16,128}$/.test(id)) state.ids.add(id);
+    }
+  } catch { /* none yet, or unreadable: the count starts from what the pool lists */ }
+  return state;
+}
+export function saveKept(dir, state) {
+  if (!dir) return;
+  try {
+    const tmp = path.join(dir, `${KEPT_FILE}.tmp`);
+    fs.writeFileSync(tmp, JSON.stringify({ since: state.since, ids: [...state.ids] }), { mode: 0o600 });
+    fs.renameSync(tmp, path.join(dir, KEPT_FILE));
+  } catch { /* the count is still right in memory */ }
+}
+
 // last: { at, shear } of the pool's last own figures, or null: shown while it syncs and does
 // not answer, with their age, so that its height can be followed.
 export function statsDocument(s, shear, minerConnections, listening = false, last = null, now = Date.now()) {
@@ -214,6 +259,7 @@ export function statsDocument(s, shear, minerConnections, listening = false, las
 export function startFigures(s, miners) {
   let kept = null;      // { at, text }: the pool is asked once every two seconds at most
   let last = null;      // { at, shear }: the pool's last own figures
+  const keptState = loadKept(s.stateDir);
   let asking = null;
   async function stats() {
     const now = Date.now();
@@ -226,7 +272,13 @@ export function startFigures(s, miners) {
           try { shear = JSON.parse(got.body.toString('utf8')); } catch { shear = null; }
         }
         const answered = shear !== null && typeof shear === 'object' && shear.ok === true;
-        if (answered) last = { at: Date.now(), shear };
+        if (answered) {
+          // "blocks" becomes the blocks the chain kept; the pool's own count stays as "blocksFound".
+          const { kept, changed } = keptBlocks(keptState, shear);
+          if (changed) saveKept(s.stateDir, keptState);
+          shear = { ...shear, blocksFound: shear.blocks, blocks: kept };
+          last = { at: Date.now(), shear };
+        }
         const listening = answered ? true : await poolListens(s);
         kept = { at: Date.now(), text: `${JSON.stringify(statsDocument(s, shear, miners.live.size, listening, last))}\n` };
         asking = null;

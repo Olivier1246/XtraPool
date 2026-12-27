@@ -3,7 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import http from 'node:http';
-import { settings, startMiners, startFigures, statsDocument, stateOf, networkOf, VERSION } from './xtrapool-shear-front.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import nodePath from 'node:path';
+import { settings, startMiners, startFigures, statsDocument, stateOf, networkOf, keptBlocks, loadKept, saveKept, VERSION } from './xtrapool-shear-front.mjs';
 
 const listen = (server) => new Promise((done) => server.listen(0, '127.0.0.1', () => done(server.address().port)));
 const base = (extra = {}) => ({ XSF_LISTEN: '127.0.0.1', ...extra });
@@ -214,4 +217,49 @@ test('figures: a pool that listens and gives no figures is syncing, and its last
   assert.equal(second.sync_height, 48);
   assert.ok(second.figures_age_seconds >= 2);
   figures.server.close(); pool.close(); minersSide.close();
+});
+
+test('blocks: only those the chain kept are counted, and the count outlives the ten the pool lists', () => {
+  const id = (n) => n.toString(16).padStart(96, '0');
+  const st = { since: null, ids: new Set() };
+  // Two found, one kept and confirmed: one.
+  let r = keptBlocks(st, { since: 5, blocks: 2, recentBlocks: [{ id: id(1), status: 'confirmed' }] });
+  assert.deepEqual([r.kept, r.changed], [1, true]);
+  // A new one, not confirmed yet: counted while the pool lists it.
+  r = keptBlocks(st, { since: 5, blocks: 3, recentBlocks: [{ id: id(2), status: 'pending' }, { id: id(1), status: 'confirmed' }] });
+  assert.deepEqual([r.kept, r.changed], [2, false]);
+  // The chain dropped it: no longer listed, no longer counted.
+  r = keptBlocks(st, { since: 5, blocks: 3, recentBlocks: [{ id: id(1), status: 'confirmed' }] });
+  assert.equal(r.kept, 1);
+  // Twelve more confirmed, the pool lists ten: all are still counted.
+  for (let n = 10; n < 22; n++) keptBlocks(st, { since: 5, recentBlocks: [{ id: id(n), status: 'confirmed' }] });
+  r = keptBlocks(st, { since: 5, recentBlocks: Array.from({ length: 10 }, (_, k) => ({ id: id(12 + k), status: 'confirmed' })) });
+  assert.equal(r.kept, 13);
+  // Kept across a restart of the front.
+  const dir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'xsf-'));
+  saveKept(dir, st);
+  const back = loadKept(dir);
+  assert.equal(back.since, 5);
+  assert.equal(keptBlocks(back, { since: 5, recentBlocks: [] }).kept, 13);
+  // The pool started again: its figures start again, and so does the count.
+  r = keptBlocks(back, { since: 9, blocks: 0, recentBlocks: [] });
+  assert.deepEqual([r.kept, r.changed], [0, true]);
+  // Malformed entries are not counted; no folder: in memory.
+  assert.equal(keptBlocks({ since: null, ids: new Set() }, { since: 1, recentBlocks: [null, { id: 'zz', status: 'confirmed' }, { status: 'confirmed' }] }).kept, 0);
+  assert.equal(loadKept(null).ids.size, 0);
+  fs.rmSync(dir, { recursive: true });
+});
+
+test('figures: "blocks" is the kept count, the pool\'s own count is "blocksFound"', async () => {
+  const pool = http.createServer((req, res) => res.end(JSON.stringify({ ok: true, book: 'shear-mainnet-q1', height: 6970, nodesOnline: 1, connections: 6, since: 7, blocks: 2,
+    recentBlocks: [{ id: 'ac'.repeat(48), height: 6947, status: 'confirmed' }] })));
+  const poolPort = await listen(pool);
+  const s = settings(base({ XSF_POOL_STATS: `127.0.0.1:${poolPort}` }));
+  const figures = startFigures(s, { live: new Set() });
+  const port = await listen(figures.server);
+  const doc = JSON.parse((await get(port, '/pool/stats')).body);
+  assert.equal(doc.shear.blocks, 1);
+  assert.equal(doc.shear.blocksFound, 2);
+  assert.equal(doc.shear.recentBlocks.length, 1);
+  figures.server.close(); pool.close();
 });
