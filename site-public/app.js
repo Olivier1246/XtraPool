@@ -256,7 +256,7 @@
   // that does not answer, never stops the rest of the site.
 
   const LTR_UNIT = 100000000;   // base units in one LTR
-  const EXT_KINDS = ['ltr-pool', 'fizzy-pool', 'canary-pool', 'shear-pool'];
+  const EXT_KINDS = ['ltr-pool', 'fizzy-pool', 'canary-pool', 'shear-pool', 'nostra-pool'];
 
   function validExternal(p) {
     return p && typeof p === 'object' && EXT_KINDS.includes(p.kind)
@@ -592,6 +592,148 @@
   }
 
 
+  // Nostra is mined on XtraPool's own pool program for it (xtrapool-nostra), which runs on
+  // another machine beside its node and its wallet and publishes the same document as
+  // xtrapool-canary: /pool/stats, two modes on two ports, amounts as decimal text (in N).
+  // What differs: rates are hashes per second (RandomX, on processors); an address is 0x
+  // and 64 hexadecimal characters; a payment the chain never took is marked "void" by the
+  // pool and left out here (its amount is back in the miner's balance); and the miner is a
+  // program written for this pool, which the site itself offers to download: the Nostra
+  // project's own miner only mines with its own node.
+  const NOSTRA_ADDRESS = /^0x[0-9a-f]{64}$/;
+  const NOSTRA_ALGORITHMS = { randomx: 'RandomX', scrypt: 'scrypt' };
+  /** The miner to download, as the installer listed it: a file of this site, nothing else. */
+  const nostraDownload = (ext) => (typeof ext.minerDownload === 'string' && /^\/downloads\/[a-z0-9][a-z0-9.-]{0,60}\.zip$/.test(ext.minerDownload) ? ext.minerDownload : '');
+  /** The page of the Nostra project, where its installer is. */
+  const nostraProject = (ext) => (typeof ext.projectUrl === 'string' && /^https:\/\/[a-z0-9.-]{1,60}\.[a-z]{2,10}\/$/.test(ext.projectUrl) ? ext.projectUrl : '');
+
+  /** The figures of an xtrapool-nostra /pool/stats document; null when it did not answer. */
+  function nostraFigures(ext) {
+    const f = canaryFigures(ext);
+    if (!f) return null;
+    const s = S.extStats.get(ext.id);
+    const num = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : 0; };
+    const text = (v) => (typeof v === 'string' ? v : '');
+    return {
+      ...f,
+      fmtRate: null,                                   // hashes per second, as everywhere else
+      addressPrefix: '0x',
+      algorithm: NOSTRA_ALGORITHMS[text(s.algorithm)] || '',
+      payments: (Array.isArray(s.payments) ? s.payments : []).filter((p) => p && typeof p === 'object' && p.void !== true).map((p) => ({
+        created: new Date(num(p.time) * 1000).toISOString(), address: text(p.address), amount: num(p.amount), fee: num(p.fee), txid: text(p.txid) })),
+    };
+  }
+
+  /** Nostra: figures in hashes per second, XtraPool's own miner to download, one command per mode. */
+  function renderNostra(ext) {
+    const f = nostraFigures(ext);
+    const coin = { coin: ext.id, label: ext.label };
+    const symbol = ext.symbol;
+    const host = stratumHost();
+    const ports = canaryPorts(ext, f);
+    const commands = ports.map((p) => {
+      const code = el('code', {});
+      const line = () => 'node xtrapool-nostra-miner.mjs --pool ' + host + ':' + p.port + ' --address ' + (fields.address.value() || '0xYOUR_ADDRESS')
+        + (fields.worker.value() ? ' --worker ' + fields.worker.value() : '');
+      return { ...p, code, line };
+    });
+    const refresh = () => { for (const c of commands) c.code.textContent = c.line(); };
+    const fields = identityFields(ext.id, symbol, store('xp-lookup-address-' + ext.id), refresh);
+    refresh();
+    const last = f && f.recent.length ? f.recent.find((b) => b.status !== 'orphaned') : null;
+    const share = f && f.networkRate > 0 && f.hashrate <= f.networkRate ? ' · ' + fmtPercent(f.hashrate / f.networkRate) + ' of the network' : '';
+    const algorithm = (f && f.algorithm) || (ext.algorithm ? String(ext.algorithm) : '');
+    const every = Number(ext.blockSeconds) === 60 ? 'minute' : fmtNumber(ext.blockSeconds / 60, 0) + ' min';
+    const download = nostraDownload(ext);
+    const project = nostraProject(ext);
+    const outside = (href, label) => el('a', { href, rel: 'noopener noreferrer', target: '_blank' }, label);
+
+    const tiles = f ? el('div', { class: 'tiles' },
+      tile('Pool hashrate', fmtHashrate(f.hashrate), 'estimate from the shares of the last minutes' + share),
+      f.modes.length > 1 ? f.modes.map((m) => tile(m.label, fmtHashrate(m.rate),
+        fmtNumber(m.miners, 0) + (m.miners === 1 ? ' miner' : ' miners') + ' · ' + fmtNumber(m.computers, 0) + (m.computers === 1 ? ' computer' : ' computers'))) : null,
+      tile('Miners online', fmtNumber(f.miners, 0), fmtNumber(f.computers, 0) + (f.computers === 1 ? ' computer' : ' computers') + ' connected'),
+      tile('Last block found', last ? fmtAgo(last.created) : 'none', last ? fmtDate(last.created) + (last.mode ? ' · ' + last.mode : '') : null),
+      tile('Network hashrate', f.networkRate > 0 ? fmtHashrate(f.networkRate) : '—',
+        f.networkRate > 0 ? 'estimate: difficulty ' + fmtCompact(f.difficulty) + ', one block every ' + every + ' aimed at' : 'difficulty unknown for now'),
+      tile('Block height', fmtNumber(f.height, 0), 'the latest block of the chain'),
+      tile('Blocks found', fmtNumber(f.found, 0), fmtNumber(f.orphaned, 0) + ' orphaned · ' + fmtAmount(f.pending, symbol) + ' waiting for confirmations'))
+      : el('p', { class: 'banner bad' }, 'The statistics of this pool are unavailable for now.');
+
+    const limits = [
+      'Only this miner program can mine here: ' + ext.label + ' has no Stratum, and the miner of the ' + ext.label + ' project only mines with its own node.',
+      'Mined with a processor. In fast mode the miner takes about 2 GB of memory and prepares a table before its first share, and again each time the network changes its key; with less than 4 GB, or with --light, it uses 256 MB and is several times slower.',
+      'No encrypted (TLS) port: the miner opens plain connections. It sends your address and its shares, nothing else.',
+      ports.some((p) => p.key === 'solo') ? 'Solo: a block goes to the miner who found it, less the pool fee. PPLNS: each block is shared between miners according to their latest shares.' : null,
+      f && f.confirmations ? 'A block is credited ' + fmtNumber(f.confirmations, 0) + ' blocks after it was found. An orphaned block pays nothing.' : null,
+      f ? 'Payments are automatic' + (f.payoutMin ? ', once ' + fmtAmount(f.payoutMin, symbol) + ' are due' : '')
+        + '. The network fee of each payment is taken out of the amount paid.' : null,
+      sitePath(ext.miner) ? '"My miner" shows your computers one by one; their figures start again from zero when the pool program restarts. No history charts and no calculator for this coin.'
+        : 'No "My miner" page, no history charts and no calculator for this coin.',
+    ].filter(Boolean);
+
+    // The pool lists its 50 latest blocks and payments; the page shows 15 of each.
+    const blockRows = f ? f.recent.slice(0, 15).map((b) => el('tr', {},
+      el('td', { class: 'r num' }, fmtNumber(b.blockHeight, 0)),
+      el('td', {}, b.mode || '—'),
+      el('td', {}, statusPill(b)),
+      el('td', { class: 'num', title: b.hash }, shorten(b.hash, 12, 10)),
+      el('td', { class: 'r num' }, b.reward > 0 ? fmtAmount(b.reward, symbol) : '—'),
+      el('td', { title: fmtDate(b.created) }, fmtAgo(b.created)))) : [];
+    const paymentRows = f ? f.payments.slice(0, 15).map((p) => el('tr', {},
+      el('td', { title: fmtDate(p.created) }, fmtDate(p.created)),
+      el('td', { class: 'num', title: p.address }, shorten(p.address)),
+      el('td', { class: 'r num' }, fmtAmount(p.amount, symbol)),
+      el('td', { class: 'r num' }, fmtAmount(p.fee, symbol)),
+      el('td', { class: 'num', title: p.txid }, shorten(p.txid, 12, 10)))) : [];
+
+    return [
+      el('section', {},
+        el('div', { class: 'head' },
+          badge(coin, symbol),
+          el('h1', {}, ext.label),
+          el('span', { class: 'chip' }, symbol),
+          algorithm ? el('span', { class: 'chip' }, algorithm) : null,
+          ports.map((p) => el('span', { class: 'chip' }, p.label)),
+          f ? el('span', { class: 'chip' }, 'fee ' + fmtNumber(f.fee, 2) + '%') : null,
+          f && f.payoutMin ? el('span', { class: 'chip' }, 'minimum payout ' + fmtAmount(f.payoutMin, symbol)) : null),
+        coinLinks(ext.id),
+        el('p', { class: 'muted' }, ext.label + ' is mined with a processor. The miner of the ' + ext.label + ' project cannot mine on a pool, so this pool comes with its own miner program, below. '
+          + 'It runs beside the others: it shows current figures only, without history charts.'),
+        f && f.network && f.network !== 'nostra-mainnet-1' ? el('p', { class: 'banner bad' }, 'This pool is on the ' + f.network + ' network, not on the main network: its coins have no value.') : null,
+        f && f.paused ? el('p', { class: 'banner bad' }, 'This pool hands out no work for now: its node is out of step with the network. Miners wait and start again by themselves.') : null,
+        f && !f.payouts ? el('p', { class: 'banner bad' }, 'Payments are paused on this pool for now. Shares and balances keep being counted.') : null,
+        tiles),
+      el('section', {}, el('div', { class: 'connect' },
+        el('h2', {}, 'Connect your miner'),
+        fields.node,
+        el('p', { class: 'muted small' }, 'Type your address and a name for the computer: the commands below then come out ready to copy. They stay in this browser.'),
+        el('dl', { class: 'kv' },
+          el('dt', {}, '1. Node.js'), el('dd', {}, outside('https://nodejs.org/', 'Node.js 22 or later'),
+            el('span', { class: 'muted' }, 'the miner is a Node.js program')),
+          el('dt', {}, '2. ' + ext.label), el('dd', {}, project ? outside(project, 'Install ' + ext.label) : 'Install ' + ext.label + ' with the installer of its project',
+            el('span', { class: 'muted' }, 'the miner computes with its code · no chain to download and no wallet on the computer for this')),
+          el('dt', {}, '3. Miner'), el('dd', {},
+            download ? el('a', { href: download, download: '' }, 'Download xtrapool-nostra-miner (zip)') : 'xtrapool-nostra-miner: not offered on this site for now',
+            el('span', { class: 'muted' }, 'unzip it anywhere' + (f && f.version ? ' · this pool runs xtrapool-nostra ' + f.version : ''))),
+          commands.flatMap((c) => [
+            el('dt', {}, c.label), el('dd', {}, c.code, copyButton(c.line),
+              el('span', { class: 'muted' }, 'port ' + c.port + (c.key === 'solo' ? ' · the block you find is yours' : ' · blocks are shared'))),
+          ]),
+          el('dt', {}, 'How'), el('dd', {}, 'Type the command in a terminal opened in the folder of the miner. On Windows you can instead put your address in pool-miner.cmd with Notepad, then double-click it.')),
+        el('p', { class: 'muted' }, 'Your address is your login: no account, no password. It is 0x followed by 64 characters. The name of the computer is optional.'),
+        el('ul', { class: 'muted limits' }, limits.map((line) => el('li', {}, line))))),
+      el('section', {}, el('h2', {}, 'Recent blocks'),
+        table([{ label: 'Height', right: true }, { label: 'Mode' }, { label: 'Status' }, { label: 'Block' }, { label: 'Reward', right: true }, { label: 'Found' }], blockRows,
+          f ? 'No block found yet.' : 'Unavailable for now.')),
+      el('section', {}, el('h2', {}, 'Recent payments'),
+        table([{ label: 'Date' }, { label: 'Address' }, { label: 'Amount', right: true }, { label: 'Network fee', right: true }, { label: 'Payment' }], paymentRows,
+          f ? 'No payment yet.' : 'Unavailable for now.'),
+        f ? el('p', { class: 'muted small' }, fmtAmount(f.paid, symbol) + ' paid so far, ' + fmtAmount(f.owed, symbol) + ' due to miners. The amount is what the miner received, the network fee already taken out.') : null),
+    ];
+  }
+
+
   // Shear is mined with its project's own program (shear-k), on the Shear project's own pool
   // server, which runs on another machine beside its node and is read through one relay: the
   // document of its front (xtrapool-shear-front), with the pool's own figures inside. This
@@ -746,9 +888,9 @@
 
   /** The figures of a pool beside Miningcore, read the way its kind publishes them. */
   const extFigures = (ext) => (ext.kind === 'fizzy-pool' ? fizzyFigures(ext) : ext.kind === 'canary-pool' ? canaryFigures(ext)
-    : ext.kind === 'shear-pool' ? shearFigures(ext) : ltrFigures(ext));
+    : ext.kind === 'nostra-pool' ? nostraFigures(ext) : ext.kind === 'shear-pool' ? shearFigures(ext) : ltrFigures(ext));
   /** How such a pool shares what it mines, for the lists of the site. */
-  const extModes = (ext, f) => (ext.kind === 'canary-pool' ? canaryPorts(ext, f).map((p) => p.label).join(' · ') : ext.kind === 'shear-pool' ? 'Shared' : 'PPLNS');
+  const extModes = (ext, f) => (ext.kind === 'canary-pool' || ext.kind === 'nostra-pool' ? canaryPorts(ext, f).map((p) => p.label).join(' · ') : ext.kind === 'shear-pool' ? 'Shared' : 'PPLNS');
   /** A rate of such a pool, in the unit its figures come in (hashes per second unless they say otherwise). */
   const extRate = (f, value) => (f && f.fmtRate ? f.fmtRate(value) : fmtHashrate(value));
 
@@ -1358,6 +1500,7 @@
   function renderExternal(ext) {
     if (ext.kind === 'fizzy-pool') return renderFizzy(ext);
     if (ext.kind === 'canary-pool') return renderCanary(ext);
+    if (ext.kind === 'nostra-pool') return renderNostra(ext);
     if (ext.kind === 'shear-pool') return renderShear(ext);
     const f = ltrFigures(ext);
     const coin = { coin: ext.id, label: ext.label };
@@ -1652,6 +1795,67 @@
     ].filter(Boolean);
   }
 
+  /** A miner of the Nostra pool: what the pool program itself publishes for one address. */
+  async function nostraMinerResult(ext, typed) {
+    const address = typed.toLowerCase();
+    if (!NOSTRA_ADDRESS.test(address)) {
+      return [el('p', { class: 'banner bad' }, 'This is not a ' + ext.label + ' address: 0x followed by 64 characters, digits and the letters a to f, without the name of the computer.')];
+    }
+    const f = nostraFigures(ext);
+    let d;
+    try {
+      d = await getJSON(ext.miner + address);
+    } catch (error) {
+      return [el('p', { class: 'banner bad' }, 'The figures per miner of this pool are unavailable for now (' + error.message + ').')];
+    }
+    const num = (v) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : 0; };
+    const symbol = ext.symbol;
+    const workers = d && Array.isArray(d.workers) ? d.workers.filter((w) => w && typeof w === 'object') : [];
+    // A payment the chain never took is not one: its amount is back in the balance.
+    const payments = d && Array.isArray(d.payments) ? d.payments.filter((p) => p && typeof p === 'object' && p.void !== true) : [];
+    if (!d || typeof d !== 'object' || !(workers.length || payments.length || num(d.balance) || num(d.pending) || num(d.paid))) {
+      return [el('p', { class: 'banner' }, 'No known activity for this address on this pool. Check the address and the pool chosen.')];
+    }
+    const iso = (seconds) => new Date(num(seconds) * 1000).toISOString();
+    const accepted = workers.reduce((sum, w) => sum + num(w.accepted), 0);
+    const rejected = workers.reduce((sum, w) => sum + num(w.rejected), 0);
+
+    const tiles = el('div', { class: 'tiles' },
+      tile('Hashrate', fmtHashrate(num(d.hashrate)), 'estimate from the shares of the last minutes, all computers of this address'),
+      tile('Computers connected', fmtNumber(workers.length, 0), workers.length ? 'right now' : 'none right now'),
+      tile('Shares', fmtNumber(accepted, 0), fmtNumber(rejected, 0) + ' refused · since these computers connected'),
+      tile('Balance due', fmtAmount(num(d.balance), symbol), f && f.payoutMin > 0 ? 'paid automatically from ' + fmtAmount(f.payoutMin, symbol) : null),
+      tile('Waiting for confirmations', fmtAmount(num(d.pending), symbol), 'your part of blocks not credited yet'),
+      tile('Total paid', fmtAmount(num(d.paid), symbol), 'received by this address · ' + fmtAmount(num(d.fees), symbol) + ' of network fees'));
+
+    const workerRows = workers.map((w) => el('tr', {},
+      el('td', {}, String(w.worker === undefined ? '' : w.worker).slice(0, 32)),
+      el('td', {}, canaryMode(w.mode) || '—'),
+      el('td', { class: 'r num' }, fmtHashrate(num(w.hashrate))),
+      el('td', { class: 'r num' }, fmtCompact(num(w.difficulty))),
+      el('td', { class: 'r num' }, fmtNumber(num(w.accepted), 0)),
+      el('td', { class: 'r num' }, fmtNumber(num(w.rejected), 0)),
+      el('td', {}, num(w.last_share) > 0 ? fmtAgo(iso(w.last_share)) : 'none yet')));
+    const paymentRows = payments.map((p) => el('tr', {},
+      el('td', { title: fmtDate(iso(p.time)) }, fmtDate(iso(p.time))),
+      el('td', { class: 'r num' }, fmtAmount(num(p.amount), symbol)),
+      el('td', { class: 'r num' }, fmtAmount(num(p.fee), symbol)),
+      el('td', {}, Number.isInteger(p.height) && p.height > 0 ? 'block ' + fmtNumber(p.height, 0) : 'waiting for a block'),
+      el('td', { class: 'num', title: typeof p.txid === 'string' ? p.txid : '' }, shorten(typeof p.txid === 'string' ? p.txid : '', 12, 10))));
+
+    return [
+      d.payment_to_check === true ? el('p', { class: 'banner bad' }, 'A payment to this address is being checked by the operator: no new payment is sent to it until then. Nothing is lost.') : null,
+      tiles,
+      el('h2', {}, 'Computers'),
+      table([{ label: 'Name' }, { label: 'Mode' }, { label: 'Hashrate', right: true }, { label: 'Share difficulty', right: true },
+        { label: 'Shares', right: true }, { label: 'Refused', right: true }, { label: 'Last share' }], workerRows, 'No computer connected right now.'),
+      el('p', { class: 'muted small' }, 'Only the computers connected right now are listed, with their shares since they connected. A computer that has just started shows a hashrate after a few minutes. Balances and payments are kept whatever happens.'),
+      el('h2', {}, 'Payments'),
+      table([{ label: 'Date' }, { label: 'Amount', right: true }, { label: 'Network fee', right: true }, { label: 'On the chain' }, { label: 'Payment' }], paymentRows, 'No payment yet.'),
+      el('p', { class: 'muted small' }, 'The last 50 payments. The amount is what this address received, the network fee already taken out. No history chart for this pool.'),
+    ].filter(Boolean);
+  }
+
   /** A worker of the Shear pool: what the pool itself has counted for one worker name since it started. */
   async function shearMinerResult(ext, name) {
     if (!SHEAR_WORKER_OK.test(name)) {
@@ -1688,6 +1892,7 @@
   async function extMinerResult(ext, address) {
     if (ext.kind === 'fizzy-pool') return fizzyMinerResult(ext, address);
     if (ext.kind === 'canary-pool') return canaryMinerResult(ext, address);
+    if (ext.kind === 'nostra-pool') return nostraMinerResult(ext, address);
     if (ext.kind === 'shear-pool') return shearMinerResult(ext, address);
     if (!/^[a-z0-9]{8,120}$/.test(address)) {
       return [el('p', { class: 'banner bad' }, 'This is not a ' + ext.label + ' address: lower-case letters and digits only, as given to the miner with --user.')];

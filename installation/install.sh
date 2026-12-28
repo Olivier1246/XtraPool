@@ -13,7 +13,8 @@
 # Lataris where its pool program runs on this machine, FIZZY where --fizzy-upstream was given
 # (its pool runs on a machine of the local network: installation/fizzy/), Canary where
 # --canary-upstream was given (likewise: installation/canary/), Shear where --shear-upstream
-# was given (likewise: installation/shear/).
+# was given (likewise: installation/shear/), Nostra where --nostra-upstream was given
+# (likewise: installation/nostra/).
 #
 # Usage (as root, from a copy of the repository):
 #   sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168.1.0/24
@@ -57,6 +58,10 @@ SHEAR_UPSTREAM=""
 SHEAR_STATS_PORT=""
 SHEAR_MAX_PER_ADDRESS=""
 NO_SHEAR=0
+NOSTRA_UPSTREAM=""
+NOSTRA_STATS_PORT=""
+NOSTRA_MAX_PER_ADDRESS=""
+NO_NOSTRA=0
 # XtraPool's own copy of the NINJAK1DD fork: its "xtrapool" branch starts from the fork's
 # v0.4.0-rc.3 and carries the pool's additions (hash algorithms). Each version is a branch
 # named xtrapool-N that is never moved once published.
@@ -147,6 +152,22 @@ Usage: install.sh --host NAME [options]     first installation
                        (default 64: one per mining computer, two for a moment at each new job)
   --no-shear           Close the Shear miners' port, remove the relays and forget
                        --shear-upstream. The firewall rule is left to remove by hand
+  --nostra-upstream IP Open the Nostra miners' ports on this machine (PPLNS and solo: the
+                       pool's own port numbers, 3349 and 3350 unless changed there), list
+                       Nostra on the website and offer XtraPool's miner for it as a
+                       download. IP is the machine that runs the Nostra node, wallet and
+                       pool (installation/nostra/linux/install-pool.sh), reached through
+                       the tunnel. The miners' ports are served by xtrapool-relay, not by
+                       nginx. Kept in /etc/xtrapool/nostra.env: later runs need no option
+  --nostra-stats-port PORT
+                       Port of the pool's read-only figures on that machine (default 8660)
+  --nostra-max-per-address N
+                       Connections one miner address may hold open at the same time
+                       (default 192: a mining computer holds three, so 64 computers
+                       behind one address)
+  --no-nostra          Close the Nostra miners' ports, remove the relays and the download,
+                       and forget --nostra-upstream. The firewall rules are left to remove
+                       by hand
   -h, --help           This help
 
 The administrator password is asked on the terminal (12 characters minimum), or read
@@ -186,6 +207,10 @@ while [ $# -gt 0 ]; do
         --shear-stats-port) SHEAR_STATS_PORT="${2:-}"; shift 2 ;;
         --shear-max-per-address) SHEAR_MAX_PER_ADDRESS="${2:-}"; shift 2 ;;
         --no-shear)     NO_SHEAR=1; shift ;;
+        --nostra-upstream) NOSTRA_UPSTREAM="${2:-}"; shift 2 ;;
+        --nostra-stats-port) NOSTRA_STATS_PORT="${2:-}"; shift 2 ;;
+        --nostra-max-per-address) NOSTRA_MAX_PER_ADDRESS="${2:-}"; shift 2 ;;
+        --no-nostra)    NO_NOSTRA=1; shift ;;
         -h|--help)      usage; exit 0 ;;
         *)              usage >&2; die "option inconnue : $1" ;;
     esac
@@ -242,6 +267,18 @@ if [ -n "$SHEAR_STATS_PORT" ]; then
 fi
 if [ -n "$SHEAR_MAX_PER_ADDRESS" ]; then
     [[ "$SHEAR_MAX_PER_ADDRESS" =~ ^[0-9]{1,4}$ ]] && [ "$SHEAR_MAX_PER_ADDRESS" -ge 1 ] || die "--shear-max-per-address : un nombre de 1 à 9999."
+fi
+if [ -n "$NOSTRA_UPSTREAM" ]; then
+    [ "$NO_NOSTRA" -eq 0 ] || die "--nostra-upstream et --no-nostra ne vont pas ensemble."
+    [[ "$NOSTRA_UPSTREAM" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "--nostra-upstream : une adresse IPv4, sans port, par exemple 192.168.0.48."
+    case "$NOSTRA_UPSTREAM" in 127.*|0.*) die "--nostra-upstream : l'adresse de la machine de la pool sur le réseau local, pas $NOSTRA_UPSTREAM." ;; esac
+fi
+if [ -n "$NOSTRA_STATS_PORT" ]; then
+    [[ "$NOSTRA_STATS_PORT" =~ ^[0-9]{4,5}$ ]] && [ "$NOSTRA_STATS_PORT" -ge 1024 ] && [ "$NOSTRA_STATS_PORT" -le 65535 ] \
+        || die "--nostra-stats-port : un numéro de port entre 1024 et 65535."
+fi
+if [ -n "$NOSTRA_MAX_PER_ADDRESS" ]; then
+    [[ "$NOSTRA_MAX_PER_ADDRESS" =~ ^[0-9]{1,4}$ ]] && [ "$NOSTRA_MAX_PER_ADDRESS" -ge 1 ] || die "--nostra-max-per-address : un nombre de 1 à 9999."
 fi
 if [ -n "$FIZZY_PORT" ]; then
     [[ "$FIZZY_PORT" =~ ^[0-9]{4,5}$ ]] && [ "$FIZZY_PORT" -ge 1024 ] && [ "$FIZZY_PORT" -le 65535 ] \
@@ -1176,11 +1213,45 @@ else
     fi
 fi
 
+# Nostra, served by XtraPool's own pool program for it (xtrapool-nostra) on a machine of the
+# local network (installation/nostra/): nothing is done for it unless --nostra-upstream was
+# given, now or at an earlier run. The settings of an earlier run, replaced by the options
+# of this one.
+NOSTRA_ENV=/etc/xtrapool/nostra.env
+NOSTRA_SITE="$LOCATIONS/nostra.conf"
+NOSTRA_UNIT=/etc/systemd/system/xtrapool-relay-nostra.service
+NOSTRA_KEPT_PPLNS=""; NOSTRA_KEPT_SOLO=""; NOSTRA_KEPT_PROXY=""
+WANT_NOSTRA=0
+NOSTRA_NO_SITE=0      # set where nginx cannot take the relays of the site: the miners are served all the same
+if [ "$NO_NOSTRA" -eq 1 ]; then
+    rm -f "$NOSTRA_ENV"
+    info "Nostra : non servie (--no-nostra)"
+else
+    if [ -r "$NOSTRA_ENV" ]; then
+        [ -n "$NOSTRA_UPSTREAM" ] || NOSTRA_UPSTREAM="$(sed -n 's/^NOSTRA_UPSTREAM=\([0-9.]\{7,15\}\)[[:space:]]*$/\1/p' "$NOSTRA_ENV" | tail -n 1)"
+        [ -n "$NOSTRA_STATS_PORT" ] || NOSTRA_STATS_PORT="$(sed -n 's/^NOSTRA_STATS_PORT=\([0-9]\{4,5\}\)[[:space:]]*$/\1/p' "$NOSTRA_ENV" | tail -n 1)"
+        [ -n "$NOSTRA_MAX_PER_ADDRESS" ] || NOSTRA_MAX_PER_ADDRESS="$(sed -n 's/^NOSTRA_MAX_PER_ADDRESS=\([0-9]\{1,4\}\)[[:space:]]*$/\1/p' "$NOSTRA_ENV" | tail -n 1)"
+        # What the pool said at the last run that reached it.
+        NOSTRA_KEPT_PPLNS="$(sed -n 's/^NOSTRA_PPLNS_PORT=\([0-9]\{1,5\}\)[[:space:]]*$/\1/p' "$NOSTRA_ENV" | tail -n 1)"
+        NOSTRA_KEPT_SOLO="$(sed -n 's/^NOSTRA_SOLO_PORT=\([0-9]\{1,5\}\)[[:space:]]*$/\1/p' "$NOSTRA_ENV" | tail -n 1)"
+        NOSTRA_KEPT_PROXY="$(sed -n 's/^NOSTRA_PROXY=\([01]\)[[:space:]]*$/\1/p' "$NOSTRA_ENV" | tail -n 1)"
+    fi
+    [ -n "$NOSTRA_STATS_PORT" ] || NOSTRA_STATS_PORT=8660
+    # XtraPool's miner speaks HTTP and holds three connections (measured on the lab): the
+    # default leaves room for 64 mining computers behind one address, as for Canary.
+    [ -n "$NOSTRA_MAX_PER_ADDRESS" ] || NOSTRA_MAX_PER_ADDRESS=192
+    if [ -z "$NOSTRA_UPSTREAM" ]; then
+        info "Nostra : --nostra-upstream jamais donné sur cette machine ; rien à faire"
+    else
+        WANT_NOSTRA=1
+    fi
+fi
+
 # The one line that makes xtrapool.conf read the files of $LOCATIONS. A configuration
 # written before this version does not have it: it is added once, the previous file is
 # kept beside it, and put back if nginx refuses the result.
 WANT_API=$((1 - NO_PUBLIC_API))
-if { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_SHEAR" -eq 1 ] || [ "$WANT_API" -eq 1 ]; } && ! grep -qF "$INCLUDE_LINE" "$SITE"; then
+if { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_SHEAR" -eq 1 ] || [ "$WANT_NOSTRA" -eq 1 ] || [ "$WANT_API" -eq 1 ]; } && ! grep -qF "$INCLUDE_LINE" "$SITE"; then
     cp -p "$SITE" "$SITE.before-lataris"
     if XP_INCLUDE="$INCLUDE_LINE" python3 - "$SITE" <<'PY'
 import os, sys
@@ -1205,6 +1276,7 @@ PY
             WANT_FIZZY=0
             CANARY_NO_SITE=1
             SHEAR_NO_SITE=1
+            NOSTRA_NO_SITE=1
             WANT_API=0
         fi
     else
@@ -1214,16 +1286,18 @@ PY
         WANT_FIZZY=0
         CANARY_NO_SITE=1
         SHEAR_NO_SITE=1
+        NOSTRA_NO_SITE=1
         WANT_API=0
     fi
 fi
 
-if [ ! -s "$PUBLIC_HEADERS" ] && { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_SHEAR" -eq 1 ] || [ "$WANT_API" -eq 1 ]; }; then
+if [ ! -s "$PUBLIC_HEADERS" ] && { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_SHEAR" -eq 1 ] || [ "$WANT_NOSTRA" -eq 1 ] || [ "$WANT_API" -eq 1 ]; }; then
     info "ATTENTION : $PUBLIC_HEADERS absent ; Lataris et FIZZY non affichées, API publique non servie."
     WANT_LATARIS=0
     WANT_FIZZY=0
     CANARY_NO_SITE=1
     SHEAR_NO_SITE=1
+    NOSTRA_NO_SITE=1
     WANT_API=0
 fi
 if [ "$WANT_LATARIS" -eq 1 ]; then
@@ -1932,6 +2006,296 @@ else
     [ "$NO_SHEAR" -eq 0 ] || info "Shear : la règle du pare-feu, s'il y en a une, reste à retirer (ufw status numbered, puis ufw delete NUMÉRO)"
 fi
 
+# Nostra: the miners' ports (xtrapool-relay), the relays of the site, the entry of the
+# website, and the miner to download. Nostra's miners speak HTTP, to a program written for
+# XtraPool (xtrapool-nostra-miner): their ports go through xtrapool-relay all the same, as
+# plain TCP, so that the pool is told each miner's real address the way Canary's is. The
+# pool itself says which ports it serves and whether it expects a PROXY line (its read-only
+# figures, through the tunnel): nothing of that is typed twice. Without an answer, the
+# values of the last run that got one are kept; with none, nothing is served.
+NOSTRA_RELAY_BIN=/usr/local/bin/xtrapool-relay
+NOSTRA_DOWNLOADS=/var/www/xtrapool/downloads
+NOSTRA_ZIP_NAME=xtrapool-nostra-miner.zip
+NOSTRA_MINER_FILES="xtrapool-nostra-miner.mjs pool-miner.cmd pool-miner.sh README.txt"
+nostra_list() {     # $1: PPLNS port, $2: solo port (0: mode not offered); leaves Nostra's entry for external.json
+    XP_PPLNS="$1" XP_SOLO="$2" XP_ZIP="$([ -s "$NOSTRA_DOWNLOADS/$NOSTRA_ZIP_NAME" ] && echo "/downloads/$NOSTRA_ZIP_NAME" || true)" \
+        python3 - "$EXT_PARTS/5-nostra.json" <<'PY'
+import json, os, sys
+pplns, solo = int(os.environ["XP_PPLNS"]), int(os.environ["XP_SOLO"])
+pool = {
+    "id": "nostra", "kind": "nostra-pool", "label": "Nostra", "symbol": "N",
+    "algorithm": "RandomX",
+    # The pool's own figures (they carry the network's height and difficulty), one miner address.
+    "stats": "/nostra/stats", "miner": "/nostra/miner/",
+    # The miners' ports on this machine: the pool's own numbers. 0: that mode is not offered.
+    "port": pplns or solo, "pplnsPort": pplns, "soloPort": solo,
+    # Nostra aims at one block every minute.
+    "blockSeconds": 60,
+    # The Nostra project's own page: its installer brings the code the miner computes with.
+    "projectUrl": "https://nostra.sh/",
+}
+# XtraPool's miner for this pool, served by the site itself: listed only where it is there.
+if os.environ["XP_ZIP"]:
+    pool["minerDownload"] = os.environ["XP_ZIP"]
+with open(sys.argv[1], "w") as out:
+    json.dump(pool, out)
+PY
+}
+nostra_off() {      # the miners' ports close, the relay of the site and the download go
+    if [ "$HAVE_SYSTEMD" -eq 1 ] && [ -e "$NOSTRA_UNIT" ]; then
+        systemctl disable --now --quiet xtrapool-relay-nostra 2>/dev/null || true
+    fi
+    for file in "$NOSTRA_UNIT" "$NOSTRA_SITE" "$NOSTRA_DOWNLOADS/$NOSTRA_ZIP_NAME"; do
+        if [ -e "$file" ]; then rm -f "$file"; info "Nostra : retiré $file"; fi
+    done
+    [ "$HAVE_SYSTEMD" -eq 0 ] || systemctl daemon-reload
+}
+if [ "$WANT_NOSTRA" -eq 1 ]; then
+    # Read-only question to the pool, through the tunnel.
+    NOSTRA_ANSWER="$(curl -s -m 5 "http://$NOSTRA_UPSTREAM:$NOSTRA_STATS_PORT/pool/stats" 2>/dev/null || true)"
+    NOSTRA_SAID="$(printf '%s' "$NOSTRA_ANSWER" | python3 -c '
+import json, sys
+try:
+    s = json.load(sys.stdin)
+    assert s["pool"] == "xtrapool-nostra"
+    port = lambda mode: int(s["modes"][mode]["port"] or 0)
+    pplns, solo = port("pplns"), port("solo")
+    assert all(p == 0 or 1024 <= p <= 65535 for p in (pplns, solo)) and (pplns or solo)
+    name = lambda key: "".join(c for c in str(s.get(key))[:16] if c.isalnum() or c in ".-") or "?"
+    print(pplns, solo, 1 if s.get("proxy_protocol") is True else 0, name("network"), name("version"))
+except Exception:
+    pass
+' 2>/dev/null || true)"
+    NOSTRA_NOTE=""
+    if [ -n "$NOSTRA_SAID" ]; then
+        read -r NOSTRA_PPLNS NOSTRA_SOLO NOSTRA_PROXY NOSTRA_NETWORK NOSTRA_VERSION <<< "$NOSTRA_SAID"
+        info "Nostra : la pool $NOSTRA_UPSTREAM répond (xtrapool-nostra $NOSTRA_VERSION, réseau $NOSTRA_NETWORK) : PPLNS $NOSTRA_PPLNS, solo $NOSTRA_SOLO (0 = fermé), ligne PROXY $([ "$NOSTRA_PROXY" -eq 1 ] && echo attendue || echo "non attendue")"
+        # The pool gives the name its node gives; none while that node has not answered it yet.
+        case "$NOSTRA_NETWORK" in
+            nostra-mainnet-1) ;;
+            None) info "ATTENTION : Nostra : la pool répond, mais son nœud ne lui a pas encore répondu (là-bas : journalctl -u nostra-pool)." ;;
+            *) info "ATTENTION : Nostra : cette pool n'est pas sur le réseau principal ($NOSTRA_NETWORK)." ;;
+        esac
+    elif [ -n "$NOSTRA_KEPT_PPLNS$NOSTRA_KEPT_SOLO" ] && [ -n "$NOSTRA_KEPT_PROXY" ]; then
+        NOSTRA_PPLNS="${NOSTRA_KEPT_PPLNS:-0}"; NOSTRA_SOLO="${NOSTRA_KEPT_SOLO:-0}"; NOSTRA_PROXY="$NOSTRA_KEPT_PROXY"
+        NOSTRA_NOTE="unreachable"
+        info "ATTENTION : Nostra : la pool $NOSTRA_UPSTREAM:$NOSTRA_STATS_PORT ne répond pas depuis cette machine ;"
+        info "            les ports du dernier passage sont gardés (PPLNS $NOSTRA_PPLNS, solo $NOSTRA_SOLO)."
+    else
+        WANT_NOSTRA=0
+        info "ATTENTION : Nostra : la pool $NOSTRA_UPSTREAM:$NOSTRA_STATS_PORT ne répond pas depuis cette machine ; rien n'est servi."
+        info "            Vérifier les couples « $NOSTRA_UPSTREAM . PORT » dans la liste de la passerelle (ports des"
+        info "            mineurs et $NOSTRA_STATS_PORT), le pare-feu de la machine de la pool, et le service nostra-pool ;"
+        info "            puis relancer ce script. L'adresse est notée : l'option n'est plus à redonner."
+        install -d -m 0755 -o root -g root /etc/xtrapool
+        printf '# Written by install.sh (--nostra-upstream). No secret here.\nNOSTRA_UPSTREAM=%s\nNOSTRA_STATS_PORT=%s\nNOSTRA_MAX_PER_ADDRESS=%s\n' \
+            "$NOSTRA_UPSTREAM" "$NOSTRA_STATS_PORT" "$NOSTRA_MAX_PER_ADDRESS" > "$NOSTRA_ENV"
+        chmod 0644 "$NOSTRA_ENV"
+    fi
+fi
+if [ "$WANT_NOSTRA" -eq 1 ]; then
+    NOSTRA_PORTS=()
+    [ "$NOSTRA_PPLNS" -eq 0 ] || NOSTRA_PORTS+=("$NOSTRA_PPLNS")
+    [ "$NOSTRA_SOLO" -eq 0 ] || NOSTRA_PORTS+=("$NOSTRA_SOLO")
+    # First time on this machine: a miners' port already taken by another program than the
+    # relay, and nothing is done. Later runs leave that to the service, whose journal says it.
+    NOSTRA_BUSY=""
+    if [ ! -e "$NOSTRA_UNIT" ] && command -v ss >/dev/null; then
+        for port in "${NOSTRA_PORTS[@]}"; do
+            [ -z "$(ss -H -ltnp "sport = :$port" 2>/dev/null | grep -v '"xtrapool-relay"')" ] || NOSTRA_BUSY="$NOSTRA_BUSY $port"
+        done
+    fi
+    if [ -n "$NOSTRA_BUSY" ]; then
+        WANT_NOSTRA=0
+        info "ATTENTION : Nostra : port(s)$NOSTRA_BUSY déjà utilisé(s) sur cette machine par un autre programme (ss -ltnp) ; rien n'est fait."
+        info "            Changer les ports de la pool (install-pool.sh --pplns-port, --solo-port), puis relancer ce script."
+    elif ! command -v cargo >/dev/null; then
+        WANT_NOSTRA=0
+        info "ATTENTION : Nostra : cargo absent (installation faite avec --binary) : xtrapool-relay ne peut pas être compilé ; rien n'est servi."
+    elif ! (cd "$REPO/xtrapool-relay" && cargo build --release --locked --quiet); then
+        WANT_NOSTRA=0
+        info "ATTENTION : Nostra : compilation de xtrapool-relay en échec ; rien n'est servi."
+    fi
+fi
+if [ "$WANT_NOSTRA" -eq 1 ]; then
+    if cmp -s "$REPO/xtrapool-relay/target/release/xtrapool-relay" "$NOSTRA_RELAY_BIN"; then
+        info "Nostra : déjà à jour : $NOSTRA_RELAY_BIN"
+    else
+        install -m 0755 -o root -g root "$REPO/xtrapool-relay/target/release/xtrapool-relay" "$NOSTRA_RELAY_BIN.new"
+        mv -f "$NOSTRA_RELAY_BIN.new" "$NOSTRA_RELAY_BIN"
+        info "Nostra : installé : $NOSTRA_RELAY_BIN"
+    fi
+    id xtrapool-relay >/dev/null 2>&1 || { useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin xtrapool-relay; info "compte xtrapool-relay créé"; }
+    # One socket serves IPv4 and IPv6 where this machine has IPv6 and lets it (the default).
+    NOSTRA_LISTEN="0.0.0.0"
+    if [ -s /proc/net/if_inet6 ] && [ "$(cat /proc/sys/net/ipv6/bindv6only 2>/dev/null || echo 1)" = 0 ]; then NOSTRA_LISTEN="[::]"; fi
+    NOSTRA_OPTIONS=""
+    for port in "${NOSTRA_PORTS[@]}"; do
+        NOSTRA_OPTIONS="$NOSTRA_OPTIONS --route $NOSTRA_LISTEN:$port=$NOSTRA_UPSTREAM:$port$([ "$NOSTRA_PROXY" -eq 1 ] && echo ,proxy || true)"
+    done
+    # A mining computer holds two connections (one waits for work, one sends shares) and
+    # opens one again after a minute without a share: the count of new connections a minute
+    # follows the count of connections held.
+    NOSTRA_NEW_PER_MINUTE=$((NOSTRA_MAX_PER_ADDRESS * 2))
+    [ "$NOSTRA_NEW_PER_MINUTE" -ge 120 ] || NOSTRA_NEW_PER_MINUTE=120
+    NOSTRA_OPTIONS="${NOSTRA_OPTIONS# } --max-per-address $NOSTRA_MAX_PER_ADDRESS --new-per-minute $NOSTRA_NEW_PER_MINUTE"
+    # shellcheck disable=SC2086
+    "$NOSTRA_RELAY_BIN" --check $NOSTRA_OPTIONS >/dev/null || die "Nostra : options du relais refusées par xtrapool-relay : $NOSTRA_OPTIONS"
+    install -d -m 0755 -o root -g root /etc/xtrapool
+    {
+        printf '# Written by install.sh (--nostra-upstream, --nostra-stats-port, --nostra-max-per-address). No secret here.\n'
+        printf 'NOSTRA_UPSTREAM=%s\nNOSTRA_STATS_PORT=%s\nNOSTRA_MAX_PER_ADDRESS=%s\n' "$NOSTRA_UPSTREAM" "$NOSTRA_STATS_PORT" "$NOSTRA_MAX_PER_ADDRESS"
+        printf '# What the pool itself said at the last run that reached it: the ports of its miners\n'
+        printf '# (0: mode not offered) and whether it expects a PROXY line.\n'
+        printf 'NOSTRA_PPLNS_PORT=%s\nNOSTRA_SOLO_PORT=%s\nNOSTRA_PROXY=%s\n' "$NOSTRA_PPLNS" "$NOSTRA_SOLO" "$NOSTRA_PROXY"
+        printf '# Read by xtrapool-relay-nostra.service.\n'
+        printf 'NOSTRA_RELAY_OPTIONS="%s"\n' "$NOSTRA_OPTIONS"
+    } > "$NOSTRA_ENV.tmp"
+    chmod 0644 "$NOSTRA_ENV.tmp"; mv -f "$NOSTRA_ENV.tmp" "$NOSTRA_ENV"
+    install -m 0644 -o root -g root "$HERE/systemd/xtrapool-relay-nostra.service" "$NOSTRA_UNIT"
+    if [ "$HAVE_SYSTEMD" -eq 1 ]; then
+        systemctl daemon-reload
+        systemctl enable --quiet xtrapool-relay-nostra
+        systemctl restart xtrapool-relay-nostra || true
+        sleep 1
+        if systemctl is-active --quiet xtrapool-relay-nostra; then
+            info "Nostra : service xtrapool-relay-nostra démarré : ports ${NOSTRA_PORTS[*]} relayés vers $NOSTRA_UPSTREAM, $NOSTRA_MAX_PER_ADDRESS connexions au plus par adresse"
+        else
+            info "ATTENTION : Nostra : le service xtrapool-relay-nostra ne démarre pas. Dernières lignes de son journal :"
+            journalctl -u xtrapool-relay-nostra -n 10 --no-pager 2>&1 | sed 's/^/      /'
+        fi
+    else
+        info "Nostra : systemd inactif : relais des mineurs non démarré ($NOSTRA_UNIT)"
+    fi
+
+    # XtraPool's miner for this pool, as one archive the site serves: the files of
+    # installation/nostra/miner/, with fixed dates so that the same files give the same archive.
+    # The launchers and the notice are written in the repository for xtrapool.net and the
+    # pool's default ports (3349 PPLNS, 3350 solo): here they get the names of this site and
+    # the ports this pool has just said, and nothing about a mode it does not offer.
+    install -d -m 0755 -o root -g root "$NOSTRA_DOWNLOADS"
+    # shellcheck disable=SC2086
+    if (cd "$HERE/nostra/miner" && XP_HOST="${HOST:-}" XP_PPLNS="$NOSTRA_PPLNS" XP_SOLO="$NOSTRA_SOLO" \
+        python3 - "$NOSTRA_DOWNLOADS/$NOSTRA_ZIP_NAME.new" $NOSTRA_MINER_FILES <<'PY'
+import json, os, re, sys, zipfile
+name = lambda value: value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9.-]{1,253}", value) else ""
+site = name(os.environ["XP_HOST"]) or "xtrapool.net"
+# The name miners connect to is the one the site shows in its commands: the operator may
+# have typed another one than the site's in the administration.
+try:
+    host = name(json.load(open("/var/lib/xtrapool-admin/public/site.json")).get("stratumHost")) or site
+except Exception:
+    host = site
+pplns, solo = int(os.environ["XP_PPLNS"]), int(os.environ["XP_SOLO"])
+def adapted(text):
+    A, B = "\x00P", "\x00S"
+    text = text.replace("https://xtrapool.net", "https://" + site).replace("xtrapool.net", host).replace("3349", A).replace("3350", B)
+    lines = []
+    for line in text.split("\n"):
+        if not pplns:
+            if line.lstrip().startswith(A):
+                continue
+            line = line.replace("Port %s: PPLNS (blocks are shared). " % A, "").replace(A, B)
+        if not solo:
+            if line.lstrip().startswith(B):
+                continue
+            line = line.replace(" Port %s: solo (the block you find is yours)." % B, "")
+        lines.append(line)
+    return "\n".join(lines).replace(A, str(pplns)).replace(B, str(solo))
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as archive:
+    for name in sys.argv[2:]:
+        data = open(name, "rb").read()
+        if not name.endswith(".mjs"):
+            data = adapted(data.decode("ascii")).encode("ascii")
+        entry = zipfile.ZipInfo("xtrapool-nostra-miner/" + name, date_time=(2026, 1, 1, 0, 0, 0))
+        entry.compress_type = zipfile.ZIP_DEFLATED
+        entry.external_attr = (0o755 if name.endswith(".sh") else 0o644) << 16
+        archive.writestr(entry, data)
+PY
+    ); then
+        chmod 0644 "$NOSTRA_DOWNLOADS/$NOSTRA_ZIP_NAME.new"
+        mv -f "$NOSTRA_DOWNLOADS/$NOSTRA_ZIP_NAME.new" "$NOSTRA_DOWNLOADS/$NOSTRA_ZIP_NAME"
+        info "Nostra : mineur à télécharger : $NOSTRA_DOWNLOADS/$NOSTRA_ZIP_NAME"
+    else
+        rm -f "$NOSTRA_DOWNLOADS/$NOSTRA_ZIP_NAME.new"
+        info "ATTENTION : Nostra : l'archive du mineur n'a pas pu être écrite (fichiers de installation/nostra/miner/) ; le site ne la propose pas."
+    fi
+
+    # The relay of the site, kept only if nginx accepts it.
+    install -d -m 0755 -o root -g root "$LOCATIONS"
+    if [ "$NOSTRA_NO_SITE" -eq 1 ]; then
+        rm -f "$NOSTRA_SITE"
+        info "ATTENTION : Nostra : les mineurs sont servis, mais le site n'affiche pas Nostra (voir plus haut, nginx)."
+    else
+    [ ! -e "$NOSTRA_SITE" ] || cp -p "$NOSTRA_SITE" "$NOSTRA_SITE.previous~"
+    XP_UPSTREAM="$NOSTRA_UPSTREAM:$NOSTRA_STATS_PORT" python3 - "$HERE/nginx/locations/nostra.conf" "$NOSTRA_SITE" <<'PY'
+import os, sys
+site = open(sys.argv[1]).read()
+assert site.count("http://192.0.2.1:8660") == 2, "upstream lines of locations/nostra.conf"
+with open(sys.argv[2], "w") as out:
+    out.write(site.replace("http://192.0.2.1:8660", "http://%s" % os.environ["XP_UPSTREAM"]))
+os.chmod(sys.argv[2], 0o644)
+PY
+    if nginx -t 2>/tmp/xtrapool-nginx-test.log; then
+        rm -f "$NOSTRA_SITE.previous~"
+        nostra_list "$NOSTRA_PPLNS" "$NOSTRA_SOLO"
+        info "Nostra : affichée sur le site (/nostra/stats, /nostra/miner/ADRESSE)"
+    else
+        cat /tmp/xtrapool-nginx-test.log >&2
+        fizzy_restore "$NOSTRA_SITE"
+        if [ -e "$NOSTRA_SITE" ]; then
+            nostra_list "$NOSTRA_PPLNS" "$NOSTRA_SOLO"
+            info "ATTENTION : nginx refuse le nouveau relais du site pour Nostra ; celui d'avant est remis."
+        else
+            info "ATTENTION : nginx refuse le relais du site pour Nostra ; il est retiré. Les mineurs sont servis, le site n'affiche pas Nostra."
+        fi
+    fi
+    fi
+    # The firewall of this machine refuses what is not opened. Opening TCP ports changes
+    # nothing for the other services; an existing rule is left as it is.
+    if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+        for port in "${NOSTRA_PORTS[@]}"; do
+            if ufw allow "$port/tcp" comment 'XtraPool Nostra' >/dev/null 2>&1; then
+                info "Nostra : port $port/tcp ouvert dans ufw"
+            else
+                info "ATTENTION : ufw a refusé la règle ; à passer à la main : ufw allow $port/tcp comment 'XtraPool Nostra'"
+            fi
+        done
+    else
+        info "Nostra : ufw absent ou inactif ; si un autre pare-feu protège cette machine, y ouvrir les ports ${NOSTRA_PORTS[*]} (tcp)"
+    fi
+    # One miner's first question (the pool's settings, /v1/info), through the relay of this
+    # machine, the tunnel and the gateway, to the pool: the whole path a miner takes from here on.
+    if [ "$NOSTRA_NOTE" != unreachable ]; then
+        for port in "${NOSTRA_PORTS[@]}"; do
+            if command -v ss >/dev/null && [ -z "$(ss -H -ltn "sport = :$port" 2>/dev/null)" ]; then
+                [ "$HAVE_SYSTEMD" -eq 0 ] || info "ATTENTION : Nostra : port $port : rien n'écoute sur cette machine ; mineurs non servis."
+            elif python3 - "$port" <<'PY' 2>/dev/null
+import socket, sys
+with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5) as s:
+    s.settimeout(5)
+    s.sendall(b"GET /v1/info HTTP/1.1\r\nHost: xtrapool\r\nConnection: close\r\n\r\n")
+    answer = b""
+    while len(answer) < 8192:
+        chunk = s.recv(2048)
+        if not chunk:
+            break
+        answer += chunk
+sys.exit(0 if answer.startswith(b"HTTP/1.1 200") and b'"pool":"xtrapool-nostra"' in answer else 1)
+PY
+            then
+                info "Nostra : port $port : la pool répond à un mineur par le relais"
+            else
+                info "ATTENTION : Nostra : port $port : pas de réponse de la pool par le relais (journalctl -u xtrapool-relay-nostra)."
+                info "            Vérifier le couple « $NOSTRA_UPSTREAM . $port » dans la liste de la passerelle."
+            fi
+        done
+    fi
+else
+    nostra_off
+    [ "$NO_NOSTRA" -eq 0 ] || info "Nostra : les règles du pare-feu, s'il y en a, restent à retirer (ufw status numbered, puis ufw delete NUMÉRO)"
+fi
+
 # One list for the website, from the pools that ended up served; empty where there is none.
 python3 - /var/www/xtrapool/external.json "$EXT_PARTS" <<'PY'
 import json, os, sys
@@ -1971,11 +2335,14 @@ XP_LTR_STATS="$([ "$WANT_LATARIS" -eq 1 ] && echo "${LTR_STATS_PORT:-}" || true)
 XP_FIZZY="$([ "$WANT_FIZZY" -eq 1 ] && echo "${FIZZY_UPSTREAM:-}" || true)" \
 XP_CANARY="$([ "$WANT_CANARY" -eq 1 ] && [ -e "$CANARY_SITE" ] && echo "$CANARY_UPSTREAM:$CANARY_STATS_PORT" || true)" \
 XP_SHEAR="$([ "$WANT_SHEAR" -eq 1 ] && [ -e "$SHEAR_SITE" ] && echo "$SHEAR_UPSTREAM:$SHEAR_STATS_PORT" || true)" \
+XP_NOSTRA="$([ "$WANT_NOSTRA" -eq 1 ] && [ -e "$NOSTRA_SITE" ] && echo "$NOSTRA_UPSTREAM:$NOSTRA_STATS_PORT" || true)" \
 python3 - "$API_SETTINGS" <<'PY'
 import json, os, sys
 sources = {}
 ltr, fizzy, canary = os.environ["XP_LTR_STATS"], os.environ["XP_FIZZY"], os.environ["XP_CANARY"]
-shear = os.environ["XP_SHEAR"]
+shear, nostra = os.environ["XP_SHEAR"], os.environ["XP_NOSTRA"]
+if nostra:
+    sources["/nostra/stats"] = {"url": "http://%s/pool/stats" % nostra}
 if canary:
     sources["/canary/stats"] = {"url": "http://%s/pool/stats" % canary}
 if shear:
