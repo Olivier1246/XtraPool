@@ -6,7 +6,9 @@ only mines with its own node: it cannot mine on a pool.
 
 What you need
   1. Node.js 22 or later: https://nodejs.org
-  2. Nostra installed on this computer: https://nostra.sh
+  2. Nostra installed on this computer (https://nostra.sh):
+       Linux, Mac:            curl -fsSL https://nostra.sh/install.sh | sh
+       Windows (PowerShell):  irm https://nostra.sh/install.ps1 | iex
      (the miner computes with Nostra's own code; no chain is downloaded for
      pool mining and no wallet is needed on this computer)
   3. A Nostra address, 0x and 64 characters. The pool pays to it.

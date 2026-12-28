@@ -1,6 +1,6 @@
 # Nostra (N) : la pool XtraPool (serveur, mineur, payeur)
 
-État au 28/12/2026, vers 06:00 UTC. Écrite à la demande d'Olivier (« la pool complète », en Node.js, frais de 1 % modifiables). La pool est installée chez toi, sur la machine du nœud, et la passerelle est réglée (ton message du 28/12/2026) ; le deuxième temps, côté VPS, est écrit et essayé sur le laboratoire : **rien n'a été fait sur le VPS, c'est toi qui le lances** (section « Sur le VPS »). Tout a été écrit et essayé sur le laboratoire, avec le programme officiel de Nostra 1.2.6 lancé sur son réseau privé « local » (ton accord du 27/12/2026). Le réseau principal n'a pas été touché.
+État au 28/12/2026, vers 06:45 UTC. Écrite à la demande d'Olivier (« la pool complète », en Node.js, frais de 1 % modifiables). **La pool est en service sur le réseau principal depuis le 28/12/2026** : installée par toi sur la machine du nœud, relayée par le VPS, affichée sur xtrapool.net, avec un premier mineur Windows connecté (section « En service »). Aucun bloc ni paiement n'y a encore été constaté. Le code a d'abord été écrit et essayé sur le laboratoire, avec le programme officiel de Nostra 1.2.6 lancé sur son réseau privé « local » (ton accord du 27/12/2026) : mes essais n'ont pas touché le réseau principal.
 
 L'étude du projet est dans `Etude_Nostra.md`, le nœud et le mineur solo dans `Installer_Nostra.md`.
 
@@ -15,8 +15,8 @@ L'étude du projet est dans `Etude_Nostra.md`, le nœud et le mineur solo dans `
 | Paiements | Par la commande officielle du portefeuille (`wallet send`), depuis un portefeuille propre à la pool |
 | Installation | `install-pool.sh`, sur la machine du nœud, mêmes conventions que la pool Canary |
 | Essais | De bout en bout sur le laboratoire : parts, blocs, PPLNS, solo, confirmations, orphelins, paiements réels, pannes. Registre et chaîne rapprochés à l'unité près |
-| Deuxième temps | Écrit et essayé sur le laboratoire : relais des ports des mineurs sur le VPS, page du site avec le mineur à télécharger, API publique, administration. Section « Sur le VPS » |
-| Non essayé | Le réseau principal, systemd, Windows, un conteneur Proxmox, ta passerelle, ton VPS, plus de trois mineurs. Détail en fin de document |
+| Deuxième temps | Fait : relais des ports des mineurs sur le VPS, page du site avec le mineur à télécharger, API publique, administration. Demandes de fusion nº 49 et nº 50 fusionnées, VPS mis à jour par toi le 28/12/2026. Section « Sur le VPS » |
+| Pas encore vu | Un bloc et un paiement sur le réseau principal, le mode solo avec un vrai mineur, plus de trois mineurs, macOS. Détail en fin de document |
 
 ## Les fichiers
 
@@ -156,13 +156,13 @@ Le mineur a besoin de Node.js 22 ou plus et de Nostra installé sur le PC (il se
 3. Ouvre `pool-miner.cmd` dans le Bloc-notes : mets ton adresse sur la ligne `ADDRESS`. La ligne `POOL` porte l'adresse de la pool et son port (3349 pour PPLNS, 3350 pour solo) : `xtrapool.net:3349` dans le dépôt ; sur ton réseau local, l'adresse de la machine de la pool.
 4. Double-clique sur `pool-miner.cmd`.
 
-**Linux.** Même chose avec `pool-miner.sh`, puis `sh pool-miner.sh`.
+**Linux.** Même chose avec `pool-miner.sh`, puis `sh pool-miner.sh`. Nostra s'installe sous le compte qui mine par l'installeur du projet, sans sudo : `curl -fsSL https://nostra.sh/install.sh | sh` (il pose le programme dans `~/nostra`, là où le mineur le cherche).
 
 Les lanceurs et leur notice `README.txt` sont en anglais depuis le 28/12/2026, puisque le site les donne à télécharger. Réglages des deux lanceurs : `WORKER` (nom de la machine sur la pool), `THREADS` (vide : tous les cœurs sauf un), `MODE` (vide : RandomX rapide, 2 Go de mémoire ; `--light` : 256 Mo, environ six fois plus lent d'après le projet). Sous 4 Go de mémoire, le mineur prend le mode léger de lui-même.
 
 Au passage en mode rapide, et à chaque changement de clé RandomX (tous les 2 048 blocs), le mineur prépare une table de 2 Go et ne mine pas pendant ce temps : 70 secondes sur le laboratoire, qui est lent.
 
-Tant que le relais du VPS n'est pas en place, la pool n'est joignable que depuis ton réseau local.
+Depuis le 28/12/2026 le relais du VPS est en place : les mineurs passent par `xtrapool.net`, ports 3349 et 3350.
 
 ## Sur le VPS : relais, site, API, administration
 
@@ -187,7 +187,7 @@ Le mineur n'est pas un programme autonome : il lui faut Node.js 22 et Nostra ins
 ### Lancer, dans l'ordre
 
 1. Chez toi : la pool tourne et la passerelle laisse passer, vers la machine de la pool, les deux ports des mineurs et le port des chiffres (c'est fait d'après ton message).
-2. Sur GitHub : fusionner la demande de fusion nº 49, « Nostra : relais des mineurs, mineur à télécharger, site, API publique, administration » (je ne fusionne rien sans ta demande).
+2. Sur GitHub : la demande de fusion nº 49, « Nostra : relais des mineurs, mineur à télécharger, site, API publique, administration », fusionnée à ta demande le 28/12/2026.
 3. Sur le VPS :
 
 ```
@@ -213,6 +213,26 @@ L'adresse est celle de la machine de la pool sur ton réseau local, vue par le t
 - Bandeaux : pool hors du réseau principal, pool en pause (son nœud ne suit plus), paiements en pause.
 - « My miner » : puissance, machines connectées, parts, solde, en attente, total payé, la liste des machines et les 50 derniers paiements. Un paiement annulé par la pool (`void`) n'est pas listé : son montant est revenu dans le solde. Une adresse est `0x` et 64 caractères ; le nom de la machine n'en fait pas partie.
 - Pas de courbes d'historique ni de calculateur pour cette monnaie, comme pour Canary.
+
+## En service sur le réseau principal (28/12/2026)
+
+D'après les sorties que tu as envoyées ce jour-là et ce que le site publiait.
+
+| Sujet | Constat |
+| --- | --- |
+| Machine de la pool | Conteneur « Nostra », 192.168.0.48 : nœud 1.2.6 à jour sur `nostra-mainnet-1`, pool `xtrapool-nostra` 0.1.0 sous systemd, ports 3349, 3350 et 8660, `ufw` ouvert à la passerelle 192.168.0.38 seule, sans ligne PROXY |
+| Réglages | Frais 0 % (ton `--fee 0`), paiement dès 1 N, 31 confirmations |
+| VPS | `install.sh --nostra-upstream 192.168.0.48` : la pool répond par le tunnel, service `xtrapool-relay-nostra` démarré par systemd (192 connexions par adresse), archive du mineur écrite, ports ouverts dans `ufw`, et sur chaque port la pool répond à un mineur par le relais. Aucun avertissement |
+| Site | `https://xtrapool.net/nostra/stats` et `/api/v1/pools` (clé `n`) lus par moi deux fois ce matin-là, la seconde à 06:37 UTC : conformes à la pool |
+| Mineur Windows | Ton PC (machine « PC ») sur `xtrapool.net:3349` : RandomX rapide, 16 fils, environ 7 kH/s, 30 parts acceptées et aucune refusée en six minutes ; difficulté des parts montée de 5 000 à 196 977 |
+| Mineur Linux | Sur ton PC2, Nostra n'était pas installé : le mineur s'est arrêté avec un message qui ne citait que Windows. Corrigé dans le mineur 0.1.1 (commandes d'installation pour Linux, Mac et Windows) |
+
+Deux incidents, tous deux du 28/12 :
+
+- **Nœud arrêté faute de mémoire** à 06:17:09 UTC (`oom-kill`), au moment où `install-pool.sh --fee 0` relançait la pool, qui s'est donc mise en pause ; systemd a relancé le nœud et la pool a repris seule en moins de trois minutes. Le conteneur avait alors moins de 4 Go (tu l'as porté à 4 Go juste après). Au pire, nœud, pool, contrôle RandomX du script et ouverture du portefeuille prennent ensemble environ 1,7 Go.
+- **`./install-pool.sh --fee` sans valeur** s'arrêtait sans rien dire : corrigé (demande nº 50), le script dit maintenant quelle valeur manque.
+
+Disque du conteneur : 5 Go, dont 3,2 Go libres, gardé tel quel par ta décision du 28/12. Le contrôle officiel de Nostra alerte sous 5 Go libres, donc `check-node.sh` signale ce point à chaque passage ; la chaîne faisait 337 Mo ce jour-là.
 
 ## Exploiter
 
@@ -305,15 +325,14 @@ Essais du 27/12/2026 au soir sur le laboratoire (2 cœurs, 8 Go, Node.js 22.24.0
 | Administration | 131 tests sur 131 ; tableau de bord et page de la pool lus dans Chrome |
 | Tests des programmes | `xtrapool-api` 19 sur 19, `xtrapool-admin` 131 sur 131, `xtrapool-relay` 10 sur 10 (inchangé) |
 
-Le code de la pool (`pool.mjs`, `ledger.mjs`, `register.mjs`) et celui du mineur n'ont pas changé depuis le 27/12 : rien à réinstaller sur la machine de la pool.
+Le code de la pool (`pool.mjs`, `ledger.mjs`, `register.mjs`) n'a pas changé depuis le 27/12 : rien à réinstaller sur la machine de la pool. Le mineur est passé en 0.1.1 le 28/12 : seuls son message « Nostra is not installed » et sa notice ont changé.
 
-Non essayé :
+**Non essayé.** Ces essais sont ceux du laboratoire. Ce que ton installation a montré depuis est dans « En service » : systemd, `ufw`, la passerelle, le tunnel, le VPS et le mineur sous Windows y ont fonctionné. Reste non vu :
 
-- **Le réseau principal** : aucune part, aucun bloc, aucun paiement n'y a été fait. La difficulté et le débit réels sont inconnus de ces essais.
-- **systemd** : le laboratoire n'en a pas. Le fichier du service est écrit mais aucun vrai systemd ne l'a lu ni démarré : la pool installée a été lancée par son lanceur, à la main ou par un faux `systemctl`. Les réglages du service (`KillMode=mixed`, arrêt en 90 secondes, redémarrage automatique) ne sont donc pas essayés.
-- **Windows** : `pool-miner.cmd` n'a pas été lancé (ni l'ancien, ni celui en anglais du 28/12), et le mineur n'a tourné que sous Linux.
-- Un conteneur Proxmox, un vrai `ufw`, ta passerelle, ton VPS (Caddy devant nginx, le tunnel WireGuard).
-- La saisie du mot de passe au clavier et la commande des 24 mots : le mot de passe a toujours été donné par la variable prévue pour cela.
+- **Sur le réseau principal** : des parts ont été acceptées, mais aucun bloc ni aucun paiement n'a encore été constaté.
+- **systemd** : les services démarrent et redémarrent chez toi. L'arrêt de la pool pendant un paiement (`KillMode=mixed`, 90 secondes) n'a pas été vu.
+- **Windows** : le mineur y tourne (ton essai du 28/12). Je ne sais pas s'il a été lancé par `pool-miner.cmd` ou par la commande directe. macOS : non essayé.
+- La saisie du mot de passe au clavier et la commande des 24 mots : sur le laboratoire, le mot de passe a toujours été donné par la variable prévue pour cela.
 - La charge : trois mineurs au plus à la fois. Une heure de marche au plus.
 - La fin de validité d'un paiement (environ un jour d'après le portefeuille).
 - La ligne ajoutée à `update-node.sh`.
@@ -331,9 +350,9 @@ Non essayé :
 
 | Sujet | Ma proposition |
 | --- | --- |
-| Ports | 3349 (PPLNS), 3350 (solo), 8660 (chiffres) : les suivants après ceux proposés pour Internet Money |
+| Ports | 3349 (PPLNS), 3350 (solo), 8660 (chiffres) : en service tels quels depuis le 28/12/2026 |
 | Confirmations | 31 : ton barème du 12/12 donne 30 pour un bloc de moins de 2 minutes, et le nœud refuse de revenir sur plus de 30 blocs |
 | Paiement minimum | 1 N |
-| Taille du conteneur | 4 Go de mémoire pour le nœud et la pool |
-| Deuxième temps sur le VPS | Fusion de la demande sur GitHub, puis `git pull` et `install.sh --nostra-upstream` : quand tu le décides |
+| Taille du conteneur | 4 Go de mémoire (en place depuis le 28/12) ; disque de 5 Go gardé par toi, 16 Go proposés |
+| Frais | 0 % depuis ton réglage du 28/12 (1 % par défaut dans le script) |
 | Liens de la monnaie | À taper dans l'administration (les trois adresses sont dans « Sur le VPS ») |

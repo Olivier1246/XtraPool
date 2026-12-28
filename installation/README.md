@@ -322,7 +322,9 @@ Essais du 28/12/2026 (laboratoire, cette partie du script jouée seule par `outi
 | Archive avec d'autres ports, un seul mode ouvert, un nom de site invalide | Lanceurs et notice conformes ; nom invalide : `xtrapool.net` gardé |
 | API publique (`outils-labo/api_install_part.sh`) | `/api/v1/pools` liste `n` ; `/api/v1/pool/n` : deux adresses de connexion, puissances en H/s |
 
-**Non essayé** : un vrai systemd (le service du relais n'a pas été démarré par lui : relais lancé à la main avec les mêmes options), un vrai `ufw`, Caddy devant nginx, le tunnel WireGuard, le réseau principal de Nostra, plus de trois machines de minage.
+**Non essayé sur le laboratoire** : un vrai systemd (relais lancé à la main avec les mêmes options), un vrai `ufw`, Caddy devant nginx, le tunnel WireGuard, le réseau principal de Nostra, plus de trois machines de minage.
+
+**Sur le serveur d'Olivier, le 28/12/2026** (sortie de `install.sh --nostra-upstream 192.168.0.48` qu'il a envoyée) : la pool répond par le tunnel, `xtrapool-relay-nostra` démarré par systemd, archive écrite, ports ouverts dans `ufw`, réponse de la pool à un mineur par le relais sur les deux ports, aucun avertissement ; puis un mineur Windows connecté par `xtrapool.net:3349`, parts acceptées. Détail dans `Installer_pool_Nostra.md`, « En service ».
 
 ### API publique : service xtrapool-api et lecture depuis d'autres sites (21/12/2026)
 
