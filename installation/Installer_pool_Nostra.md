@@ -187,7 +187,7 @@ Le mineur n'est pas un programme autonome : il lui faut Node.js 22 et Nostra ins
 ### Lancer, dans l'ordre
 
 1. Chez toi : la pool tourne et la passerelle laisse passer, vers la machine de la pool, les deux ports des mineurs et le port des chiffres (c'est fait d'après ton message).
-2. Sur GitHub : fusionner la demande de fusion « Nostra » (je ne fusionne rien sans ta demande).
+2. Sur GitHub : fusionner la demande de fusion nº 49, « Nostra : relais des mineurs, mineur à télécharger, site, API publique, administration » (je ne fusionne rien sans ta demande).
 3. Sur le VPS :
 
 ```
@@ -292,8 +292,6 @@ Essais du 27/12/2026 au soir sur le laboratoire (2 cœurs, 8 Go, Node.js 22.24.0
 | `pool-miner.sh` sous un compte ordinaire, deux fils, nom de machine avec espaces | Conforme |
 | 17 tests du registre ; `shellcheck` ; syntaxe de tous les fichiers ; `pool-miner.cmd` en ASCII et fins de ligne Windows | Rien à signaler |
 
-Non essayé :
-
 **Deuxième temps, essais du 28/12/2026 au matin** (même laboratoire, la pool et son nœud dans un espace réseau séparé qui tient lieu de ta machine, joints par une adresse comme par le tunnel) :
 
 | Essai | Résultat |
@@ -309,9 +307,11 @@ Non essayé :
 
 Le code de la pool (`pool.mjs`, `ledger.mjs`, `register.mjs`) et celui du mineur n'ont pas changé depuis le 27/12 : rien à réinstaller sur la machine de la pool.
 
+Non essayé :
+
 - **Le réseau principal** : aucune part, aucun bloc, aucun paiement n'y a été fait. La difficulté et le débit réels sont inconnus de ces essais.
 - **systemd** : le laboratoire n'en a pas. Le fichier du service est écrit mais aucun vrai systemd ne l'a lu ni démarré : la pool installée a été lancée par son lanceur, à la main ou par un faux `systemctl`. Les réglages du service (`KillMode=mixed`, arrêt en 90 secondes, redémarrage automatique) ne sont donc pas essayés.
-- **Windows** : `pool-miner.cmd` n'a pas été lancé, et le mineur n'a tourné que sous Linux.
+- **Windows** : `pool-miner.cmd` n'a pas été lancé (ni l'ancien, ni celui en anglais du 28/12), et le mineur n'a tourné que sous Linux.
 - Un conteneur Proxmox, un vrai `ufw`, ta passerelle, ton VPS (Caddy devant nginx, le tunnel WireGuard).
 - La saisie du mot de passe au clavier et la commande des 24 mots : le mot de passe a toujours été donné par la variable prévue pour cela.
 - La charge : trois mineurs au plus à la fois. Une heure de marche au plus.
