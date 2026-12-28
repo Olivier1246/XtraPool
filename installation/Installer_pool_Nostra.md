@@ -1,6 +1,6 @@
 # Nostra (N) : la pool XtraPool (serveur, mineur, payeur)
 
-État au 28/12/2026, vers 06:45 UTC. Écrite à la demande d'Olivier (« la pool complète », en Node.js, frais de 1 % modifiables). **La pool est en service sur le réseau principal depuis le 28/12/2026** : installée par toi sur la machine du nœud, relayée par le VPS, affichée sur xtrapool.net, avec un premier mineur Windows connecté (section « En service »). Aucun bloc ni paiement n'y a encore été constaté. Tout a été écrit et essayé sur le laboratoire, avec le programme officiel de Nostra 1.2.6 lancé sur son réseau privé « local » (ton accord du 27/12/2026). Le réseau principal n'a pas été touché.
+État au 28/12/2026, vers 06:45 UTC. Écrite à la demande d'Olivier (« la pool complète », en Node.js, frais de 1 % modifiables). **La pool est en service sur le réseau principal depuis le 28/12/2026** : installée par toi sur la machine du nœud, relayée par le VPS, affichée sur xtrapool.net, avec un premier mineur Windows connecté (section « En service »). Aucun bloc ni paiement n'y a encore été constaté. Le code a d'abord été écrit et essayé sur le laboratoire, avec le programme officiel de Nostra 1.2.6 lancé sur son réseau privé « local » (ton accord du 27/12/2026) : mes essais n'ont pas touché le réseau principal.
 
 L'étude du projet est dans `Etude_Nostra.md`, le nœud et le mineur solo dans `Installer_Nostra.md`.
 
@@ -162,7 +162,7 @@ Les lanceurs et leur notice `README.txt` sont en anglais depuis le 28/12/2026, p
 
 Au passage en mode rapide, et à chaque changement de clé RandomX (tous les 2 048 blocs), le mineur prépare une table de 2 Go et ne mine pas pendant ce temps : 70 secondes sur le laboratoire, qui est lent.
 
-Tant que le relais du VPS n'est pas en place, la pool n'est joignable que depuis ton réseau local.
+Depuis le 28/12/2026 le relais du VPS est en place : les mineurs passent par `xtrapool.net`, ports 3349 et 3350.
 
 ## Sur le VPS : relais, site, API, administration
 
