@@ -3,8 +3,8 @@
 // Linux or a Mac. Written for XtraPool: the Nostra project's own miner only mines with its
 // own node and has no pool mode.
 //
-// It needs Node.js 22 or later and the installed Nostra release (install-miner.cmd on
-// Windows, or the project's installer): the hashing is Nostra's own code, scrypt or RandomX
+// It needs Node.js 22 or later and the installed Nostra release (the project's installer,
+// https://nostra.sh): the hashing is Nostra's own code, scrypt or RandomX
 // through the release's addon, loaded from its "chain" folder. Nothing else is installed,
 // no chain is downloaded and no wallet is needed: only your address.
 //
@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
-const MINER_VERSION = '0.1.0';
+const MINER_VERSION = '0.1.1';
 const HEADER = 117, NONCE_AT = HEADER - 8;
 const nostra = (app, file) => import(pathToFileURL(join(app, file)).href);
 
@@ -96,7 +96,11 @@ async function main() {
   if (!Number.isInteger(threads) || threads < 1 || threads > 255) throw new Error('--threads: a whole number from 1 to 255.');
   const app = values['nostra-app'] ?? join(process.env.NOSTRA_HOME ?? join(homedir(), 'nostra'), 'app', 'chain');
   if (!existsSync(join(app, 'block.js')) || !existsSync(join(app, 'randomx.js'))) {
-    throw new Error(`Nostra is not installed in ${app}. Install it first (install-miner.cmd on Windows), or give its "chain" folder with --nostra-app.`);
+    throw new Error(`Nostra is not installed in ${app}.
+The miner computes with Nostra's own code, so install Nostra first (https://nostra.sh):
+  Linux, Mac:            curl -fsSL https://nostra.sh/install.sh | sh
+  Windows (PowerShell):  irm https://nostra.sh/install.ps1 | iex
+Then start the miner again. If Nostra is installed somewhere else, give its "chain" folder with --nostra-app.`);
   }
   const pool = (/^https?:\/\//.test(values.pool) ? values.pool : `http://${values.pool}`).replace(/\/+$/, '');
   const fast = !values.light && totalmem() >= 4 * 1024 ** 3;
