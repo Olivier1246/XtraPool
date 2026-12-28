@@ -99,19 +99,19 @@ fi
 NEW_PASSWORD=0
 while [ $# -gt 0 ]; do
     case "$1" in
-        --listen)             LISTEN="${2:-}"; shift 2 ;;
-        --pplns-port)         PPLNS_PORT="${2:-}"; shift 2 ;;
-        --solo-port)          SOLO_PORT="${2:-}"; shift 2 ;;
-        --stats-port)         STATS_PORT="${2:-}"; shift 2 ;;
-        --fee)                FEE="${2:-}"; shift 2 ;;
-        --min-payout)         MIN_PAYOUT="${2:-}"; shift 2 ;;
-        --confirmations)      CONFIRMATIONS="${2:-}"; shift 2 ;;
-        --gateway)            GATEWAY="${2:-}"; shift 2 ;;
+        --listen)             LISTEN="${2:-}"; shift 2 || die "$1 : il manque la valeur de cette option (exemple : $1 VALEUR ; --help pour la liste)." ;;
+        --pplns-port)         PPLNS_PORT="${2:-}"; shift 2 || die "$1 : il manque la valeur de cette option (exemple : $1 VALEUR ; --help pour la liste)." ;;
+        --solo-port)          SOLO_PORT="${2:-}"; shift 2 || die "$1 : il manque la valeur de cette option (exemple : $1 VALEUR ; --help pour la liste)." ;;
+        --stats-port)         STATS_PORT="${2:-}"; shift 2 || die "$1 : il manque la valeur de cette option (exemple : $1 VALEUR ; --help pour la liste)." ;;
+        --fee)                FEE="${2:-}"; shift 2 || die "$1 : il manque la valeur de cette option (exemple : $1 VALEUR ; --help pour la liste)." ;;
+        --min-payout)         MIN_PAYOUT="${2:-}"; shift 2 || die "$1 : il manque la valeur de cette option (exemple : $1 VALEUR ; --help pour la liste)." ;;
+        --confirmations)      CONFIRMATIONS="${2:-}"; shift 2 || die "$1 : il manque la valeur de cette option (exemple : $1 VALEUR ; --help pour la liste)." ;;
+        --gateway)            GATEWAY="${2:-}"; shift 2 || die "$1 : il manque la valeur de cette option (exemple : $1 VALEUR ; --help pour la liste)." ;;
         --proxy-protocol)     PROXY_PROTOCOL=1; shift ;;
         --no-proxy-protocol)  PROXY_PROTOCOL=0; shift ;;
         --new-password)       NEW_PASSWORD=1; shift ;;
-        --network)            NETWORK="${2:-}"; shift 2 ;;
-        --api-port)           API_PORT="${2:-}"; shift 2 ;;
+        --network)            NETWORK="${2:-}"; shift 2 || die "$1 : il manque la valeur de cette option (exemple : $1 VALEUR ; --help pour la liste)." ;;
+        --api-port)           API_PORT="${2:-}"; shift 2 || die "$1 : il manque la valeur de cette option (exemple : $1 VALEUR ; --help pour la liste)." ;;
         -h|--help)            usage; exit 0 ;;
         *)                    usage >&2; die "option inconnue : $1" ;;
     esac
