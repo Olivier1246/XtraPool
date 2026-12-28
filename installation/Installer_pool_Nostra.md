@@ -1,6 +1,6 @@
 # Nostra (N) : la pool XtraPool (serveur, mineur, payeur)
 
-État au 28/12/2026, vers 06:45 UTC. Écrite à la demande d'Olivier (« la pool complète », en Node.js, frais de 1 % modifiables). **La pool est en service sur le réseau principal depuis le 28/12/2026** : installée par toi sur la machine du nœud, relayée par le VPS, affichée sur xtrapool.net, avec tes deux machines connectées (section « En service »). Deux blocs y ont été trouvés le 28/12 ; leur crédit et le premier paiement restent à constater. Le code a d'abord été écrit et essayé sur le laboratoire, avec le programme officiel de Nostra 1.2.6 lancé sur son réseau privé « local » (ton accord du 27/12/2026) : mes essais n'ont pas touché le réseau principal.
+État au 28/12/2026, vers 09:45 UTC. Écrite à la demande d'Olivier (« la pool complète », en Node.js, frais de 1 % modifiables). **La pool est en service sur le réseau principal depuis le 28/12/2026** : installée par toi sur la machine du nœud, relayée par le VPS, affichée sur xtrapool.net, avec tes deux machines connectées (section « En service »). Deux blocs y ont été trouvés, crédités et payés le 28/12 : la chaîne complète est constatée, comptes justes à l'unité près. Le code a d'abord été écrit et essayé sur le laboratoire, avec le programme officiel de Nostra 1.2.6 lancé sur son réseau privé « local » (ton accord du 27/12/2026) : mes essais n'ont pas touché le réseau principal.
 
 L'étude du projet est dans `Etude_Nostra.md`, le nœud et le mineur solo dans `Installer_Nostra.md`.
 
@@ -16,7 +16,7 @@ L'étude du projet est dans `Etude_Nostra.md`, le nœud et le mineur solo dans `
 | Installation | `install-pool.sh`, sur la machine du nœud, mêmes conventions que la pool Canary |
 | Essais | De bout en bout sur le laboratoire : parts, blocs, PPLNS, solo, confirmations, orphelins, paiements réels, pannes. Registre et chaîne rapprochés à l'unité près |
 | Deuxième temps | Fait : relais des ports des mineurs sur le VPS, page du site avec le mineur à télécharger, API publique, administration. Demandes de fusion nº 49 et nº 50 fusionnées, VPS mis à jour par toi le 28/12/2026. Section « Sur le VPS » |
-| Pas encore vu | Le crédit d'un bloc et un paiement sur le réseau principal, le mode solo avec un vrai mineur, plus de trois mineurs, macOS. Détail en fin de document |
+| Pas encore vu | Le mode solo avec un vrai mineur, un bloc orphelin ou un paiement perdu sur le réseau principal, plus de trois mineurs, macOS. Détail en fin de document |
 
 ## Les fichiers
 
@@ -227,7 +227,10 @@ D'après les sorties que tu as envoyées ce jour-là et ce que le site publiait.
 | Site | `https://xtrapool.net/nostra/stats` et `/api/v1/pools` (clé `n`) lus par moi deux fois ce matin-là, la seconde à 06:37 UTC : conformes à la pool |
 | Mineur Windows | Ton PC (machine « PC ») sur `xtrapool.net:3349` : RandomX rapide, 16 fils, environ 7 kH/s, 30 parts acceptées et aucune refusée en six minutes ; difficulté des parts montée de 5 000 à 196 977 |
 | Mineur Linux | Sur ton PC2, Nostra n'était pas installé : le mineur s'est arrêté avec un message qui ne citait que Windows. Corrigé dans le mineur 0.1.1 (commandes d'installation pour Linux, Mac et Windows). Nostra installé, PC2 mine avec le mineur 0.1.1 : RandomX rapide, 8 fils, environ 3 kH/s, parts acceptées |
-| Premiers blocs | 19 924 (08:50:00 UTC) et 19 950 (09:08:50 UTC), trouvés par la machine « PC » en PPLNS, 89,18378994 N chacun ; tous deux en attente à 09:10 UTC. Leur crédit et le premier paiement n'ont pas encore été constatés |
+| Premiers blocs | 19 924 (08:50:00 UTC) et 19 950 (09:08:50 UTC), trouvés par la machine « PC » en PPLNS, 89,18378994 N chacun |
+| Crédits | À 09:12:32 et 09:37:47 UTC, 31 confirmations après chaque bloc : 88,29195205 N crédités et 0,89183789 N gardés (1 %) pour chacun |
+| Paiements | 88,27874205 N à 09:20:04 (frais du réseau 0,01321 N, premier paiement du portefeuille de la pool, entré dans le bloc 19 965) et 88,28069405 N à 09:40:04 (frais 0,011258 N, bloc 19 981), à ton adresse de mineur |
+| Rapprochement | Récompenses 178,36757988 N = payé 176,5594361 + frais du réseau 0,024468 + gardé 1,78367578, écart 0. Le site publie les mêmes chiffres (lu à 10:00 UTC : 2 blocs confirmés, rien de dû, aucun paiement à vérifier). L'arrivée sur ton portefeuille personnel n'a pas été vérifiée par moi |
 
 Deux incidents, tous deux du 28/12 :
 
@@ -331,7 +334,7 @@ Le code de la pool (`pool.mjs`, `ledger.mjs`, `register.mjs`) n'a pas changé de
 
 **Non essayé.** Ces essais sont ceux du laboratoire. Ce que ton installation a montré depuis est dans « En service » : systemd, `ufw`, la passerelle, le tunnel, le VPS et le mineur sous Windows y ont fonctionné. Reste non vu :
 
-- **Sur le réseau principal** : deux blocs ont été trouvés ; leur crédit et le premier paiement n'ont pas encore été constatés.
+- **Sur le réseau principal** : deux blocs trouvés, crédités et payés en PPLNS avec un seul mineur. Pas encore vu : le solo, le partage entre plusieurs mineurs, un bloc orphelin, un paiement perdu ou à vérifier.
 - **systemd** : les services démarrent et redémarrent chez toi. L'arrêt de la pool pendant un paiement (`KillMode=mixed`, 90 secondes) n'a pas été vu.
 - **Windows et Linux** : le mineur y tourne (tes essais du 28/12 ; sous Linux par `pool-miner.sh`, sous Windows je ne sais pas si c'est par `pool-miner.cmd` ou par la commande directe). macOS : non essayé.
 - La saisie du mot de passe au clavier et la commande des 24 mots : sur le laboratoire, le mot de passe a toujours été donné par la variable prévue pour cela.
