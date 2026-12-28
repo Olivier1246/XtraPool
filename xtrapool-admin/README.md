@@ -859,6 +859,17 @@ Canary (`canary-pool` dans `external.json`) s'affiche comme les deux autres : li
 
 Essais : les tests du programme (126 sur 126, dont celui de Canary : lecture, résumé, page, pool en difficulté, second port). **Non essayé : ces pages dans un navigateur** (le laboratoire de l'administration n'a pas été remonté), le serveur d'Olivier.
 
+### Nostra (28/12/2026)
+
+Nostra (`nostra-pool` dans `external.json`) s'affiche comme Canary, dont sa pool publie le même document : ligne du tableau de bord, page de la pool, case « affichée sur le site », tableau des ports (les deux ports des mineurs sont réservés).
+
+- **Tableau de bord** : « La pool répond », « xtrapool-nostra, sur une autre machine », hauteur, mineurs des deux modes, puissance en H/s, dû et en attente.
+- **Page de la pool** : programme et version ; « Réseau » seulement s'il n'est pas `nostra-mainnet-1` (en rouge), ou « inconnu » tant que le nœud n'a pas répondu à la pool ; « Preuve de travail » (celle que la pool annonce) ; un mode par ligne ; frais, blocs, « Travail donné aux mineurs », ligne PROXY ; réseau : hauteur, difficulté, pairs du nœud (pas de récompense du prochain bloc, que la pool ne publie pas) ; paiements, dont « Paiements à vérifier », qui renvoie à `register.mjs`.
+- **Se règle ailleurs** : frais, paiement minimum, confirmations et ports par `install-pool.sh` sur la machine de la pool ; relais, limite par adresse et mineur à télécharger par `install.sh` ; registre par `register.mjs`.
+- **Liens de la monnaie** : « Réglages de la pool », tableau « Liens des monnaies », ligne Nostra, comme pour les autres.
+
+Essais du 28/12/2026 : les tests du programme (131 sur 131, dont celui de Nostra : lecture, résumé, page, réseau inconnu ou autre, pool en pause, paiements coupés, paiement à vérifier, second port). Dans Chrome, sur le laboratoire, le service lancé à la main avec des réglages d'essai et la pool du laboratoire : tableau de bord, page de la pool et ligne des liens, lus et conformes aux chiffres de la pool. **Non essayé** : l'enregistrement de la case et des liens depuis ces pages, le tableau des ports, le serveur d'Olivier.
+
 ## Bandeau du site : message et paiements suspendus (23/12/2026)
 
 Le site public a un bandeau d'informations (voir `site-public/README.md`). Deux de ses informations viennent de ce service, par `site.json`.

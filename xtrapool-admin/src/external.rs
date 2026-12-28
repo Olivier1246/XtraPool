@@ -25,6 +25,9 @@ pub enum Kind {
     /// Shear: the Shear project's own pool server, on another machine; its miners' port is
     /// served here by xtrapool-relay. That pool holds no coins and pays nobody.
     Shear,
+    /// Nostra: XtraPool's own pool program for it, on another machine, which publishes the
+    /// same document as Canary's; its miners' ports are served here by xtrapool-relay.
+    Nostra,
 }
 
 /// One pool as the installer declared it in `external.json`.
@@ -85,6 +88,7 @@ pub fn pools_from(doc: &Value) -> Vec<Pool> {
             "fizzy-pool" => Kind::Fizzy,
             "canary-pool" => Kind::Canary,
             "shear-pool" => Kind::Shear,
+            "nostra-pool" => Kind::Nostra,
             _ => continue,
         };
         let id = text("id");
@@ -120,7 +124,7 @@ pub fn pools_from(doc: &Value) -> Vec<Pool> {
             symbol: symbol.to_string(),
             algorithm: text("algorithm").to_string(),
             port: port as u16,
-            // Canary: "port" is the PPLNS one where that mode is offered, else the solo one.
+            // Canary, Nostra: "port" is the PPLNS one where that mode is offered, else the solo one.
             second_port: entry
                 .get("soloPort")
                 .and_then(Value::as_u64)
@@ -478,14 +482,14 @@ pub fn summary(pool: &Pool, reading: &Reading) -> Summary {
                 due: None,
             }
         }
-        Kind::Canary => {
+        Kind::Canary | Kind::Nostra => {
             let both = |field: &str| -> f64 {
                 ["pplns", "solo"]
                     .iter()
                     .map(|mode| number(at(stats, &["modes", mode, field])))
                     .sum()
             };
-            // Amounts come as decimal text, in CANARY.
+            // Amounts come as decimal text, in the coin.
             let amount = |key: &str| {
                 stats
                     .get(key)
@@ -497,8 +501,13 @@ pub fn summary(pool: &Pool, reading: &Reading) -> Summary {
                 answers: true,
                 height: whole(stats.get("network_height")),
                 miners: both("miners") as u64,
-                // Not hashes: attempts that found a short vector, as the miner counts them.
-                power: tickets_text(both("hashrate")),
+                // Canary: not hashes, but attempts that found a short vector, as its miner
+                // counts them.
+                power: if pool.kind == Kind::Nostra {
+                    live::hashrate_text(both("hashrate"), "H/s")
+                } else {
+                    tickets_text(both("hashrate"))
+                },
                 due: Some(format!(
                     "{} {} · {} en attente",
                     live::amount_text(amount("owed")),
@@ -829,10 +838,18 @@ pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
                 },
             ]
         }
-        Kind::Canary => {
+        Kind::Canary | Kind::Nostra => {
+            let nostra = pool.kind == Kind::Nostra;
+            let rate = |value: f64| {
+                if nostra {
+                    live::hashrate_text(value, "H/s")
+                } else {
+                    tickets_text(value)
+                }
+            };
             let text =
                 |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or_default().to_string();
-            // Amounts come as decimal text, in CANARY.
+            // Amounts come as decimal text, in the coin.
             let amount = |key: &str| {
                 format!(
                     "{} {}",
@@ -842,10 +859,31 @@ pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
             };
             let mut first = vec![row(
                 "Programme",
-                format!("xtrapool-canary {}", text(stats.get("version"))),
+                format!(
+                    "xtrapool-{} {}",
+                    if nostra { "nostra" } else { "canary" },
+                    text(stats.get("version"))
+                ),
             )];
+            // Nostra's pool gives the name its node gives, and none while that node has not
+            // answered it yet.
             let network_name = text(stats.get("network"));
-            if network_name != "mainnet" {
+            if nostra && network_name.is_empty() {
+                first.push(Row {
+                    tone: Tone::Warn,
+                    ..remarked(
+                        "Réseau",
+                        "inconnu".into(),
+                        "le nœud n'a pas encore répondu à la pool".into(),
+                    )
+                });
+            } else if network_name
+                != if nostra {
+                    "nostra-mainnet-1"
+                } else {
+                    "mainnet"
+                }
+            {
                 first.push(Row {
                     tone: Tone::Bad,
                     ..remarked(
@@ -854,6 +892,16 @@ pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
                         "ce n'est pas le réseau principal".into(),
                     )
                 });
+            }
+            if nostra {
+                first.push(row(
+                    "Preuve de travail",
+                    match text(stats.get("algorithm")).as_str() {
+                        "randomx" => "RandomX".to_string(),
+                        "scrypt" => "scrypt".to_string(),
+                        _ => "—".to_string(),
+                    },
+                ));
             }
             for (key, name) in [("pplns", "PPLNS"), ("solo", "Solo")] {
                 let mode = at(stats, &["modes", key]);
@@ -866,7 +914,7 @@ pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
                     &format!("Mode {name}"),
                     format!(
                         "port {port} · {}",
-                        tickets_text(number(mode.and_then(|m| m.get("hashrate"))))
+                        rate(number(mode.and_then(|m| m.get("hashrate"))))
                     ),
                     format!(
                         "{} mineur(s), {} machine(s)",
@@ -907,14 +955,19 @@ pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
                 }
                 .to_string(),
             ));
-            let network = vec![
+            let mut network = vec![
                 row("Hauteur", count(stats.get("network_height"))),
                 row(
                     "Difficulté",
                     live::count_text(number(stats.get("network_difficulty")) as u64),
                 ),
-                row("Récompense du prochain bloc", amount("block_reward")),
             ];
+            if nostra {
+                // That pool does not publish the reward of the next block.
+                network.push(row("Pairs du nœud", count(stats.get("node_peers"))));
+            } else {
+                network.push(row("Récompense du prochain bloc", amount("block_reward")));
+            }
             let on = stats
                 .get("payouts")
                 .and_then(Value::as_bool)
@@ -925,7 +978,12 @@ pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
                     remark: if on {
                         String::new()
                     } else {
-                        "la pool a démarré sans le mot de passe du portefeuille".into()
+                        if nostra {
+                            "la pool n'a pas pu ouvrir son portefeuille : voir son journal (payouts: OFF)"
+                        } else {
+                            "la pool a démarré sans le mot de passe du portefeuille"
+                        }
+                        .into()
                     },
                     ..yes_no("Paiements", on, "activés", "suspendus")
                 },
@@ -949,6 +1007,8 @@ pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
                         to_check.to_string(),
                         if to_check == 0 {
                             String::new()
+                        } else if nostra {
+                            "la pool ne sait pas si un paiement est parti : voir son journal (PAYMENT TO CHECK), puis trancher avec register.mjs".into()
                         } else {
                             "réponse du nœud perdue pendant un envoi : voir le journal de la pool (PAYMENT TO CHECK)".into()
                         },
@@ -959,7 +1019,12 @@ pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
                 Section {
                     title: "Pool".into(),
                     rows: first,
-                    note: "Les puissances sont en tickets par seconde, la mesure du mineur de Canary.".into(),
+                    note: if nostra {
+                        "Les mineurs passent par le programme de XtraPool (xtrapool-nostra-miner), que le site propose en téléchargement."
+                    } else {
+                        "Les puissances sont en tickets par seconde, la mesure du mineur de Canary."
+                    }
+                    .into(),
                 },
                 Section {
                     title: "Réseau".into(),
@@ -1125,6 +1190,11 @@ pub fn elsewhere(pool: &Pool) -> Vec<(&'static str, &'static str)> {
             ("Frais, paiement minimum, confirmations, ports, modes", "Sur la machine de la pool : installation/canary/install-pool.sh (--fee, --min-payout, --confirmations, --pplns-port, --solo-port), puis installation/install.sh sur ce serveur, qui relit les ports."),
             ("Relais des mineurs, limite par adresse", "installation/install.sh : --canary-upstream, --canary-max-per-address. Son option --no-canary ferme les ports des mineurs."),
         ],
+        Kind::Nostra => vec![
+            ("Frais, paiement minimum, confirmations, ports, modes", "Sur la machine de la pool : installation/nostra/linux/install-pool.sh (--fee, --min-payout, --confirmations, --pplns-port, --solo-port), puis installation/install.sh sur ce serveur, qui relit les ports."),
+            ("Relais des mineurs, limite par adresse, mineur à télécharger", "installation/install.sh : --nostra-upstream, --nostra-max-per-address. Son option --no-nostra ferme les ports des mineurs et retire le téléchargement."),
+            ("Paiement à vérifier, paiement à annuler", "Sur la machine de la pool, pool arrêtée : /opt/nostra-pool/pool/register.mjs (show, sent, not-sent, void)."),
+        ],
         Kind::Shear => vec![
             ("Frais, étiquette des frais, port", "Sur la machine de la pool : installation/shear/install-pool.sh (--fee, --fee-tag, --port), puis installation/install.sh sur ce serveur, qui relit le port."),
             ("Réclamer les frais", "Sur la machine de la pool : shearctl fees export ; puis, dans le portefeuille Continuum, onglet Flux, « Import mined shares » et « Claim »."),
@@ -1146,6 +1216,10 @@ pub fn place(pool: &Pool) -> (&'static str, &'static str) {
             "Autre machine",
             "nœud et pool, sans portefeuille ; ici, le relais des mineurs",
         ),
+        Kind::Nostra => (
+            "Autre machine",
+            "nœud, portefeuille et pool ; ici, le relais des mineurs",
+        ),
     }
 }
 
@@ -1156,6 +1230,7 @@ pub fn set_by(pool: &Pool) -> &'static str {
         Kind::Fizzy => "installation/install.sh : --fizzy-port, --fizzy-upstream",
         Kind::Canary => "la pool elle-même (install-pool.sh), relue par installation/install.sh : --canary-upstream",
         Kind::Shear => "la pool elle-même (install-pool.sh), relue par installation/install.sh : --shear-upstream",
+        Kind::Nostra => "la pool elle-même (install-pool.sh), relue par installation/install.sh : --nostra-upstream",
     }
 }
 
@@ -1176,6 +1251,7 @@ pub fn units(pool: &Pool) -> &'static [&'static str] {
         Kind::Fizzy => &[],
         Kind::Canary => &["xtrapool-relay-canary.service"],
         Kind::Shear => &["xtrapool-relay-shear.service"],
+        Kind::Nostra => &["xtrapool-relay-nostra.service"],
     }
 }
 
@@ -1494,6 +1570,104 @@ mod tests {
         let shown = sections(pool, &reading(test_net, None));
         let row = shown[0].rows.iter().find(|r| r.label == "Réseau").unwrap();
         assert_eq!((row.value.as_str(), row.tone), ("regtest", Tone::Bad));
+    }
+
+    #[test]
+    fn nostra_is_read_as_its_pool_answers() {
+        let declared = json!({ "pools": [
+            { "id": "nostra", "kind": "nostra-pool", "label": "Nostra", "symbol": "N", "algorithm": "RandomX",
+              "stats": "/nostra/stats", "miner": "/nostra/miner/", "port": 3349, "pplnsPort": 3349, "soloPort": 3350,
+              "blockSeconds": 60, "projectUrl": "https://nostra.sh/", "minerDownload": "/downloads/xtrapool-nostra-miner.zip" }
+        ] });
+        let pools = pools_from(&declared);
+        assert_eq!(
+            (pools[0].kind, pools[0].port, pools[0].second_port),
+            (Kind::Nostra, 3349, Some(3350))
+        );
+        assert_eq!(units(&pools[0]), ["xtrapool-relay-nostra.service"]);
+        let pool = &pools[0];
+        // As xtrapool-nostra 0.1.0 answers: the difficulty is text, there is no block_reward.
+        let stats = json!({ "pool": "xtrapool-nostra", "version": "0.1.0", "coin": "N", "network": "nostra-mainnet-1",
+            "fee_percent": 1, "min_payout": "1", "confirmations": 31, "payouts": true, "paused": null, "proxy_protocol": true,
+            "hashrate_unit": "H/s", "algorithm": "randomx",
+            "modes": { "pplns": { "port": 3349, "miners": 2, "workers": 3, "hashrate": 4200 },
+                       "solo": { "port": 3350, "miners": 1, "workers": 1, "hashrate": 800 } },
+            "network_height": 20500, "network_difficulty": "90000000", "node_peers": 8,
+            "blocks_pending": 1, "blocks_confirmed": 2, "blocks_orphaned": 1,
+            "owed": "12.5", "pending": "88.29195204", "paid": "170.1", "kept": "1.78", "payments_to_check": 0 });
+        let read = reading(stats.clone(), None);
+        let line = summary(pool, &read);
+        assert_eq!((line.answers, line.height, line.miners), (true, 20500, 3));
+        // Hashes per second, both modes added.
+        assert_eq!(line.power, "5 kH/s");
+        assert_eq!(line.due.as_deref(), Some("12,5 N · 88,29195204 en attente"));
+        let page = sections(pool, &read);
+        assert_eq!(
+            value_of(&page, "Pool", "Programme").value,
+            "xtrapool-nostra 0.1.0"
+        );
+        assert_eq!(
+            value_of(&page, "Pool", "Preuve de travail").value,
+            "RandomX"
+        );
+        assert_eq!(
+            value_of(&page, "Pool", "Mode PPLNS").value,
+            "port 3349 · 4,2 kH/s"
+        );
+        assert_eq!(
+            value_of(&page, "Pool", "Mode Solo").remark,
+            "1 mineur(s), 1 machine(s)"
+        );
+        assert_eq!(
+            value_of(&page, "Pool", "Travail donné aux mineurs").tone,
+            Tone::Ok
+        );
+        // On the main network, nothing is said of the network.
+        assert!(page[0].rows.iter().all(|r| r.label != "Réseau"));
+        assert_eq!(
+            value_of(&page, "Réseau", "Difficulté").value,
+            "90\u{202f}000\u{202f}000"
+        );
+        assert_eq!(value_of(&page, "Réseau", "Pairs du nœud").value, "8");
+        assert!(page[1]
+            .rows
+            .iter()
+            .all(|r| r.label != "Récompense du prochain bloc"));
+        assert_eq!(value_of(&page, "Paiements", "Paiements").tone, Tone::Ok);
+        assert_eq!(
+            value_of(&page, "Paiements", "Dû aux mineurs").value,
+            "12,5 N"
+        );
+        assert_eq!(
+            value_of(&page, "Paiements", "Confirmations avant crédit").value,
+            "31"
+        );
+
+        // The pool while its node does not answer, without its wallet, with a payment to check.
+        let mut trouble = stats.clone();
+        trouble["network"] = Value::Null;
+        trouble["paused"] = json!("the node does not answer (fetch failed)");
+        trouble["payouts"] = json!(false);
+        trouble["payments_to_check"] = json!(1);
+        trouble["algorithm"] = Value::Null;
+        let page = sections(pool, &reading(trouble, None));
+        assert_eq!(value_of(&page, "Pool", "Réseau").value, "inconnu");
+        assert_eq!(value_of(&page, "Pool", "Réseau").tone, Tone::Warn);
+        assert_eq!(value_of(&page, "Pool", "Preuve de travail").value, "—");
+        let work = value_of(&page, "Pool", "Travail donné aux mineurs");
+        assert_eq!(work.tone, Tone::Warn);
+        assert_eq!(work.remark, "the node does not answer (fetch failed)");
+        assert_eq!(value_of(&page, "Paiements", "Paiements").tone, Tone::Warn);
+        let check = value_of(&page, "Paiements", "Paiements à vérifier");
+        assert_eq!(check.tone, Tone::Bad);
+        assert!(check.remark.contains("register.mjs"));
+
+        // Another network than the main one is said in red.
+        let mut local = stats.clone();
+        local["network"] = json!("nostra-local");
+        let page = sections(pool, &reading(local, None));
+        assert_eq!(value_of(&page, "Pool", "Réseau").value, "nostra-local");
+        assert_eq!(value_of(&page, "Pool", "Réseau").tone, Tone::Bad);
     }
 
     #[test]

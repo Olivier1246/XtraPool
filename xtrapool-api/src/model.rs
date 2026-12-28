@@ -744,6 +744,41 @@ pub fn fizzy_entries(
 /// Canary's proof of work is a search for a short vector, not a hash: the pool counts
 /// "tickets" (attempts that found one), so both rates are in tickets per second and say so.
 pub fn canary_entry(ext: &Value, stats: &Value, ctx: &Context) -> Option<Entry> {
+    two_mode_entry(
+        ext,
+        stats,
+        ctx,
+        Some("tickets/s"),
+        "canary-pool",
+        "canary pool-mine",
+    )
+}
+
+/// Nostra, from the `/pool/stats` of XtraPool's own pool program for it (xtrapool-nostra),
+/// which publishes the same document as xtrapool-canary: one chain, two modes (PPLNS and
+/// solo) on two ports, in one document. Rates are hashes per second. Its miners speak HTTP
+/// with a program written for this pool: the Nostra project's own miner has no pool mode.
+pub fn nostra_entry(ext: &Value, stats: &Value, ctx: &Context) -> Option<Entry> {
+    two_mode_entry(
+        ext,
+        stats,
+        ctx,
+        None,
+        "xtrapool-nostra",
+        "xtrapool-nostra-miner",
+    )
+}
+
+/// One document for a pool program of XtraPool's own with a port per mode. `unit`: the unit
+/// of its rates where they are not hashes per second.
+fn two_mode_entry(
+    ext: &Value,
+    stats: &Value,
+    ctx: &Context,
+    unit: Option<&str>,
+    protocol: &str,
+    miner: &str,
+) -> Option<Entry> {
     const MODES: [(&str, &str); 2] = [("pplns", "PPLNS"), ("solo", "SOLO")];
     let id = key_of(text(ext.get("symbol")))?;
     let mode = |key: &str| stats.get("modes").and_then(|m| m.get(key));
@@ -759,7 +794,9 @@ pub fn canary_entry(ext: &Value, stats: &Value, ctx: &Context) -> Option<Entry> 
             .sum()
     };
     let mut pool = pool_part(ctx, sum("hashrate"), sum("miners") as u64);
-    pool.insert("hashrate_unit".into(), json!("tickets/s"));
+    if let Some(unit) = unit {
+        pool.insert("hashrate_unit".into(), json!(unit));
+    }
     pool.insert("workers".into(), json!(sum("workers") as u64));
     let listed = stats.get("blocks").and_then(Value::as_array);
     let kept: Vec<u64> = listed
@@ -782,7 +819,7 @@ pub fn canary_entry(ext: &Value, stats: &Value, ctx: &Context) -> Option<Entry> 
     pool.insert("fee_percent".into(), num(number(stats.get("fee_percent"))));
     let schemes: Vec<&str> = open.iter().map(|(name, _)| *name).collect();
     pool.insert("payout_scheme".into(), json!(schemes.join("+")));
-    // Amounts come as decimal text, in CANARY.
+    // Amounts come as decimal text, in the coin.
     let amount = |key: &str| {
         text(stats.get(key))
             .parse::<f64>()
@@ -804,7 +841,9 @@ pub fn canary_entry(ext: &Value, stats: &Value, ctx: &Context) -> Option<Entry> 
             0.0
         }),
     );
-    network.insert("hashrate_unit".into(), json!("tickets/s"));
+    if let Some(unit) = unit {
+        network.insert("hashrate_unit".into(), json!(unit));
+    }
     network.insert("height".into(), json!(whole(stats.get("network_height"))));
     if difficulty > 0.0 {
         network.insert("difficulty".into(), num(difficulty));
@@ -817,7 +856,7 @@ pub fn canary_entry(ext: &Value, stats: &Value, ctx: &Context) -> Option<Entry> 
     }
     let connect: Vec<Value> = open
         .iter()
-        .map(|(name, port)| json!({ "url": format!("{}:{port}", ctx.host), "protocol": "canary-pool", "miner": "canary pool-mine", "payout_scheme": name }))
+        .map(|(name, port)| json!({ "url": format!("{}:{port}", ctx.host), "protocol": protocol, "miner": miner, "payout_scheme": name }))
         .collect();
     let algorithm = label(ext.get("algorithm")).unwrap_or_default();
     let mut doc = beside(ext, ctx, &algorithm, pool, network, Value::Null)?;
@@ -1306,6 +1345,75 @@ mod tests {
         let doc = canary_entry(&ext, &busy, &ctx(NOW)).unwrap().doc;
         assert!(doc["pool"].get("blocks_24h").is_none());
         assert_eq!(doc["pool"]["last_block_at"], iso(NOW));
+    }
+
+    #[test]
+    fn nostra_gets_one_document_in_hashes_per_second() {
+        let ext = json!({ "id": "nostra", "kind": "nostra-pool", "label": "Nostra", "symbol": "N", "algorithm": "RandomX",
+            "stats": "/nostra/stats", "miner": "/nostra/miner/", "port": 3349, "pplnsPort": 3349, "soloPort": 3350, "blockSeconds": 60,
+            "projectUrl": "https://nostra.sh/", "minerDownload": "/downloads/xtrapool-nostra-miner.zip" });
+        // As xtrapool-nostra 0.1.0 answers: the difficulty is text, there is no block_reward,
+        // "paused" is null and a payment may be marked void.
+        let stats = json!({ "pool": "xtrapool-nostra", "version": "0.1.0", "coin": "N", "network": "nostra-mainnet-1",
+            "fee_percent": 1, "min_payout": "1", "confirmations": 31, "payouts": true, "paused": null, "proxy_protocol": true,
+            "hashrate_unit": "H/s", "algorithm": "randomx",
+            "modes": { "pplns": { "port": 3349, "miners": 2, "workers": 3, "hashrate": 4200 },
+                       "solo": { "port": 3350, "miners": 1, "workers": 1, "hashrate": 800 } },
+            "network_height": 20_500, "network_difficulty": "90000000", "node_peers": 8,
+            "blocks_pending": 1, "blocks_confirmed": 2, "blocks_orphaned": 1,
+            "owed": "12.5", "pending": "88.29195204", "paid": "170.1", "kept": "1.78", "payments_to_check": 0,
+            "blocks": [
+                { "height": 20_490, "hash": "aa", "mode": "pplns", "status": "pending", "time": NOW - 500, "finder": "0xminer", "worker": "rig", "reward": "89.18378994" },
+                { "height": 20_100, "hash": "bb", "mode": "solo", "status": "orphaned", "time": NOW - 900 },
+                { "height": 19_000, "hash": "cc", "mode": "solo", "status": "confirmed", "time": NOW - 90_000 }
+            ],
+            "payments": [ { "time": NOW - 100, "address": "0xminer", "amount": "5", "fee": "0.011258", "txid": "dd", "height": null, "void": true } ] });
+        let entry = nostra_entry(&ext, &stats, &ctx(NOW)).unwrap();
+        let doc = &entry.doc;
+        // The key of a coin is its ticker: Nostra's is the single letter N.
+        assert_eq!(entry.id, "n");
+        assert_eq!(doc["coin"], "N");
+        assert_eq!(doc["algorithm"], "RandomX");
+        assert_eq!(doc["pool"]["hashrate"], 5000);
+        // Hashes per second: the unit is not spelled out, as for the pools of Miningcore.
+        assert!(doc["pool"].get("hashrate_unit").is_none());
+        assert!(doc["network"].get("hashrate_unit").is_none());
+        assert_eq!(doc["pool"]["miners"], 3);
+        assert_eq!(doc["pool"]["workers"], 4);
+        assert_eq!(doc["pool"]["blocks_24h"], 1);
+        assert_eq!(doc["pool"]["last_block_at"], iso(NOW - 500));
+        assert_eq!(doc["pool"]["fee_percent"], 1);
+        assert_eq!(doc["pool"]["min_payout"], 1);
+        assert_eq!(doc["pool"]["payout_scheme"], "PPLNS+SOLO");
+        // The difficulty is the count of hashes a block takes: one block a minute.
+        assert_eq!(doc["network"]["hashrate"], 1_500_000);
+        assert_eq!(doc["network"]["difficulty"], 90_000_000);
+        assert_eq!(doc["network"]["height"], 20_500);
+        assert_eq!(doc["network"]["block_time"], 60);
+        assert!(doc["network"].get("block_reward").is_none());
+        assert_eq!(doc["connect"].as_array().unwrap().len(), 2);
+        assert_eq!(doc["connect"][0]["url"], "xtrapool.net:3349");
+        assert_eq!(doc["connect"][0]["protocol"], "xtrapool-nostra");
+        assert_eq!(doc["connect"][0]["miner"], "xtrapool-nostra-miner");
+        assert_eq!(doc["connect"][0]["payout_scheme"], "PPLNS");
+        assert_eq!(doc["connect"][1]["url"], "xtrapool.net:3350");
+        assert_eq!(doc["connect"][1]["payout_scheme"], "SOLO");
+        assert_eq!(
+            doc["miner_url"],
+            "https://xtrapool.net/nostra/miner/{address}"
+        );
+        // No miner's address in this document.
+        assert!(!doc.to_string().contains("0xminer"));
+
+        // The pool while its node does not answer: no height, no difficulty, still listed.
+        let mut waiting = stats.clone();
+        waiting["network"] = Value::Null;
+        waiting["network_difficulty"] = Value::Null;
+        waiting["network_height"] = json!(0);
+        waiting["paused"] = json!("the node does not answer (fetch failed)");
+        let doc = nostra_entry(&ext, &waiting, &ctx(NOW)).unwrap().doc;
+        assert_eq!(doc["network"]["hashrate"], 0);
+        assert!(doc["network"].get("difficulty").is_none());
     }
 
     #[test]

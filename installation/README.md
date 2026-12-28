@@ -290,6 +290,40 @@ Shear est servie par le serveur de pool du projet Shear lui-même, qui tourne av
 
 Essais du 26/12/2026 (laboratoire, cette partie du script jouée seule par `outils-labo/api_install_part.sh --shear-upstream`, la pool installée par `shear/install-pool.sh` sur une chaîne privée dans un espace réseau séparé, `outils-labo/shear_lab_up.sh`) : `Installer_Shear.md`, « Essais ». **Non essayé : le script entier, systemd, `ufw` actif, IPv6, le serveur d'Olivier, Caddy devant nginx.**
 
+### Nostra : relais des mineurs (xtrapool-relay), mineur à télécharger et affichage sur le site (28/12/2026)
+
+Nostra est servie par la pool écrite pour XtraPool (`xtrapool-nostra`, `Installer_pool_Nostra.md`), qui tourne avec son nœud et son portefeuille sur une machine du réseau local. Le projet Nostra ne fournit ni pool ni mineur de pool : les mineurs utilisent le programme de XtraPool (`nostra/miner/`), qui parle HTTP. Leurs deux ports sont relayés par `xtrapool-relay`, comme ceux de Canary ; ce serveur ne reçoit ni clé ni chaîne.
+
+| Option | Effet |
+| --- | --- |
+| `--nostra-upstream IP` (la machine de la pool), une fois | 1. Lit `http://IP:8660/pool/stats` par le tunnel : la pool dit ses ports (PPLNS, solo) et si elle attend la ligne PROXY. 2. Installe `xtrapool-relay` s'il manque ou a changé, écrit `/etc/xtrapool/nostra.env`, pose et démarre `xtrapool-relay-nostra.service`. 3. Fabrique `/var/www/xtrapool/downloads/xtrapool-nostra-miner.zip`. 4. Pose le relais du site (`/nostra/stats`, `/nostra/miner/ADRESSE`), l'entrée de `external.json` (genre `nostra-pool`) et la source de l'API publique. 5. Ouvre les ports dans `ufw` s'il est actif. 6. Pose la première question d'un mineur (`GET /v1/info`) à travers le relais, sur chaque port |
+| Aucune option, aux passages suivants | Relit `nostra.env`, redemande ses ports à la pool. Pool injoignable : les ports du dernier passage sont gardés, avec un avertissement |
+| `--nostra-stats-port PORT`, `--nostra-max-per-address N` | Port des chiffres de la pool (8660) ; connexions par adresse de mineur (192) |
+| `--no-nostra` | Arrête et retire le service, le relais du site, l'archive, `nostra.env` et l'entrée de `external.json`. Les règles `ufw` restent à retirer à la main |
+| Jamais d'option `--nostra-upstream` sur la machine | Rien |
+
+- **L'archive du mineur** : les quatre fichiers de `nostra/miner/` (`xtrapool-nostra-miner.mjs`, `pool-miner.cmd`, `pool-miner.sh`, `README.txt`), dates fixes : les mêmes fichiers donnent la même archive. Les lanceurs et la notice sont écrits dans le dépôt pour `xtrapool.net` et les ports 3349 et 3350 ; dans l'archive ils portent le nom que le site donne aux mineurs (`stratumHost` de `site.json`, sinon le nom du site) et les ports que la pool vient d'annoncer. Un mode fermé n'y figure pas. Le site ne propose le téléchargement que si l'archive existe.
+- **Limite par adresse** : le mineur tient trois connexions HTTP à la fois (mesuré). 192 par défaut, soit 64 machines derrière une même adresse ; le relais reçoit aussi `--new-per-minute` au double de cette limite (120 au moins).
+- Pool injoignable au premier passage : rien n'est servi, l'adresse est notée, le script dit quoi vérifier.
+- nginx refuse le relais du site : les mineurs restent servis, le site n'affiche pas Nostra.
+- La pool annonce un autre réseau que `nostra-mainnet-1` : avertissement, et le site le dit en rouge.
+
+Essais du 28/12/2026 (laboratoire, cette partie du script jouée seule par `outils-labo/fzy_install_part.sh --nostra-upstream`, la pool et son nœud sur le réseau privé « local » de Nostra dans un espace réseau séparé, `outils-labo/nostra_lab_up.sh`) :
+
+| Essai | Résultat |
+| --- | --- |
+| Premier passage, pool avec ligne PROXY | Relais réglé avec `,proxy`, archive, relais du site, `external.json` ; `GET /v1/info` par le relais : 200 ; en direct sans la ligne : connexion fermée |
+| Deuxième passage sans option | Rien ne change, même archive (même empreinte) |
+| Pool arrêtée | Avertissement, ports gardés, site toujours servi |
+| Pool relancée sans ligne PROXY | Relais réglé sans `,proxy` ; les trois mineurs reprennent seuls après le redémarrage du relais |
+| `--no-nostra`, puis première fois avec une mauvaise adresse, puis la bonne | Tout retiré (`/nostra/stats` : 404, archive : 404) ; rien de servi et adresse notée ; remis en place avec la limite par défaut |
+| Options invalides (adresse avec port, port 80, limite 0, `--nostra-upstream` avec `--no-nostra`) | Refusées avant toute action |
+| Mineur de XtraPool → relais → pool, deux machines en PPLNS et une en solo, 13 minutes | 27 blocs trouvés, aucun orphelin, 19 paiements ; 1 part refusée sur 346 pour la machine la plus active ; 3 connexions par machine |
+| Archive avec d'autres ports, un seul mode ouvert, un nom de site invalide | Lanceurs et notice conformes ; nom invalide : `xtrapool.net` gardé |
+| API publique (`outils-labo/api_install_part.sh`) | `/api/v1/pools` liste `n` ; `/api/v1/pool/n` : deux adresses de connexion, puissances en H/s |
+
+**Non essayé** : un vrai systemd (le service du relais n'a pas été démarré par lui : relais lancé à la main avec les mêmes options), un vrai `ufw`, Caddy devant nginx, le tunnel WireGuard, le réseau principal de Nostra, plus de trois machines de minage.
+
 ### API publique : service xtrapool-api et lecture depuis d'autres sites (21/12/2026)
 
 À chaque passage, sauf avec `--no-public-api`, le script :
@@ -660,6 +694,12 @@ La configuration nginx traite ce point : une seule copie de `/api/pools` pour to
 | `shear/install-node.sh`, `shear/install-pool.sh`, `shear/front/`, `shear/labo/` | Pour la machine du nœud Shear, pas pour ce serveur : `Installer_Shear.md` |
 | `../outils-labo/shear_lab_up.sh` | Laboratoire Shear côté serveur : la pool dans un espace réseau séparé, nginx, le relais, un mineur |
 | `../outils-labo/ui_shear_check.py` | Les pages Shear du site dans Chrome |
+| `nginx/locations/nostra.conf` | Relais de `/nostra/stats` et `/nostra/miner/` ; posé seulement avec `--nostra-upstream` |
+| `systemd/xtrapool-relay-nostra.service` | Unité du relais des mineurs Nostra (`../xtrapool-relay/`) |
+| `nostra/miner/` | Le mineur de XtraPool pour Nostra et ses lanceurs : `install.sh` en fait l'archive que le site sert |
+| `nostra/linux/`, `nostra/pool/`, `nostra/windows/` | Pour la machine du nœud Nostra et les PC, pas pour ce serveur : `Installer_Nostra.md`, `Installer_pool_Nostra.md` |
+| `../outils-labo/nostra_lab_up.sh` | Laboratoire Nostra côté serveur : le nœud et la pool dans un espace réseau séparé, nginx, le relais, des mineurs |
+| `../outils-labo/ui_nostra_check.py` | Les pages Nostra du site dans Chrome |
 | `../outils-labo/ui_shear_sync_check.py` | Les mêmes pages quand la pool reprend sa chaîne |
 | `fizzy/install-node.sh`, `fizzy/install-wallet.sh`, `fizzy/install-pool.sh` | Pour la machine du nœud FIZZY, pas pour ce serveur : `Installer_Fizzy.md` |
 | `../outils-labo/fzy_lab_up.sh`, `../outils-labo/fzy_install_part.sh` | Laboratoire FIZZY : chaîne privée, pool et relais ; partie FIZZY de `install.sh` jouée seule |

@@ -8,6 +8,7 @@
 # Usage: api_install_part.sh [--no-public-api] [--no-lataris] [--fizzy-upstream IP:PORT] [--no-fizzy]
 #                             [--canary-upstream IP] [--no-canary]
 #                             [--shear-upstream IP] [--no-shear]
+#                             [--nostra-upstream IP] [--no-nostra]
 # xtrapool.conf must be in place. Without systemd, as on the lab, the service is started
 # here once its settings are written; nginx is reloaded at the end.
 set -euo pipefail
@@ -18,6 +19,9 @@ NO_LATARIS=0; LTR_MINER_READY=0; FIZZY_UPSTREAM=""; FIZZY_PORT=""; NO_FIZZY=0; N
 FIZZY_NODE_PORT=""; NO_FIZZY_NODE=0
 CANARY_UPSTREAM=""; CANARY_STATS_PORT=""; CANARY_MAX_PER_ADDRESS=""; NO_CANARY=0
 SHEAR_UPSTREAM=""; SHEAR_STATS_PORT=""; SHEAR_MAX_PER_ADDRESS=""; NO_SHEAR=0
+NOSTRA_UPSTREAM=""; NOSTRA_STATS_PORT=""; NOSTRA_MAX_PER_ADDRESS=""; NO_NOSTRA=0
+# The name of the site, which install.sh has by then: Nostra's miner archive is written for it.
+HOST=pool.lan
 HAVE_SYSTEMD=0; [ -d /run/systemd/system ] && HAVE_SYSTEMD=1
 export PATH="/opt/rust/cargo/bin:/opt/rust/bin:$PATH"
 say()  { printf '\n== %s\n' "$*"; }
@@ -35,6 +39,10 @@ while [ $# -gt 0 ]; do
         --shear-stats-port) SHEAR_STATS_PORT="$2"; shift 2 ;;
         --shear-max-per-address) SHEAR_MAX_PER_ADDRESS="$2"; shift 2 ;;
         --no-shear)       NO_SHEAR=1; shift ;;
+        --nostra-upstream) NOSTRA_UPSTREAM="$2"; shift 2 ;;
+        --nostra-stats-port) NOSTRA_STATS_PORT="$2"; shift 2 ;;
+        --nostra-max-per-address) NOSTRA_MAX_PER_ADDRESS="$2"; shift 2 ;;
+        --no-nostra)      NO_NOSTRA=1; shift ;;
         *) die "option inconnue : $1" ;;
     esac
 done

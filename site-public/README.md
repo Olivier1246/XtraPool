@@ -355,6 +355,27 @@ Limites, dites sur la page : seul le programme du projet ; pas de port chiffré 
 
 Essais du 24/12/2026 (laboratoire, `outils-labo/ui_canary_check.py`, pool sur chaîne privée avec un mineur par mode) : 38 contrôles sur 38 dans Chrome (accueil, page, « My miner », adresses refusées, largeur téléphone, aucune erreur de console). Non essayé : le réseau principal (grands nombres), un autre navigateur que Chrome ; les autres scripts de contrôle du site n'ont pas été relancés.
 
+
+## Nostra : une pool sur une autre machine, son propre mineur à télécharger (28/12/2026)
+
+Nostra (N) se mine au processeur (RandomX). Le projet ne fournit pas de mineur de pool : la pool écrite pour XtraPool (`xtrapool-nostra`) vient avec le sien (`xtrapool-nostra-miner`), que le site donne à télécharger. Genre `nostra-pool` dans `external.json` ; la pool publie le même document que celle de Canary.
+
+| Lu | Ce que c'est |
+| --- | --- |
+| `/nostra/stats` | Le `/pool/stats` de la pool : par mode (PPLNS, solo) port, puissance, mineurs, machines ; frais, paiement minimum, confirmations ; réseau, preuve de travail du moment, hauteur, difficulté ; 50 derniers blocs et paiements |
+| `/nostra/miner/ADRESSE` | Le `/pool/miner/…` de la pool : machines connectées une par une, dû, en attente, payé, 50 derniers paiements |
+| `/downloads/xtrapool-nostra-miner.zip` | L'archive du mineur, un fichier du site (`minerDownload` dans `external.json`, absent si l'archive n'existe pas) |
+
+Différences avec Canary : **les puissances sont en H/s** ; une adresse est `0x` et 64 caractères hexadécimaux, et le nom de la machine est une option à part (`--worker`), pas un suffixe de l'adresse ; un paiement que la pool a annulé (`void`) n'est pas listé ; pas de récompense du prochain bloc (la pool ne la publie pas) ; la puce de l'algorithme est celle que la pool annonce.
+
+- **Accueil** : une ligne Nostra, et ses blocs dans les derniers blocs trouvés.
+- **Page `#nostra`** : huit indicateurs ; « Connect your miner » en trois étapes (Node.js 22, Nostra par le lien `projectUrl`, l'archive) puis une commande prête à copier par mode (`node xtrapool-nostra-miner.mjs --pool HÔTE:PORT --address 0x… --worker NOM`) ; les limites (seul ce mineur, mémoire du mode rapide, pas de TLS, solo et PPLNS, confirmations, frais du réseau) ; 15 blocs et 15 paiements récents. Bandeaux : pool hors du réseau principal (`nostra-mainnet-1`), pool en pause, paiements en pause.
+- **« My miner »** : « Nostra — PPLNS · Solo » ; six indicateurs, les machines connectées et les paiements (« waiting for a block » tant qu'un paiement n'est pas dans un bloc). Une adresse tapée en majuscules est la même adresse. Bandeau quand un paiement de cette adresse est à vérifier par l'exploitant.
+- Le lien de téléchargement et le lien du projet ne sont suivis que s'ils ont la forme attendue (`/downloads/….zip`, `https://…/`).
+- Pas de courbes d'historique ni de calculateur.
+
+Essais du 28/12/2026 (laboratoire, `outils-labo/ui_nostra_check.py`, pool sur le réseau privé « local » de Nostra avec deux machines en PPLNS et une en solo) : 44 contrôles sur 44 dans Chrome (liste du site, archive et son contenu, accueil, page, téléchargement par le lien, « My miner », adresses refusées sans rien injecter, calculateur, largeur de téléphone, aucune erreur de console). **Non essayé** : les pages des autres pools n'ont pas été rejouées dans Chrome après ce changement (leurs laboratoires n'étaient pas montés) ; le code qui les sert n'a changé que par l'ajout du genre `nostra-pool` aux aiguillages.
+
 ## Installation
 
 Le script `installation/install.sh` copie les fichiers et configure nginx : fichiers du site, `site.json` écrit par le service d'administration, `/api/` transmis à l'API publique de Miningcore. Pour mettre à jour le site sur un serveur installé : `git pull`, puis `sudo installation/install.sh` (voir `installation/README.md`).
