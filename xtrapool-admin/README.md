@@ -1048,3 +1048,13 @@ Par construction :
 | `src/main.rs` | Serveur web, sessions, pages et leur style. |
 | `admin.example.json` | Modèle de réglages. |
 | `lab/` | Scripts utilisés pour le test sur le laboratoire. |
+
+### Covenant Standard (29/12/2026)
+
+Covenant Standard (`covenant-pool` dans `external.json`) a sa propre lecture : le front de la pool publie le document de Canary avec un seul mode, et des montants en plus (payé par les blocs, en attente dans des blocs).
+
+- **Tableau de bord** : « La pool répond », « pool du programme CVN, sur une autre machine », hauteur, mineurs, puissance en H/s, dû par la pool et montant en attente dans des blocs.
+- **Page de la pool** : programme (`xtrapool-covenant-front` et sa version), réseau (en orange avec « réseau d'essai : ces pièces n'ont aucune valeur » tant que c'en est un), port des mineurs, frais, blocs, adresse de la pool ; réseau ; paiements (payé par les blocs, paiement automatique des petites parts en route ou non, dû, payé, minimum, frais par paiement).
+- **Unité** : `xtrapool-relay-covenant.service`.
+
+Essais : tests unitaires seulement (`covenant_is_read_as_its_front_answers`). La page n'a pas été vue dans un navigateur.
