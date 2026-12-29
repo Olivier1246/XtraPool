@@ -38,7 +38,7 @@ Ce que fait la pool, d'après le guide du projet (`POOL_GUIDE.md`) et ce que j'a
 - Un bloc compte après 100 confirmations.
 - La pool refuse un mineur qui se connecte avec l'adresse de la pool.
 
-Le front (`xtrapool-covenant-front.py`, 330 lignes de Python sans dépendance, compte `cvn-front`) fait deux choses :
+Le front (`xtrapool-covenant-front.py`, 470 lignes de Python sans dépendance, compte `cvn-front`) fait deux choses :
 
 1. Il relaie le port des mineurs, octet pour octet, vers le port de travail de la pool sur la même machine. La pool voit donc tous les mineurs arriver de `127.0.0.1` : sa limite de 32 connexions par adresse distante (qui aurait compté tous les mineurs comme un seul, derrière la passerelle) ne joue pas. Les limites par mineur sont celles du relais du VPS, comme pour Shear et Nostra.
 2. Il publie les chiffres de la pool en lecture seule, dans la forme que le site, l'API et l'administration lisent déjà pour Canary et Nostra. En lisant passer les lignes des mineurs, il compte aussi leurs machines une à une (nom, parts acceptées et refusées, puissance) : la pool du projet ne publie pas ce détail.
