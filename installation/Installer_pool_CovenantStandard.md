@@ -120,7 +120,7 @@ Dans `miner.cmd` : `NOEUD=192.168.0.51` et `PORT=3347` (au lieu de 18083). Ton a
 ## Sur le VPS
 
 1. Passerelle : ajouter les couples `192.168.0.51 . 3347` et `192.168.0.51 . 8661`.
-2. GitHub : fusionner la demande de fusion de la branche `covenant-pool`. Je ne la fusionne pas sans ta demande.
+2. GitHub : fusionner la demande de fusion nº 54 (branche `covenant-pool`). Je ne la fusionne pas sans ta demande.
 3. Sur le VPS :
 
 ```
