@@ -317,6 +317,16 @@ Essayé le 30/12/2026 au laboratoire (Bitcoin et Bitcoin Cash sur Miningcore, re
 
 Non essayé : le serveur réel ; les pages de Canary, Shear, Nostra et Covenant Standard (mêmes éléments, non jouées) ; « My miner » d'une pool à côté de Miningcore ; un autre navigateur que Chrome ; `ui_links_check.py`, `ui_contact_check.py` et les contrôles plus anciens, non relancés.
 
+### Liste des monnaies : le bouton « Mine » toujours visible (30/12/2026)
+
+Constat d'Olivier sur le vrai site, après la mise à jour : avec dix monnaies, la liste de l'accueil était plus large que la colonne de la page (1 268 px pour 1 152). Elle défilait de côté dans son propre cadre et le bouton « Mine » de chaque ligne sortait de l'écran, même sur un écran de 1 920 px. Le défaut existait avant l'affichage sans cadre : la colonne de la page ne dépassait jamais 1 152 px.
+
+- La colonne de la page passe de 75 à 84 rem (1 296 px utiles), pour toutes les pages.
+- Les colonnes de cette liste sont un peu resserrées.
+- La dernière colonne (le bouton) reste collée au bord droit : sur une fenêtre plus étroite que la liste, le reste défile dessous.
+
+Mesuré le 30/12/2026 avec les réponses du vrai site enregistrées ce jour-là (dix monnaies), rejouées par `outils-labo/replay_site.py`, `outils-labo/ui_coins_table_check.py`, 15 vérifications passées : à 1 903, 1 366 et 1 280 px la liste ne défile plus ; à 1 100, 800 et 360 px elle défile et le bouton des dix lignes reste à l'écran ; la page ne défile jamais de côté. Le même script échoue 9 fois sur le style d'avant. Regardé sur captures à 1 903 et 1 100 px. Non essayé : le serveur réel, les autres pages à la nouvelle largeur (non regardées), un autre navigateur que Chrome.
+
 ## Page « API » (21/12/2026)
 
 Quatrième entrée du menu, adresse `#api`. Elle décrit en anglais les routes de lecture : règles (lecture seule, `GET`, limite de débit, ouverture aux autres sites), la route unifiée `/api/v1/` avec la table de ses champs, les routes d'un mineur et celles des blocs et paiements d'une pool. Les exemples sont écrits avec l'adresse du site ouvert, la liste des monnaies est lue dans `/api/v1/pools` (la page s'affiche sans elle), et les exemples par pool prennent un identifiant de pool réel. Service, règles et essais : `xtrapool-api/README.md` ; contrôles dans Chrome : `outils-labo/ui_api_check.py` (22 contrôles réussis le 21/12/2026, à 1180 px et 390 px).

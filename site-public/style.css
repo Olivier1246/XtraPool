@@ -20,7 +20,7 @@ a{color:var(--accent)} a:hover{color:var(--accent-hi)}
 .num{font-family:var(--mono);font-variant-numeric:tabular-nums}
 .strong{font-weight:600}
 
-.top,.foot,main,.banner{max-width:75rem;margin:0 auto;padding-left:1.5rem;padding-right:1.5rem}
+.top,.foot,main,.banner{max-width:84rem;margin:0 auto;padding-left:1.5rem;padding-right:1.5rem}
 /* Picture above the header, centred: the name of the site. The menu sits under it. */
 .masthead{display:flex;justify-content:center;padding:1rem 1.5rem 0}
 .masthead a{display:block;line-height:0;border-radius:4px}
@@ -34,7 +34,7 @@ a{color:var(--accent)} a:hover{color:var(--accent-hi)}
 .banner.bad{background:var(--bad-bg)}
 /* News ticker under the header: alerts and the operator's message on every page, the
    latest blocks on the home page. It only moves when its text is wider than its box. */
-.ticker{margin:0 0 1rem;padding:0 max(1.5rem,calc((100% - 72rem)/2));display:flex;align-items:stretch;min-height:2.75rem;background:var(--panel);overflow:hidden}
+.ticker{margin:0 0 1rem;padding:0 max(1.5rem,calc((100% - 81rem)/2));display:flex;align-items:stretch;min-height:2.75rem;background:var(--panel);overflow:hidden}
 .ticker[hidden]{display:none}
 .ticker.alert{background:var(--bad-bg)}
 .ticker .tag{flex:none;display:flex;align-items:center;padding:0 .9rem 0 0;font-size:.75rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
@@ -181,9 +181,13 @@ input[type=text]{font-family:var(--mono);font-size:.95rem;width:100%}
 .identity label.grow{flex:1 1 20rem}
 .identity .hint.bad{color:var(--bad);font-size:.78rem}
 td .sub{white-space:nowrap}
-.coins th,.coins td{padding-left:.55rem;padding-right:.55rem}
+.coins th,.coins td{padding-left:.4rem;padding-right:.4rem}
 .coins th:first-child,.coins td:first-child{padding-left:1rem}
 .coins .chip{white-space:nowrap}
+/* The list of coins is the widest table of the site: when the window is narrower than it,
+   it scrolls sideways under its last column, so the button of a row never leaves the screen. */
+.coins th:last-child,.coins td:last-child{position:sticky;right:0;background:var(--bg);padding-left:.8rem}
+.coins tbody tr:nth-child(odd) td:last-child{background:var(--zebra)}
 /* the action of a row of the list of coins is the filled button, as in the chosen model */
 .coins .btn.ghost{background:var(--accent);color:var(--accent-ink);font-weight:700}
 .coins .btn.ghost:hover{background:var(--accent-hi);color:var(--accent-ink)}
