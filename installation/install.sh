@@ -14,7 +14,8 @@
 # (its pool runs on a machine of the local network: installation/fizzy/), Canary where
 # --canary-upstream was given (likewise: installation/canary/), Shear where --shear-upstream
 # was given (likewise: installation/shear/), Nostra where --nostra-upstream was given
-# (likewise: installation/nostra/).
+# (likewise: installation/nostra/), Covenant Standard where --covenant-upstream was given
+# (likewise: installation/covenant/).
 #
 # Usage (as root, from a copy of the repository):
 #   sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168.1.0/24
@@ -62,6 +63,10 @@ NOSTRA_UPSTREAM=""
 NOSTRA_STATS_PORT=""
 NOSTRA_MAX_PER_ADDRESS=""
 NO_NOSTRA=0
+COVENANT_UPSTREAM=""
+COVENANT_STATS_PORT=""
+COVENANT_MAX_PER_ADDRESS=""
+NO_COVENANT=0
 # XtraPool's own copy of the NINJAK1DD fork: its "xtrapool" branch starts from the fork's
 # v0.4.0-rc.3 and carries the pool's additions (hash algorithms). Each version is a branch
 # named xtrapool-N that is never moved once published.
@@ -168,6 +173,20 @@ Usage: install.sh --host NAME [options]     first installation
   --no-nostra          Close the Nostra miners' ports, remove the relays and the download,
                        and forget --nostra-upstream. The firewall rules are left to remove
                        by hand
+  --covenant-upstream IP
+                       Open the Covenant Standard (CVN) miners' port on this machine (the
+                       pool's own port number, 3347 unless changed there) and list the coin
+                       on the website. IP is the machine that runs the CVN node and pool
+                       (installation/covenant/linux/install-pool.sh), reached through the
+                       tunnel. The miners' port is served by xtrapool-relay, not by nginx.
+                       Kept in /etc/xtrapool/covenant.env: later runs need no option
+  --covenant-stats-port PORT
+                       Port of the pool's read-only figures on that machine (default 8661)
+  --covenant-max-per-address N
+                       Connections one miner address may hold open at the same time
+                       (default 64: one per mining computer)
+  --no-covenant        Close the CVN miners' port, remove the relays and forget
+                       --covenant-upstream. The firewall rule is left to remove by hand
   -h, --help           This help
 
 The administrator password is asked on the terminal (12 characters minimum), or read
@@ -211,6 +230,10 @@ while [ $# -gt 0 ]; do
         --nostra-stats-port) NOSTRA_STATS_PORT="${2:-}"; shift 2 ;;
         --nostra-max-per-address) NOSTRA_MAX_PER_ADDRESS="${2:-}"; shift 2 ;;
         --no-nostra)    NO_NOSTRA=1; shift ;;
+        --covenant-upstream) COVENANT_UPSTREAM="${2:-}"; shift 2 ;;
+        --covenant-stats-port) COVENANT_STATS_PORT="${2:-}"; shift 2 ;;
+        --covenant-max-per-address) COVENANT_MAX_PER_ADDRESS="${2:-}"; shift 2 ;;
+        --no-covenant)  NO_COVENANT=1; shift ;;
         -h|--help)      usage; exit 0 ;;
         *)              usage >&2; die "option inconnue : $1" ;;
     esac
@@ -279,6 +302,18 @@ if [ -n "$NOSTRA_STATS_PORT" ]; then
 fi
 if [ -n "$NOSTRA_MAX_PER_ADDRESS" ]; then
     [[ "$NOSTRA_MAX_PER_ADDRESS" =~ ^[0-9]{1,4}$ ]] && [ "$NOSTRA_MAX_PER_ADDRESS" -ge 1 ] || die "--nostra-max-per-address : un nombre de 1 à 9999."
+fi
+if [ -n "$COVENANT_UPSTREAM" ]; then
+    [ "$NO_COVENANT" -eq 0 ] || die "--covenant-upstream et --no-covenant ne vont pas ensemble."
+    [[ "$COVENANT_UPSTREAM" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "--covenant-upstream : une adresse IPv4, sans port, par exemple 192.168.0.51."
+    case "$COVENANT_UPSTREAM" in 127.*|0.*) die "--covenant-upstream : l'adresse de la machine de la pool sur le réseau local, pas $COVENANT_UPSTREAM." ;; esac
+fi
+if [ -n "$COVENANT_STATS_PORT" ]; then
+    [[ "$COVENANT_STATS_PORT" =~ ^[0-9]{4,5}$ ]] && [ "$COVENANT_STATS_PORT" -ge 1024 ] && [ "$COVENANT_STATS_PORT" -le 65535 ] \
+        || die "--covenant-stats-port : un numéro de port entre 1024 et 65535."
+fi
+if [ -n "$COVENANT_MAX_PER_ADDRESS" ]; then
+    [[ "$COVENANT_MAX_PER_ADDRESS" =~ ^[0-9]{1,4}$ ]] && [ "$COVENANT_MAX_PER_ADDRESS" -ge 1 ] || die "--covenant-max-per-address : un nombre de 1 à 9999."
 fi
 if [ -n "$FIZZY_PORT" ]; then
     [[ "$FIZZY_PORT" =~ ^[0-9]{4,5}$ ]] && [ "$FIZZY_PORT" -ge 1024 ] && [ "$FIZZY_PORT" -le 65535 ] \
@@ -1247,11 +1282,40 @@ else
     fi
 fi
 
+# Covenant Standard (CVN), served by the CVN program's own pool on a machine of the local
+# network (installation/covenant/): nothing is done for it unless --covenant-upstream was given, now or
+# at an earlier run.
+COVENANT_ENV=/etc/xtrapool/covenant.env
+COVENANT_SITE="$LOCATIONS/covenant.conf"
+COVENANT_UNIT=/etc/systemd/system/xtrapool-relay-covenant.service
+COVENANT_KEPT_PORT=""
+WANT_COVENANT=0
+COVENANT_NO_SITE=0       # set where nginx cannot take the relays of the site: the miners are served all the same
+if [ "$NO_COVENANT" -eq 1 ]; then
+    rm -f "$COVENANT_ENV"
+    info "Covenant Standard : non servie (--no-covenant)"
+else
+    if [ -r "$COVENANT_ENV" ]; then
+        [ -n "$COVENANT_UPSTREAM" ] || COVENANT_UPSTREAM="$(sed -n 's/^COVENANT_UPSTREAM=\([0-9.]\{7,15\}\)[[:space:]]*$/\1/p' "$COVENANT_ENV" | tail -n 1)"
+        [ -n "$COVENANT_STATS_PORT" ] || COVENANT_STATS_PORT="$(sed -n 's/^COVENANT_STATS_PORT=\([0-9]\{4,5\}\)[[:space:]]*$/\1/p' "$COVENANT_ENV" | tail -n 1)"
+        [ -n "$COVENANT_MAX_PER_ADDRESS" ] || COVENANT_MAX_PER_ADDRESS="$(sed -n 's/^COVENANT_MAX_PER_ADDRESS=\([0-9]\{1,4\}\)[[:space:]]*$/\1/p' "$COVENANT_ENV" | tail -n 1)"
+        # What the pool said at the last run that reached it.
+        COVENANT_KEPT_PORT="$(sed -n 's/^COVENANT_PORT=\([0-9]\{4,5\}\)[[:space:]]*$/\1/p' "$COVENANT_ENV" | tail -n 1)"
+    fi
+    [ -n "$COVENANT_STATS_PORT" ] || COVENANT_STATS_PORT=8661
+    [ -n "$COVENANT_MAX_PER_ADDRESS" ] || COVENANT_MAX_PER_ADDRESS=64
+    if [ -z "$COVENANT_UPSTREAM" ]; then
+        info "Covenant Standard : --covenant-upstream jamais donné sur cette machine ; rien à faire"
+    else
+        WANT_COVENANT=1
+    fi
+fi
+
 # The one line that makes xtrapool.conf read the files of $LOCATIONS. A configuration
 # written before this version does not have it: it is added once, the previous file is
 # kept beside it, and put back if nginx refuses the result.
 WANT_API=$((1 - NO_PUBLIC_API))
-if { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_SHEAR" -eq 1 ] || [ "$WANT_NOSTRA" -eq 1 ] || [ "$WANT_API" -eq 1 ]; } && ! grep -qF "$INCLUDE_LINE" "$SITE"; then
+if { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_SHEAR" -eq 1 ] || [ "$WANT_NOSTRA" -eq 1 ] || [ "$WANT_COVENANT" -eq 1 ] || [ "$WANT_API" -eq 1 ]; } && ! grep -qF "$INCLUDE_LINE" "$SITE"; then
     cp -p "$SITE" "$SITE.before-lataris"
     if XP_INCLUDE="$INCLUDE_LINE" python3 - "$SITE" <<'PY'
 import os, sys
@@ -1277,6 +1341,7 @@ PY
             CANARY_NO_SITE=1
             SHEAR_NO_SITE=1
             NOSTRA_NO_SITE=1
+            COVENANT_NO_SITE=1
             WANT_API=0
         fi
     else
@@ -1287,17 +1352,19 @@ PY
         CANARY_NO_SITE=1
         SHEAR_NO_SITE=1
         NOSTRA_NO_SITE=1
+        COVENANT_NO_SITE=1
         WANT_API=0
     fi
 fi
 
-if [ ! -s "$PUBLIC_HEADERS" ] && { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_SHEAR" -eq 1 ] || [ "$WANT_NOSTRA" -eq 1 ] || [ "$WANT_API" -eq 1 ]; }; then
+if [ ! -s "$PUBLIC_HEADERS" ] && { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_SHEAR" -eq 1 ] || [ "$WANT_NOSTRA" -eq 1 ] || [ "$WANT_COVENANT" -eq 1 ] || [ "$WANT_API" -eq 1 ]; }; then
     info "ATTENTION : $PUBLIC_HEADERS absent ; Lataris et FIZZY non affichées, API publique non servie."
     WANT_LATARIS=0
     WANT_FIZZY=0
     CANARY_NO_SITE=1
     SHEAR_NO_SITE=1
     NOSTRA_NO_SITE=1
+    COVENANT_NO_SITE=1
     WANT_API=0
 fi
 if [ "$WANT_LATARIS" -eq 1 ]; then
@@ -2296,6 +2363,228 @@ else
     [ "$NO_NOSTRA" -eq 0 ] || info "Nostra : les règles du pare-feu, s'il y en a, restent à retirer (ufw status numbered, puis ufw delete NUMÉRO)"
 fi
 
+# Covenant Standard (CVN): the miners' port (xtrapool-relay), the relays of the site, the
+# entry of the website. The pool's front says itself which port it serves (its read-only
+# figures, through the tunnel): nothing of that is typed twice. Without an answer, the port
+# of the last run that got one is kept; with none, nothing is served. The front reads no
+# PROXY line: the limits per miner address are those of xtrapool-relay, on this machine.
+COVENANT_RELAY_BIN=/usr/local/bin/xtrapool-relay
+covenant_list() {   # $1: miners' port, $2: network the pool is on; leaves the entry for external.json
+    XP_PORT="$1" XP_NETWORK="$2" python3 - "$EXT_PARTS/6-covenant.json" <<'PY'
+import json, os, sys
+pool = {
+    "id": "covenant", "kind": "covenant-pool", "label": "Covenant Standard", "symbol": "CVN",
+    "algorithm": "RandomX (CVN)",
+    # The front's own document (the pool's figures inside it), and one miner address.
+    "stats": "/covenant/stats", "miner": "/covenant/miner/",
+    # The miners' port on this machine: the pool's own number. One port: every block pays
+    # the miners of its last shares itself.
+    "port": int(os.environ["XP_PORT"]),
+    # CVN aims at one block every 45 seconds.
+    "blockSeconds": 45,
+    # The project's releases: XMRig "CVN edition" is in its packages.
+    "minerUrl": "https://github.com/kalashnikovski/cvn_rust/releases",
+    "projectUrl": "https://covenantstandard.online/",
+}
+network = os.environ["XP_NETWORK"]
+if network and network != "-":
+    pool["network"] = network
+with open(sys.argv[1], "w") as out:
+    json.dump(pool, out)
+PY
+}
+covenant_off() {       # the miners' port closes, the relay of the site goes
+    if [ "$HAVE_SYSTEMD" -eq 1 ] && [ -e "$COVENANT_UNIT" ]; then
+        systemctl disable --now --quiet xtrapool-relay-covenant 2>/dev/null || true
+    fi
+    for file in "$COVENANT_UNIT" "$COVENANT_SITE"; do
+        if [ -e "$file" ]; then rm -f "$file"; info "Covenant Standard : retiré $file"; fi
+    done
+    [ "$HAVE_SYSTEMD" -eq 0 ] || systemctl daemon-reload
+}
+if [ "$WANT_COVENANT" -eq 1 ]; then
+    say "Covenant Standard (pool sur $COVENANT_UPSTREAM)"
+    COVENANT_ANSWER="$(curl -s -m 5 "http://$COVENANT_UPSTREAM:$COVENANT_STATS_PORT/pool/stats" 2>/dev/null || true)"
+    COVENANT_SAID="$(printf '%s' "$COVENANT_ANSWER" | python3 -c '
+import json, sys
+try:
+    s = json.load(sys.stdin)
+    assert s["pool"] == "xtrapool-covenant"
+    port = s["modes"]["pplns"]["port"]
+    assert isinstance(port, int) and 1024 <= port <= 65535
+    assert s["proxy_protocol"] is False
+    fee = s["fee_percent"]
+    assert isinstance(fee, (int, float)) and not isinstance(fee, bool) and 0 <= fee <= 5
+    version = s["version"]
+    assert isinstance(version, str) and version.replace(".", "").isalnum() and len(version) <= 16
+    network = s["network"]
+    assert isinstance(network, str) and network.replace("_", "").isalnum() and 1 <= len(network) <= 24
+    print(port, fee, network, version, 1 if s["payouts"] is True else 0)
+except Exception:
+    pass
+' 2>/dev/null || true)"
+    COVENANT_NOTE=""
+    if [ -n "$COVENANT_SAID" ]; then
+        read -r COVENANT_PORT COVENANT_FEE COVENANT_NETWORK COVENANT_VERSION COVENANT_PAYS <<< "$COVENANT_SAID"
+        info "Covenant Standard : la machine $COVENANT_UPSTREAM répond (front xtrapool-covenant $COVENANT_VERSION, réseau $COVENANT_NETWORK) : port des mineurs $COVENANT_PORT, frais $COVENANT_FEE %"
+        [ "$COVENANT_PAYS" -eq 1 ] || info "Covenant Standard : le payeur des petites parts n'est pas en route là-bas ; les blocs paient les mineurs eux-mêmes, le reste attend."
+        case "$COVENANT_NETWORK" in
+            *testnet*|devnet) info "ATTENTION : Covenant Standard : cette pool est sur un réseau d'essai ($COVENANT_NETWORK) : ses pièces n'ont aucune valeur. Le site le dit." ;;
+        esac
+    elif [ -n "$COVENANT_KEPT_PORT" ]; then
+        COVENANT_PORT="$COVENANT_KEPT_PORT"
+        COVENANT_NOTE="unreachable"
+        info "ATTENTION : Covenant Standard : la pool $COVENANT_UPSTREAM:$COVENANT_STATS_PORT ne répond pas depuis cette machine ;"
+        info "            le port du dernier passage est gardé ($COVENANT_PORT)."
+    else
+        WANT_COVENANT=0
+        info "ATTENTION : Covenant Standard : la pool $COVENANT_UPSTREAM:$COVENANT_STATS_PORT ne répond pas depuis cette machine ; rien n'est servi."
+        info "            Vérifier les couples « $COVENANT_UPSTREAM . PORT » dans la liste de la passerelle (port des"
+        info "            mineurs et $COVENANT_STATS_PORT), le pare-feu de la machine de la pool, et le service cvn-front ;"
+        info "            puis relancer ce script (l'adresse est notée : plus besoin de l'option)."
+        install -d -m 0755 -o root -g root /etc/xtrapool
+        printf '# Written by install.sh (--covenant-upstream). No secret here.\nCOVENANT_UPSTREAM=%s\nCOVENANT_STATS_PORT=%s\nCOVENANT_MAX_PER_ADDRESS=%s\n' \
+            "$COVENANT_UPSTREAM" "$COVENANT_STATS_PORT" "$COVENANT_MAX_PER_ADDRESS" > "$COVENANT_ENV"
+        chmod 0644 "$COVENANT_ENV"
+    fi
+fi
+if [ "$WANT_COVENANT" -eq 1 ]; then
+    # First time on this machine: a miners' port already taken by another program than the
+    # relay, and nothing is done. Later runs leave that to the service, whose journal says it.
+    if [ ! -e "$COVENANT_UNIT" ] && command -v ss >/dev/null && [ -n "$(ss -H -ltnp "sport = :$COVENANT_PORT" 2>/dev/null | grep -v '"xtrapool-relay"')" ]; then
+        WANT_COVENANT=0
+        info "ATTENTION : Covenant Standard : port $COVENANT_PORT déjà utilisé sur cette machine par un autre programme (ss -ltnp) ; rien n'est fait."
+        info "            Changer le port de la pool (install-pool.sh --miners-port), puis relancer ce script."
+    elif ! command -v cargo >/dev/null; then
+        WANT_COVENANT=0
+        info "ATTENTION : Covenant Standard : cargo absent (installation faite avec --binary) : xtrapool-relay ne peut pas être compilé ; rien n'est servi."
+    elif ! (cd "$REPO/xtrapool-relay" && cargo build --release --locked --quiet); then
+        WANT_COVENANT=0
+        info "ATTENTION : Covenant Standard : compilation de xtrapool-relay en échec ; rien n'est servi."
+    fi
+fi
+if [ "$WANT_COVENANT" -eq 1 ]; then
+    if cmp -s "$REPO/xtrapool-relay/target/release/xtrapool-relay" "$COVENANT_RELAY_BIN"; then
+        info "Covenant Standard : déjà à jour : $COVENANT_RELAY_BIN"
+    else
+        install -m 0755 -o root -g root "$REPO/xtrapool-relay/target/release/xtrapool-relay" "$COVENANT_RELAY_BIN.new"
+        mv -f "$COVENANT_RELAY_BIN.new" "$COVENANT_RELAY_BIN"
+        info "Covenant Standard : installé : $COVENANT_RELAY_BIN"
+    fi
+    id xtrapool-relay >/dev/null 2>&1 || { useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin xtrapool-relay; info "compte xtrapool-relay créé"; }
+    # One socket serves IPv4 and IPv6 where this machine has IPv6 and lets it (the default).
+    COVENANT_LISTEN="0.0.0.0"
+    if [ -s /proc/net/if_inet6 ] && [ "$(cat /proc/sys/net/ipv6/bindv6only 2>/dev/null || echo 1)" = 0 ]; then COVENANT_LISTEN="[::]"; fi
+    # The project's miner asks for each job on a new connection (one a minute at least, one
+    # more at each new block), and closes the one before once it has it: the count of new
+    # connections a minute follows the count of connections held.
+    COVENANT_NEW_PER_MINUTE=$((COVENANT_MAX_PER_ADDRESS * 4))
+    [ "$COVENANT_NEW_PER_MINUTE" -ge 120 ] || COVENANT_NEW_PER_MINUTE=120
+    COVENANT_OPTIONS="--route $COVENANT_LISTEN:$COVENANT_PORT=$COVENANT_UPSTREAM:$COVENANT_PORT --max-per-address $COVENANT_MAX_PER_ADDRESS --new-per-minute $COVENANT_NEW_PER_MINUTE"
+    # shellcheck disable=SC2086
+    "$COVENANT_RELAY_BIN" --check $COVENANT_OPTIONS >/dev/null || die "Covenant : options du relais refusées par xtrapool-relay : $COVENANT_OPTIONS"
+    install -d -m 0755 -o root -g root /etc/xtrapool
+    {
+        printf '# Written by install.sh (--covenant-upstream, --covenant-stats-port, --covenant-max-per-address). No secret here.\n'
+        printf 'COVENANT_UPSTREAM=%s\nCOVENANT_STATS_PORT=%s\nCOVENANT_MAX_PER_ADDRESS=%s\n' "$COVENANT_UPSTREAM" "$COVENANT_STATS_PORT" "$COVENANT_MAX_PER_ADDRESS"
+        printf '# What the pool itself said at the last run that reached it: the port of its miners.\n'
+        printf 'COVENANT_PORT=%s\n' "$COVENANT_PORT"
+        printf '# Read by xtrapool-relay-covenant.service.\n'
+        printf 'COVENANT_RELAY_OPTIONS="%s"\n' "$COVENANT_OPTIONS"
+    } > "$COVENANT_ENV.tmp"
+    chmod 0644 "$COVENANT_ENV.tmp"; mv -f "$COVENANT_ENV.tmp" "$COVENANT_ENV"
+    install -m 0644 -o root -g root "$HERE/systemd/xtrapool-relay-covenant.service" "$COVENANT_UNIT"
+    if [ "$HAVE_SYSTEMD" -eq 1 ]; then
+        systemctl daemon-reload
+        systemctl enable --quiet xtrapool-relay-covenant
+        systemctl restart xtrapool-relay-covenant || true
+        sleep 1
+        if systemctl is-active --quiet xtrapool-relay-covenant; then
+            info "Covenant Standard : service xtrapool-relay-covenant démarré : port $COVENANT_PORT relayé vers $COVENANT_UPSTREAM, $COVENANT_MAX_PER_ADDRESS connexions au plus par adresse"
+        else
+            info "ATTENTION : Covenant Standard : le service xtrapool-relay-covenant ne démarre pas. Dernières lignes de son journal :"
+            journalctl -u xtrapool-relay-covenant -n 10 --no-pager 2>&1 | sed 's/^/      /'
+        fi
+    else
+        info "Covenant Standard : systemd inactif : relais des mineurs non démarré ($COVENANT_UNIT)"
+    fi
+
+    # The relay of the site, kept only if nginx accepts it.
+    install -d -m 0755 -o root -g root "$LOCATIONS"
+    if [ "$COVENANT_NO_SITE" -eq 1 ]; then
+        rm -f "$COVENANT_SITE"
+        info "ATTENTION : Covenant Standard : les mineurs sont servis, mais le site n'affiche pas Covenant (voir plus haut, nginx)."
+    else
+    [ ! -e "$COVENANT_SITE" ] || cp -p "$COVENANT_SITE" "$COVENANT_SITE.previous~"
+    XP_UPSTREAM="$COVENANT_UPSTREAM:$COVENANT_STATS_PORT" python3 - "$HERE/nginx/locations/covenant.conf" "$COVENANT_SITE" <<'PY'
+import os, sys
+site = open(sys.argv[1]).read()
+assert site.count("http://192.0.2.1:8661") == 2, "upstream lines of locations/covenant.conf"
+with open(sys.argv[2], "w") as out:
+    out.write(site.replace("http://192.0.2.1:8661", "http://%s" % os.environ["XP_UPSTREAM"]))
+os.chmod(sys.argv[2], 0o644)
+PY
+    if nginx -t 2>/tmp/xtrapool-nginx-test.log; then
+        rm -f "$COVENANT_SITE.previous~"
+        covenant_list "$COVENANT_PORT" "${COVENANT_NETWORK:--}"
+        info "Covenant Standard : affichée sur le site (/covenant/stats, /covenant/miner/ADRESSE)"
+    else
+        cat /tmp/xtrapool-nginx-test.log >&2
+        fizzy_restore "$COVENANT_SITE"
+        if [ -e "$COVENANT_SITE" ]; then
+            covenant_list "$COVENANT_PORT" "${COVENANT_NETWORK:--}"
+            info "ATTENTION : nginx refuse le nouveau relais du site pour Covenant ; celui d'avant est remis."
+        else
+            info "ATTENTION : nginx refuse le relais du site pour Covenant ; il est retiré. Les mineurs sont servis, le site n'affiche pas Covenant."
+        fi
+    fi
+    fi
+    # The firewall of this machine refuses what is not opened. Opening a TCP port changes
+    # nothing for the other services; an existing rule is left as it is.
+    if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+        if ufw allow "$COVENANT_PORT/tcp" comment 'XtraPool Covenant Standard' >/dev/null 2>&1; then
+            info "Covenant Standard : port $COVENANT_PORT/tcp ouvert dans ufw"
+        else
+            info "ATTENTION : ufw a refusé la règle ; à passer à la main : ufw allow $COVENANT_PORT/tcp comment 'XtraPool Covenant Standard'"
+        fi
+    else
+        info "Covenant Standard : ufw absent ou inactif ; si un autre pare-feu protège cette machine, y ouvrir le port $COVENANT_PORT (tcp)"
+    fi
+    # One miner's first line, through the relay of this machine, the tunnel and the gateway,
+    # to the pool: the whole path a miner takes from here on. The name sent is no CVN
+    # address: the pool answers with its refusal of it, and counts nothing.
+    if [ "$COVENANT_NOTE" != unreachable ]; then
+        if command -v ss >/dev/null && [ -z "$(ss -H -ltn "sport = :$COVENANT_PORT" 2>/dev/null)" ]; then
+            [ "$HAVE_SYSTEMD" -eq 0 ] || info "ATTENTION : Covenant Standard : port $COVENANT_PORT : rien n'écoute sur cette machine ; mineurs non servis."
+        else
+            COVENANT_FIRST="$(python3 - "$COVENANT_PORT" <<'PY' 2>/dev/null || true
+import socket, sys
+with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5) as s:
+    s.settimeout(8)
+    s.sendall(b'{"id":1,"jsonrpc":"2.0","method":"login","params":{"login":"xtrapool-check","pass":"x","agent":"xtrapool-check"}}\n')
+    answer = b""
+    while b"\n" not in answer and len(answer) < 65536:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        answer += chunk
+line = answer.split(b"\n")[0]
+print("pool" if b"CVN wallet address" in line else "other" if line else "")
+PY
+)"
+            case "$COVENANT_FIRST" in
+                pool)  info "Covenant Standard : port $COVENANT_PORT : la pool répond à un mineur par le relais" ;;
+                other) info "ATTENTION : Covenant Standard : port $COVENANT_PORT : réponse inattendue de la pool par le relais (là-bas : journalctl -u cvn-node -n 30)." ;;
+                *)     info "ATTENTION : Covenant Standard : port $COVENANT_PORT : pas de réponse de la pool par le relais (journalctl -u xtrapool-relay-covenant)."
+                       info "            Vérifier le couple « $COVENANT_UPSTREAM . $COVENANT_PORT » dans la liste de la passerelle." ;;
+            esac
+        fi
+    fi
+else
+    covenant_off
+    [ "$NO_COVENANT" -eq 0 ] || info "Covenant Standard : la règle du pare-feu, s'il y en a une, reste à retirer (ufw status numbered, puis ufw delete NUMÉRO)"
+fi
+
 # One list for the website, from the pools that ended up served; empty where there is none.
 python3 - /var/www/xtrapool/external.json "$EXT_PARTS" <<'PY'
 import json, os, sys
@@ -2336,11 +2625,14 @@ XP_FIZZY="$([ "$WANT_FIZZY" -eq 1 ] && echo "${FIZZY_UPSTREAM:-}" || true)" \
 XP_CANARY="$([ "$WANT_CANARY" -eq 1 ] && [ -e "$CANARY_SITE" ] && echo "$CANARY_UPSTREAM:$CANARY_STATS_PORT" || true)" \
 XP_SHEAR="$([ "$WANT_SHEAR" -eq 1 ] && [ -e "$SHEAR_SITE" ] && echo "$SHEAR_UPSTREAM:$SHEAR_STATS_PORT" || true)" \
 XP_NOSTRA="$([ "$WANT_NOSTRA" -eq 1 ] && [ -e "$NOSTRA_SITE" ] && echo "$NOSTRA_UPSTREAM:$NOSTRA_STATS_PORT" || true)" \
+XP_COVENANT="$([ "$WANT_COVENANT" -eq 1 ] && [ -e "$COVENANT_SITE" ] && echo "$COVENANT_UPSTREAM:$COVENANT_STATS_PORT" || true)" \
 python3 - "$API_SETTINGS" <<'PY'
 import json, os, sys
 sources = {}
 ltr, fizzy, canary = os.environ["XP_LTR_STATS"], os.environ["XP_FIZZY"], os.environ["XP_CANARY"]
-shear, nostra = os.environ["XP_SHEAR"], os.environ["XP_NOSTRA"]
+shear, nostra, covenant = os.environ["XP_SHEAR"], os.environ["XP_NOSTRA"], os.environ["XP_COVENANT"]
+if covenant:
+    sources["/covenant/stats"] = {"url": "http://%s/pool/stats" % covenant}
 if nostra:
     sources["/nostra/stats"] = {"url": "http://%s/pool/stats" % nostra}
 if canary:
