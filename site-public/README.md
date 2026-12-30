@@ -285,6 +285,38 @@ Demande d'Olivier : une bannière de 468 × 60 en haut au centre du site, au nom
 
 Essayé le 27/12/2026 au laboratoire (site servi par `ext_lab_site.py` avec la politique de contenu du vrai site, Miningcore arrêté, Chrome sans écran), `outils-labo/ui_masthead_check.py`, 17 vérifications passées : fichier servi en `image/svg+xml`, 468 × 60, centrée, au-dessus de l'en-tête, plus de second nom dans l'en-tête, menu centré avec ses quatre liens, titre de l'onglet inchangé, présente sur l'accueil, « My miner », « Calculator », « API » et une page inconnue, retour à l'accueil au clic, largeurs de 800, 480 et 360 px sans défilement horizontal, rien de refusé par la politique de contenu. Regardé sur capture à 1 280 px. Non essayé : le serveur réel (nginx et Caddy devant le fichier), `install.sh` en entier, un autre navigateur que Chrome, un navigateur avec bloqueur de publicité. `outils-labo/ui_check.py`, script ancien déjà hors d'usage, lit encore le nom dans l'en-tête.
 
+## Affichage sans cadre (30/12/2026)
+
+Demande d'Olivier : les cadres posaient des problèmes de visualisation. Parmi trois maquettes sans cadre (filets, bandes, aéré), il a retenu **« Bandes »**. Seul `style.css` change : ni la page, ni le script, ni les données.
+
+Plus aucune bordure autour d'un bloc. Ce qui sépare les éléments :
+
+| Élément | Avant | Maintenant |
+| --- | --- | --- |
+| Bandeau « News » | cadre arrondi dans la colonne | bande de fond sur toute la largeur de la fenêtre ; fond rouge sombre quand il porte une alerte |
+| Compteurs de l'accueil, indicateurs d'une monnaie et de « My miner » | une carte encadrée par valeur | une seule bande de fond sur toute la largeur, les valeurs posées dessus |
+| Tableaux | panneau encadré, un trait sous chaque ligne | pas de panneau ni de trait : une ligne sur deux teintée |
+| « Connect your miner » | cadre vert | liste sans cadre, une ligne sur deux teintée |
+| Courbes | panneau encadré | panneau de fond, sans bordure |
+| Menu | page courante sur fond gris | page courante en pastille verte pleine |
+| Onglets (Solo / PPLNS, 24 hours / 30 days) | boutons encadrés | pastilles : verte pleine pour le choix en cours |
+| Boutons « Mine », « Copy » | bouton encadré | pastille pleine (verte dans la liste des monnaies) |
+| Étiquettes (algorithme, frais…), textes à copier | contour fin | fond teinté, sans contour |
+| Messages d'avertissement et d'erreur | cadre jaune ou rouge | fond jaune sombre ou rouge sombre |
+| Traits sous le menu et au-dessus du pied de page | présents | retirés |
+
+- **Les champs de saisie gardent leur contour** (adresse, nom de la machine, listes) : un champ doit se reconnaître comme tel.
+- Une bande déborde de la colonne par une ombre portée découpée (`box-shadow` et `clip-path`) : elle ne prend pas de place, rien ne défile de côté.
+- Couleurs ajoutées : `--zebra` (ligne teintée), `--chip` (étiquettes), `--warn-bg` et `--bad-bg` (fonds d'alerte).
+
+Essayé le 30/12/2026 au laboratoire (Bitcoin et Bitcoin Cash sur Miningcore, relais FIZZY simulé, Lataris arrêtée puis en marche, Chrome sans écran, politique de contenu du vrai site) :
+
+- `outils-labo/ui_frameless_check.py`, 42 vérifications passées : aucune bordure sur l'accueil, une monnaie, une pool à côté de Miningcore, une pool qui ne répond pas, « Calculator », « API », « My miner » vide et avec une adresse ; bandes d'un bord à l'autre ; une ligne de tableau sur deux teintée ; pastilles du menu et des onglets ; contour gardé sur un champ ; rien ne défile de côté à 1 280, 800 et 360 px ; aucune erreur de console.
+- `ui_masthead_check.py` : 17 sur 17. `ui_news_check.py base` : 41 sur 42 ; la vérification en échec compare l'état de l'administration avant et après, et diffère par les liens des monnaies que le formulaire des réglages enregistre depuis le 27/12/2026 : sans rapport avec l'affichage, le script n'avait pas été mis à jour.
+- Regardé sur captures : accueil, page Bitcoin, page FIZZY à 1 280 px ; les trois à 360 px.
+
+Non essayé : le serveur réel ; les pages de Canary, Shear, Nostra et Covenant Standard (mêmes éléments, non jouées) ; « My miner » d'une pool à côté de Miningcore ; un autre navigateur que Chrome ; `ui_links_check.py`, `ui_contact_check.py` et les contrôles plus anciens, non relancés.
+
 ## Page « API » (21/12/2026)
 
 Quatrième entrée du menu, adresse `#api`. Elle décrit en anglais les routes de lecture : règles (lecture seule, `GET`, limite de débit, ouverture aux autres sites), la route unifiée `/api/v1/` avec la table de ses champs, les routes d'un mineur et celles des blocs et paiements d'une pool. Les exemples sont écrits avec l'adresse du site ouvert, la liste des monnaies est lue dans `/api/v1/pools` (la page s'affiche sans elle), et les exemples par pool prennent un identifiant de pool réel. Service, règles et essais : `xtrapool-api/README.md` ; contrôles dans Chrome : `outils-labo/ui_api_check.py` (22 contrôles réussis le 21/12/2026, à 1180 px et 390 px).
