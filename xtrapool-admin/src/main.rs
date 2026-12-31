@@ -775,10 +775,9 @@ async fn dashboard(
             external::Kind::Fizzy => ("Le relais répond", "pool du projet, sur une autre machine"),
             external::Kind::Canary => ("La pool répond", "xtrapool-canary, sur une autre machine"),
             external::Kind::Nostra => ("La pool répond", "xtrapool-nostra, sur une autre machine"),
-            external::Kind::Covenant => (
-                "La pool répond",
-                "pool du programme CVN, sur une autre machine",
-            ),
+            external::Kind::Covenant => {
+                ("La pool répond", "xtrapool-covenant, sur une autre machine")
+            }
             external::Kind::Shear => (
                 "La pool répond",
                 "pool du projet Shear, sur une autre machine",

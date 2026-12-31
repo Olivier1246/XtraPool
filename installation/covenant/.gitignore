@@ -1,0 +1,3 @@
+# The copy of the Covenant Standard sources the pool is built against (git clone, see Installer_pool_CovenantStandard.md)
+/src
+/pool/target

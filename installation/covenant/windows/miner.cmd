@@ -6,8 +6,8 @@ rem Deux facons de miner, selon la ligne NOEUD :
 rem   NOEUD rempli : ce PC ne fait que calculer. Le mineur rapide (XMRig edition CVN)
 rem       prend son travail a cette adresse, sur le port PORT :
 rem         - ton noeud (install-node.sh --work-for ADRESSE_DE_CE_PC ...) : PORT=18083 ;
-rem         - ta pool en reseau local (install-pool.sh) : PORT=3347 ;
-rem         - la pool par Internet : NOEUD=xtrapool.net et PORT=3347.
+rem         - ta pool en reseau local (install-pool.sh) : PORT=3347 (PPLNS) ou 3348 (solo) ;
+rem         - la pool par Internet : NOEUD=xtrapool.net et PORT=3347 (PPLNS) ou 3348 (solo).
 rem   NOEUD vide : le programme officiel est son propre noeud sur ce PC. Au premier
 rem       lancement il telecharge la chaine, puis il mine (c'est LaunchMiner.bat du projet).
 setlocal
@@ -17,7 +17,7 @@ rem Ton adresse CVN complete : CVN_ suivi de 48 caracteres.
 set "ADRESSE=CVN_TON_ADRESSE"
 rem Adresse du noeud ou de la pool (exemple 192.168.0.49, ou xtrapool.net). Vide : noeud sur ce PC.
 set "NOEUD="
-rem Port : 18083 pour un noeud, 3347 pour la pool.
+rem Port : 18083 pour un noeud ; pour la pool, 3347 (PPLNS, blocs partages) ou 3348 (solo).
 set "PORT=18083"
 rem Nombre de threads. Vide : tous (choix du mineur).
 set "THREADS="

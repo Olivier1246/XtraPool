@@ -28,10 +28,9 @@ pub enum Kind {
     /// Nostra: XtraPool's own pool program for it, on another machine, which publishes the
     /// same document as Canary's; its miners' ports are served here by xtrapool-relay.
     Nostra,
-    /// Covenant Standard (CVN): the pool built into the CVN program, on another machine,
-    /// behind XtraPool's front for it, which publishes the same document as Canary's with
-    /// one mode; its miners' port is served here by xtrapool-relay. Blocks pay the miners
-    /// themselves: the pool only owes, and pays, the parts too small for a block.
+    /// Covenant Standard (CVN): XtraPool's own pool program for it (xtrapool-covenant), on
+    /// another machine, which publishes the same document as Canary's; its miners' ports
+    /// are served here by xtrapool-relay. The coin has no main network yet.
     Covenant,
 }
 
@@ -514,16 +513,11 @@ pub fn summary(pool: &Pool, reading: &Reading) -> Summary {
                 } else {
                     tickets_text(both("hashrate"))
                 },
-                // Covenant Standard: what waits is in blocks that pay the miners themselves.
                 due: Some(format!(
                     "{} {} · {} en attente",
                     live::amount_text(amount("owed")),
                     pool.symbol,
-                    live::amount_text(amount(if pool.kind == Kind::Covenant {
-                        "in_blocks_waiting"
-                    } else {
-                        "pending"
-                    }))
+                    live::amount_text(amount("pending"))
                 )),
             }
         }
@@ -860,13 +854,12 @@ pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
                     pool.symbol
                 )
             };
-            let mode = at(stats, &["modes", "pplns"]);
             let network_name = text(stats.get("network"));
             let test = network_name.contains("testnet") || network_name.contains("devnet");
-            let first = vec![
+            let mut first = vec![
                 row(
                     "Programme",
-                    format!("xtrapool-covenant-front {}", text(stats.get("version"))),
+                    format!("xtrapool-covenant {}", text(stats.get("version"))),
                 ),
                 Row {
                     tone: if test { Tone::Warn } else { Tone::Plain },
@@ -880,11 +873,18 @@ pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
                         },
                     )
                 },
-                remarked(
-                    "Port des mineurs",
+            ];
+            for (key, name) in [("pplns", "PPLNS"), ("solo", "Solo")] {
+                let mode = at(stats, &["modes", key]);
+                let port = whole(mode.and_then(|m| m.get("port")));
+                if port == 0 {
+                    first.push(row(&format!("Mode {name}"), "fermé".into()));
+                    continue;
+                }
+                first.push(remarked(
+                    &format!("Mode {name}"),
                     format!(
-                        "port {} · {}",
-                        whole(mode.and_then(|m| m.get("port"))),
+                        "port {port} · {}",
                         live::hashrate_text(number(mode.and_then(|m| m.get("hashrate"))), "H/s")
                     ),
                     format!(
@@ -892,22 +892,32 @@ pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
                         count(mode.and_then(|m| m.get("miners"))),
                         count(mode.and_then(|m| m.get("workers")))
                     ),
+                ));
+            }
+            first.push(row(
+                "Frais de la pool",
+                percent(number(stats.get("fee_percent"))),
+            ));
+            first.push(row(
+                "Blocs en attente / confirmés / orphelins",
+                format!(
+                    "{} / {} / {}",
+                    count(stats.get("blocks_pending")),
+                    count(stats.get("blocks_confirmed")),
+                    count(stats.get("blocks_orphaned"))
                 ),
-                row(
-                    "Frais de la pool",
-                    percent(number(stats.get("fee_percent"))),
-                ),
-                row(
-                    "Blocs en attente / confirmés / perdus",
-                    format!(
-                        "{} / {} / {}",
-                        count(stats.get("blocks_pending")),
-                        count(stats.get("blocks_confirmed")),
-                        count(stats.get("blocks_orphaned"))
-                    ),
-                ),
-                row("Adresse de la pool", text(stats.get("pool_address"))),
-            ];
+            ));
+            let paused = text(stats.get("paused"));
+            first.push(Row {
+                remark: paused.clone(),
+                ..yes_no(
+                    "Travail donné aux mineurs",
+                    paused.is_empty(),
+                    "oui",
+                    "non : pool en pause",
+                )
+            });
+            first.push(row("Adresse de la pool", text(stats.get("pool_address"))));
             let network = vec![
                 row("Hauteur", count(stats.get("network_height"))),
                 row(
@@ -924,39 +934,64 @@ pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
                 .get("payouts")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let to_check = whole(stats.get("payments_to_check"));
+            let every = whole(stats.get("payout_interval"));
             let payments = vec![
-                row("Payé par les blocs eux-mêmes", amount("paid_in_blocks")),
-                row("Dans des blocs en attente", amount("in_blocks_waiting")),
-                row(
-                    "Confirmations avant qu'un bloc compte",
-                    count(stats.get("confirmations")),
-                ),
                 Row {
-                    tone: if on { Tone::Ok } else { Tone::Warn },
                     remark: if on {
                         String::new()
                     } else {
-                        "sur la machine de la pool : la clé et son mot de passe, puis install-pool.sh"
-                            .into()
+                        "la pool a démarré sans sa clé : sur sa machine, install-pool.sh".into()
                     },
-                    ..yes_no(
-                        "Paiement automatique des petites parts",
-                        on,
-                        "en route",
-                        "pas en route",
+                    ..yes_no("Paiements", on, "activés", "suspendus")
+                },
+                row("Paiement minimum", amount("min_payout")),
+                row(
+                    "Passage du payeur",
+                    if every == 0 {
+                        "—".to_string()
+                    } else {
+                        format!(
+                            "toutes les {} minutes",
+                            live::count_text(every.div_ceil(60))
+                        )
+                    },
+                ),
+                remarked(
+                    "Frais du réseau par paiement",
+                    amount("payment_fee"),
+                    "partagés entre les mineurs payés, au prorata".into(),
+                ),
+                row(
+                    "Confirmations avant crédit",
+                    count(stats.get("confirmations")),
+                ),
+                row("Dû aux mineurs", amount("owed")),
+                row("En attente de confirmations", amount("pending")),
+                row("Déjà payé", amount("paid")),
+                row("Gardé par la pool (frais)", amount("kept")),
+                Row {
+                    tone: if to_check == 0 {
+                        Tone::Plain
+                    } else {
+                        Tone::Bad
+                    },
+                    ..remarked(
+                        "Paiements à vérifier",
+                        to_check.to_string(),
+                        if to_check == 0 {
+                            String::new()
+                        } else {
+                            "réponse du nœud perdue pendant un envoi : voir le journal de la pool (PAYMENT TO CHECK)".into()
+                        },
                     )
                 },
-                row("Dû par la pool (petites parts)", amount("owed")),
-                row("Dans un paiement en cours", amount("pending")),
-                row("Déjà payé par la pool", amount("paid")),
-                row("Paiement minimum", amount("min_payout")),
-                row("Frais du réseau par paiement", amount("payment_fee")),
             ];
             vec![
                 Section {
                     title: "Pool".into(),
                     rows: first,
-                    note: "La pool est celle du programme CVN lui-même. Les mineurs utilisent XMRig « édition CVN »."
+                    note: "La pool est le programme de XtraPool (xtrapool-covenant), à côté du nœud CVN. Les mineurs utilisent XMRig « édition CVN »."
                         .into(),
                 },
                 Section {
@@ -967,7 +1002,7 @@ pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
                 Section {
                     title: "Paiements".into(),
                     rows: payments,
-                    note: "Lecture seule : ces chiffres sont ceux que la pool publie. Chaque bloc paie lui-même les mineurs ; seules les parts trop petites pour un bloc passent par la pool.".into(),
+                    note: "Lecture seule : ces chiffres sont ceux que la pool publie. Les frais du réseau sont retenus sur chaque paiement.".into(),
                 },
             ]
         }
@@ -1329,9 +1364,9 @@ pub fn elsewhere(pool: &Pool) -> Vec<(&'static str, &'static str)> {
             ("Paiement à vérifier, paiement à annuler", "Sur la machine de la pool, pool arrêtée : /opt/nostra-pool/pool/register.mjs (show, sent, not-sent, void)."),
         ],
         Kind::Covenant => vec![
-            ("Frais de la pool", "0 %, sans réglage dans le programme CVN."),
-            ("Adresse de la pool, port des mineurs, paiements automatiques", "Sur la machine de la pool : installation/covenant/linux/install-pool.sh (--pool-address, --miners-port, --pay-hours, --no-payer), puis installation/install.sh sur ce serveur, qui relit le port."),
-            ("Relais des mineurs, limite par adresse", "installation/install.sh : --covenant-upstream, --covenant-max-per-address. Son option --no-covenant ferme le port des mineurs."),
+            ("Frais, paiement minimum, passage du payeur, confirmations, ports", "Sur la machine de la pool : installation/covenant/linux/install-pool.sh (--fee, --min-payout, --pay-minutes, --confirmations, --pplns-port, --solo-port), puis installation/install.sh sur ce serveur, qui relit les ports."),
+            ("Relais des mineurs, limite par adresse", "installation/install.sh : --covenant-upstream, --covenant-max-per-address. Son option --no-covenant ferme les ports des mineurs."),
+            ("Clé de la pool", "Sur la machine de la pool seulement (/etc/xtrapool-covenant/pool.key) : jamais sur ce serveur."),
         ],
         Kind::Shear => vec![
             ("Frais, étiquette des frais, port", "Sur la machine de la pool : installation/shear/install-pool.sh (--fee, --fee-tag, --port), puis installation/install.sh sur ce serveur, qui relit le port."),
@@ -1717,29 +1752,30 @@ mod tests {
     }
 
     #[test]
-    fn covenant_is_read_as_its_front_answers() {
-        let doc = json!({ "pools": [
+    fn covenant_is_read_as_its_pool_answers() {
+        let declared = json!({ "pools": [
             { "id": "covenant", "kind": "covenant-pool", "label": "Covenant Standard", "symbol": "CVN",
               "algorithm": "RandomX (CVN)", "stats": "/covenant/stats", "miner": "/covenant/miner/", "port": 3347,
-              "blockSeconds": 45, "network": "cvn_testnet" }
+              "pplnsPort": 3347, "soloPort": 3348, "blockSeconds": 45, "network": "cvn_testnet" }
         ] });
-        let pools = pools_from(&doc);
+        let pools = pools_from(&declared);
         assert_eq!(pools.len(), 1);
         assert_eq!(
             (pools[0].kind, pools[0].port, pools[0].second_port),
-            (Kind::Covenant, 3347, None)
+            (Kind::Covenant, 3347, Some(3348))
         );
         assert_eq!(units(&pools[0]), ["xtrapool-relay-covenant.service"]);
 
-        // As xtrapool-covenant-front 0.1.0 answers.
-        let stats = json!({ "pool": "xtrapool-covenant", "version": "0.1.0", "coin": "CVN", "network": "cvn_testnet",
-            "paused": "", "payouts": false, "proxy_protocol": false, "fee_percent": 0, "min_payout": "1",
-            "confirmations": 100, "block_reward": "50",
-            "modes": { "pplns": { "port": 3347, "hashrate": 5200, "miners": 2, "workers": 3 } },
-            "network_height": 2300, "network_difficulty": 1_200_000, "network_hashrate": 27_000,
+        // As xtrapool-covenant 0.2.0 answers.
+        let stats = json!({ "pool": "xtrapool-covenant", "version": "0.2.0", "coin": "CVN", "network": "cvn_testnet",
+            "algorithm": "randomx-cvn", "paused": null, "payouts": true, "proxy_protocol": false, "fee_percent": 1.0,
+            "min_payout": "1.00000000", "confirmations": 100, "block_reward": "50.00000000",
+            "modes": { "pplns": { "port": 3347, "hashrate": 5200.0, "miners": 2, "workers": 3 },
+                       "solo": { "port": 3348, "hashrate": 800.0, "miners": 1, "workers": 1 } },
+            "network_height": 2300, "network_difficulty": 1_200_000, "network_hashrate": 27_000.0,
             "blocks": [], "blocks_pending": 4, "blocks_confirmed": 1, "blocks_orphaned": 0,
-            "owed": "0.004", "pending": "0", "paid": "0.02", "paid_in_blocks": "50", "in_blocks_waiting": "200",
-            "kept": "0", "payments_to_check": 0, "payments": [], "payment_fee": "0.001",
+            "owed": "0.40000000", "pending": "198.00000000", "paid": "49.49900000", "kept": "0.50000000",
+            "payments_to_check": 0, "payments": [], "payment_fee": "0.00100000", "payout_interval": 3600,
             "pool_address": "CVN_282d9a6bfe41102078ed58a01e3aef12bf0a97998071a91c" });
         let reading = Reading {
             stats: Ok(stats),
@@ -1749,27 +1785,37 @@ mod tests {
         };
         let line = summary(&pools[0], &reading);
         assert!(line.answers);
-        assert_eq!((line.height, line.miners), (2300, 2));
-        assert_eq!(line.power, live::hashrate_text(5200.0, "H/s"));
+        assert_eq!((line.height, line.miners), (2300, 3));
+        assert_eq!(line.power, live::hashrate_text(6000.0, "H/s"));
         let due = line.due.unwrap();
-        assert!(due.contains("CVN") && due.contains("en attente"), "{due}");
+        assert!(
+            due.contains("CVN") && due.contains("198") && due.contains("en attente"),
+            "{due}"
+        );
         let page = sections(&pools[0], &reading);
         assert_eq!(
             value_of(&page, "Pool", "Programme").value,
-            "xtrapool-covenant-front 0.1.0"
+            "xtrapool-covenant 0.2.0"
         );
         let network = value_of(&page, "Pool", "Réseau");
         assert_eq!(network.value, "cvn_testnet");
         assert_eq!(network.tone, Tone::Warn);
-        assert!(value_of(&page, "Pool", "Port des mineurs")
+        assert!(value_of(&page, "Pool", "Mode PPLNS")
             .value
             .starts_with("port 3347"));
-        let payer = value_of(&page, "Paiements", "Paiement automatique des petites parts");
+        assert!(value_of(&page, "Pool", "Mode Solo")
+            .value
+            .starts_with("port 3348"));
         assert_eq!(
-            (payer.value.as_str(), payer.tone),
-            ("pas en route", Tone::Warn)
+            value_of(&page, "Pool", "Travail donné aux mineurs").value,
+            "oui"
         );
-        assert!(value_of(&page, "Paiements", "Payé par les blocs eux-mêmes")
+        assert_eq!(value_of(&page, "Paiements", "Paiements").value, "activés");
+        assert_eq!(
+            value_of(&page, "Paiements", "Passage du payeur").value,
+            "toutes les 60 minutes"
+        );
+        assert!(value_of(&page, "Paiements", "Gardé par la pool (frais)")
             .value
             .ends_with("CVN"));
         assert!(!elsewhere(&pools[0]).is_empty());

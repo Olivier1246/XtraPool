@@ -519,19 +519,20 @@ Deux blocs Litecoin n'ont pas été acceptés pendant la préparation des donné
 | `app.js` | Lecture de `site.json`, de l'API et de `external.json`, pages, courbes, calculateur, mise à jour. |
 | `external.json` | Liste vide des pools à côté de Miningcore ; `install.sh` la remplace là où `ltr-pool` existe ou là où `--fizzy-upstream` a été donné. |
 
-## Covenant Standard : la pool du programme CVN, sur le réseau d'essai (29/12/2026)
+## Covenant Standard : la pool de XtraPool, sur le réseau d'essai (29/12/2026, refait le 31/12/2026)
 
-Covenant Standard (CVN) se mine au processeur (RandomX avec des réglages propres : XMRig « édition CVN » seulement). La pool est celle du programme CVN ; le front de XtraPool (`xtrapool-covenant-front`) publie ses chiffres dans la forme de Canary, avec un seul mode. Genre `covenant-pool` dans `external.json`.
+Covenant Standard (CVN) se mine au processeur (RandomX avec des réglages propres : XMRig « édition CVN » seulement). La pool est le programme de XtraPool, `xtrapool-covenant`, qui publie ses chiffres dans la forme de Canary : deux modes (PPLNS, solo), un port chacun. Genre `covenant-pool` dans `external.json`. Jusqu'au 31/12/2026 c'était la pool du programme CVN derrière un front (un mode, les blocs payaient les mineurs) : les indicateurs « Paid by the blocks » et « Paid by the pool » ont disparu avec elle.
 
 | Adresse du site | Ce qu'elle donne |
 | --- | --- |
-| `/covenant/stats` | Port, puissance, mineurs, machines ; frais ; réseau, hauteur, difficulté, puissance du réseau ; derniers blocs ; payé par les blocs, en attente dans des blocs, dû et payé par la pool ; règles du payeur |
-| `/covenant/miner/ADRESSE` | Machines connectées une par une, payé par les blocs, en attente, dû, payé par la pool, paiements |
+| `/covenant/stats` | Par mode : port, puissance, mineurs, machines ; frais ; réseau, hauteur, difficulté, puissance du réseau (estimation du nœud) ; derniers blocs (mode, état, trouvé par) ; dû, en attente de confirmations, payé, gardé ; paiement minimum, rythme du payeur, frais du réseau par transfert ; derniers paiements |
+| `/covenant/miner/ADRESSE` | Machines connectées une par une avec leur mode, solde dû, en attente, payé, frais du réseau retenus, paiements |
 
 Ce que le site en fait :
 
-- **Accueil** : une ligne Covenant Standard (PPLNS), et ses blocs dans les derniers blocs trouvés.
-- **Page `#covenant`** : huit indicateurs, dont « Paid by the blocks » et « Paid by the pool » ; la commande `xmrig -o HÔTE:PORT -u ADRESSE.NOM -a rx/0 --keepalive` prête à copier ; les limites ; blocs et paiements récents. Tant que le réseau annoncé contient `testnet` (ou vaut `devnet`) : étiquette « test network » et bandeau « the coins mined here have no value ».
-- **« My miner »** : « Covenant Standard — PPLNS », par adresse `CVN_` suivie de 48 caractères (le préfixe tapé en minuscules est remis en majuscules) ; sept indicateurs, les machines, les paiements de la pool.
+- **Accueil** : une ligne Covenant Standard (PPLNS · Solo), et ses blocs dans les derniers blocs trouvés.
+- **Page `#covenant`** : indicateurs comme pour Nostra (puissance, une tuile par mode, mineurs, dernier bloc, réseau, hauteur, blocs) ; une commande `xmrig -o HÔTE:PORT -u ADRESSE.NOM -a rx/0 --keepalive` par mode, prête à copier ; les limites (modes, confirmations, paiements et partage des frais du réseau) ; blocs et paiements récents. Tant que le réseau annoncé contient `testnet` (ou vaut `devnet`) : étiquette « test network » et bandeau « the coins mined here have no value ». Bandeaux aussi quand la pool ne donne pas de travail ou que les paiements sont suspendus.
+- **« My miner »** : par adresse `CVN_` suivie de 48 caractères (le préfixe tapé en minuscules est remis en majuscules) ; six indicateurs, les machines et leur mode, les paiements.
 
-Essais du 29/12/2026 (laboratoire, `outils-labo/ui_covenant_check.py`, pool sur une chaîne privée avec deux machines) : 30 contrôles sur 30 dans Chrome, à 1180 px et 390 px. Non vu : une liste de paiements non vide, un bloc confirmé.
+Essais du 31/12/2026 (laboratoire, `outils-labo/ui_covenant_check.py`, pool sur une chaîne privée avec trois machines, blocs confirmés et paiements réels) : 32 contrôles sur 32 dans Chrome, à 1180 px et 390 px.
+

@@ -30,9 +30,12 @@
 # memoire : prevois 4 Go pour le conteneur. Des qu'un mineur se connecte, le
 # mineur du noeud se met en pause.
 #
-# Un noeud devenu pool (install-pool.sh) le reste : ce script garde alors son
-# reglage et sa commande, et sert a le mettre a jour (--tag). Pour en refaire un
-# noeud seul : install-pool.sh --no-pool.
+# Le noeud d'une pool (install-pool.sh) le reste : ce script garde alors son reglage.
+# Il est lance en minage pour l'adresse de la pool, port de travail ouvert a cette
+# machine seulement (127.0.0.1) : c'est la pool de XtraPool (xtrapool-covenant) qui
+# s'y connecte et donne le travail aux mineurs. Pour changer de version, passer par
+# install-pool.sh --tag (la pool est compilee avec les sources de la meme version).
+# Pour en refaire un noeud seul : install-pool.sh --no-pool.
 #
 # Relance possible a tout moment : rien n'est refait inutilement, les reglages
 # sont gardes. La chaine n'est jamais touchee. Aucun portefeuille n'est cree.
@@ -145,7 +148,10 @@ if [ -f "$CONF_FILE" ]; then
 fi
 [ -n "$TAG" ] || TAG="${OLD_TAG:-$DEFAULT_TAG}"
 if [ "$OLD_MODE" = "pool" ] && [ -n "$MODE" ] && [ "${CVN_FROM_INSTALL_POOL:-0}" != "1" ]; then
-  die "ce noeud est une pool. Pour en refaire un noeud seul ou un noeud qui donne du travail, lance d'abord : bash install-pool.sh --no-pool"
+  die "ce noeud est celui d'une pool. Pour en refaire un noeud seul ou un noeud qui donne du travail, lance d'abord : bash install-pool.sh --no-pool"
+fi
+if [ "$OLD_MODE" = "pool" ] && [ -n "$TAG" ] && [ "$TAG" != "$OLD_TAG" ] && [ "${CVN_FROM_INSTALL_POOL:-0}" != "1" ]; then
+  die "ce noeud est celui d'une pool : change de version avec  bash install-pool.sh --tag ${TAG}  (la pool doit etre recompilee pour la meme version)."
 fi
 [ -n "$MODE" ] || MODE="${OLD_MODE:-node}"
 if [ "$MODE" = "work" ]; then
@@ -193,8 +199,8 @@ if [ "$MODE" = "work" ]; then
     ok "${MEM_MB} Mo de memoire"
   fi
 elif [ "$MODE" = "pool" ]; then
-  if [ "$MEM_MB" -lt 1900 ]; then
-    warn "${MEM_MB} Mo de memoire : le projet prevoit 2 Go pour une pool (son choix, pas une mesure)."
+  if [ "$MEM_MB" -lt 3500 ]; then
+    warn "${MEM_MB} Mo de memoire : en minage le noeud en garde environ 2 700 (mesure sur le laboratoire), et la pool en prend en plus. Prevois 4 Go."
   else
     ok "${MEM_MB} Mo de memoire"
   fi
@@ -315,8 +321,8 @@ if [ -f "$CONF_FILE" ]; then
 fi
 install -m 644 "$conf_new" "$CONF_FILE"; rm -f "$conf_new"
 if [ "$MODE" = "pool" ]; then
-  ok "pool : les blocs trouves paient les mineurs, le reste va a ${POOL_ADDRESS}"
-  note "port de travail ${WORK_PORT} ouvert par la pool sur toutes les adresses"
+  ok "noeud d'une pool : les blocs trouves vont a l'adresse de la pool, ${POOL_ADDRESS}"
+  note "port de travail ${WORK_PORT} ouvert a cette machine seulement (127.0.0.1), pour xtrapool-covenant"
 elif [ "$MODE" = "work" ]; then
   ok "noeud qui donne du travail sur le port ${WORK_PORT} a : ${WORK_FOR}"
   ok "adresse de minage du noeud : ${MINER_ADDRESS}"
@@ -340,8 +346,9 @@ say "Service systemd ${SERVICE_NAME}"
 EXEC_START="${INSTALL_ROOT}/current/cvn_miner --network ${NETWORK_NAME} --private"
 [ -z "$LAB_ARGS" ] || EXEC_START="${EXEC_START} ${LAB_ARGS}"
 if [ "$MODE" = "pool" ]; then
-  # Une pool ne mine pas : elle donne du travail et controle les parts.
-  EXEC_START="${EXEC_START} --pool ${POOL_ADDRESS}"
+  # Le port de travail n'existe que sur un noeud lance en minage. Son mineur (1 thread)
+  # se met en pause des qu'un programme y est connecte : la pool l'est en permanence.
+  EXEC_START="${EXEC_START} --miner builtin --threads 1 --miner-address ${POOL_ADDRESS} --mining-listen 127.0.0.1"
 elif [ "$MODE" = "work" ]; then
   EXEC_START="${EXEC_START} --miner builtin --threads 1 --miner-address ${MINER_ADDRESS} --mining-listen 0.0.0.0"
 else
@@ -356,7 +363,7 @@ if ! systemctl is-active --quiet "$SERVICE_NAME"; then
   done
 fi
 
-UNIT_WHAT="Noeud"; [ "$MODE" != "pool" ] || UNIT_WHAT="Pool"
+UNIT_WHAT="Noeud"; [ "$MODE" != "pool" ] || UNIT_WHAT="Noeud de la pool"
 unit_new="$(mktemp)"
 cat > "$unit_new" <<EOF
 [Unit]
@@ -488,7 +495,7 @@ Installation terminee.
   Etat complet         : bash check-node.sh
   Journal              : journalctl -u ${SERVICE_NAME} -f
   Explorateur du noeud : http://${MY_IP:-ADRESSE_DE_CETTE_MACHINE}:${HTTP_PORT}/
-  Mise a jour          : bash install-node.sh --tag vX.Y.Z-rcNN
+  Mise a jour          : $([ "$MODE" = "pool" ] && echo "bash install-pool.sh --tag vX.Y.Z-rcNN  (noeud et pool ensemble)" || echo "bash install-node.sh --tag vX.Y.Z-rcNN")
   Dossier de la chaine : ${DATA_DIR}
   Reglages             : ${CONF_FILE}
 EOF

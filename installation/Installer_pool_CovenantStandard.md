@@ -1,199 +1,148 @@
 # Covenant Standard (CVN) : la pool XtraPool, sur le réseau d'essai
 
-Rédigé le 29/12/2026. Suite de `Etude_CovenantStandard.md` et de `Installer_CovenantStandard.md` (nœud et mineur d'essai).
+Rédigé le 29/12/2026, refait le 31/12/2026 : la pool est maintenant un programme de XtraPool, `xtrapool-covenant`. Suite de `Etude_CovenantStandard.md` et de `Installer_CovenantStandard.md` (nœud et mineur d'essai). Le détail commande par commande est dans `Pas_a_pas_pool_CovenantStandard.md`.
 
-**Le réseau est un réseau d'essai (`cvn_testnet`) : ses pièces n'ont aucune valeur.** Le programme CVN ne connaît pas encore de réseau principal (version v5.0.0-rc25). Tout ce qui suit est préparé pour qu'il y ait peu à changer le jour où il existera ; ce qui devra changer est listé à la fin.
+**Le réseau est un réseau d'essai (`cvn_testnet`) : ses pièces n'ont aucune valeur.** Le programme CVN ne connaît pas encore de réseau principal (version v5.0.0-rc25).
+
+## Pourquoi une pool à nous
+
+Du 29 au 31/12/2026 la pool était celle du programme CVN (`cvn_miner --pool`). Elle n'a pas de frais et n'a pas de réglage pour en avoir : chaque bloc paie lui-même les mineurs. Une demande a été déposée au projet (demande nº 6 du dépôt `kalashnikovski/cvn_rust`). Décision d'Olivier du 31/12/2026 : écrire notre propre pool (« voie B »), en Rust, frais de 1 % réglables, modes PPLNS et solo, paiement dès 1 CVN chaque heure.
 
 ## En bref
 
 | Sujet | Choix |
 | --- | --- |
-| Pool | Celle du programme CVN lui-même (`cvn_miner --pool`). Rien n'est écrit ni compilé pour elle |
-| Machine | Le conteneur actuel du nœud (« Covenant-Standard », 192.168.0.51) : le nœud devient la pool |
-| Frais | 0 %. Le programme n'a pas de réglage de frais ; la question sera étudiée à part avant le réseau principal |
-| Paiements | Chaque bloc paie lui-même les mineurs (jusqu'à 50 adresses). Seules les parts de moins de 0,01 CVN passent par la pool, payées par un minuteur toutes les 5 heures |
-| Clé de la pool | Sur le conteneur seulement, dans `/root/cvn_pool_keys/cvn_testnet`, lisible par root seul. Jamais sur le VPS |
-| VPS | Relaie le port des mineurs (3347) et lit les chiffres (8661). Aucune chaîne, aucune clé |
-| Mineur | XMRig « édition CVN », celui des paquets du projet : `-o xtrapool.net:3347 -u ADRESSE.NOM -a rx/0 --keepalive` |
+| Pool | `xtrapool-covenant` 0.2.0 (`covenant/pool/`, Rust), à côté du nœud CVN |
+| Machine | Le conteneur du nœud (« Covenant-Standard », 192.168.0.51) |
+| Modes | PPLNS, port 3347 (blocs partagés selon les dernières parts) ; solo, port 3348 (le bloc au mineur qui l'a trouvé) |
+| Frais | 1 %, réglable : `install-pool.sh --fee N` (0 à 5) |
+| Crédit d'un bloc | 100 blocs après avoir été trouvé (un nœud ne remplace jamais plus de 100 de ses blocs, d'après le guide du projet) |
+| Paiements | Toutes les heures, tout solde d'au moins 1 CVN (`--pay-minutes`, `--min-payout`) |
+| Frais du réseau | 0,001 CVN par transfert, partagés entre les mineurs payés par ce transfert, au prorata, et retenus sur les montants |
+| Adresse et clé de la pool | Créées par `install-pool.sh` sur le conteneur (`/etc/xtrapool-covenant/pool.key`, lisible par le compte `cvn-pool` seul). Jamais sur le VPS |
+| VPS | Relaie les ports des mineurs (3347, 3348) et lit les chiffres (8661). Aucune chaîne, aucune clé |
+| Mineur | XMRig « édition CVN », celui des paquets du projet : `-o xtrapool.net:3347 -u ADRESSE.NOM -a rx/0 --keepalive` (3348 pour le solo) |
 
 ## Comment elle marche
 
 ```
 mineur (XMRig édition CVN)
-   --> xtrapool.net:3347            VPS : xtrapool-relay (limites par adresse)
+   --> xtrapool.net:3347 ou 3348      VPS : xtrapool-relay (limites par adresse)
    --> tunnel WireGuard --> passerelle 192.168.0.38
-   --> conteneur 192.168.0.51:3347  front de XtraPool (cvn-front)
-   --> 127.0.0.1:18083              pool du programme CVN (cvn-node)
+   --> conteneur 192.168.0.51:3347/3348   xtrapool-covenant (service cvn-pool)
+   --> 127.0.0.1:18083                    port de travail du nœud CVN (service cvn-node)
 
 site, API, administration
    --> VPS : nginx /covenant/stats, /covenant/miner/ADRESSE
-   --> tunnel --> passerelle --> conteneur 192.168.0.51:8661 (front, lecture seule)
-   --> 127.0.0.1:18081/pool.json    chiffres de la pool
+   --> tunnel --> passerelle --> conteneur 192.168.0.51:8661 (xtrapool-covenant, lecture seule)
 ```
 
-Ce que fait la pool, d'après le guide du projet (`POOL_GUIDE.md`) et ce que j'ai vu au laboratoire :
-
-- Un bloc trouvé par la pool paie directement les mineurs de ses dernières parts, dans le bloc lui-même. Ces pièces ne passent jamais par l'adresse de la pool.
-- Une part de moins de 0,01 CVN va à l'adresse de la pool, qui la doit au mineur. Le payeur (`cvn_miner --pool-pay`) la verse dès que 1 CVN est dû, ou après 12 heures quel que soit le montant (0,002 CVN au moins) ; chaque paiement coûte 0,001 CVN de frais de réseau, pris sur le montant. Ces chiffres sont ceux que la pool publie dans `/pool.json`.
-- Un bloc compte après 100 confirmations.
-- La pool refuse un mineur qui se connecte avec l'adresse de la pool.
-
-Le front (`xtrapool-covenant-front.py`, 470 lignes de Python sans dépendance, compte `cvn-front`) fait deux choses :
-
-1. Il relaie le port des mineurs, octet pour octet, vers le port de travail de la pool sur la même machine. La pool voit donc tous les mineurs arriver de `127.0.0.1` : sa limite de 32 connexions par adresse distante (qui aurait compté tous les mineurs comme un seul, derrière la passerelle) ne joue pas. Les limites par mineur sont celles du relais du VPS, comme pour Shear et Nostra.
-2. Il publie les chiffres de la pool en lecture seule, dans la forme que le site, l'API et l'administration lisent déjà pour Canary et Nostra. En lisant passer les lignes des mineurs, il compte aussi leurs machines une à une (nom, parts acceptées et refusées, puissance) : la pool du projet ne publie pas ce détail.
-
-Il ne détient aucun secret et ne modifie rien de ce que les mineurs et la pool se disent.
+- **Le nœud** est lancé en minage pour l'adresse de la pool, port de travail ouvert à la machine seule (`--mining-listen 127.0.0.1`). C'est la seule façon d'avoir ce port. Son propre mineur (1 thread) se met en pause dès qu'un programme est connecté au port : la pool l'est en permanence.
+- **La pool** ouvre, pour chaque mineur, une connexion au port de travail du nœud, au nom de l'adresse de la pool. Le nœud donne à chaque connexion un travail distinct ; la pool le passe au mineur avec une difficulté de part à elle (une part toutes les 20 secondes environ par machine, ajustée seule).
+- **Une part** est recalculée par la pool avec le calcul du projet lui-même (`cvn-randomx`, `cvn-core`, pris dans les sources de la version du nœud). Une part qui vaut un bloc est remise au nœud ; la pool relit ensuite le bloc dans la chaîne et n'inscrit que ce que le bloc a vraiment payé à son adresse.
+- **Les comptes** (parts, blocs, soldes, paiements) sont dans un registre, `/var/lib/cvn-pool/state.json`, écrit avant tout envoi.
+- **Un paiement** : la pool demande ses pièces au nœud (`/utxos`), fait construire et signer le transfert par `cvn_sign` (programme du projet, clé lue dans le fichier), relit le transfert construit (montants, frais, destinataires), l'inscrit au registre, puis le remet au nœud (`POST /transaction`). Jusqu'à 49 adresses par transfert. Réponse perdue : le paiement est marqué « à vérifier », rien n'est renvoyé à cette adresse entre-temps.
+- **Pause** : si le nœud ne donne plus de travail, la pool n'en donne plus ; les mineurs attendent et reprennent seuls.
 
 ## Les fichiers
 
-Dans le dépôt, dossier `installation/covenant/` (et dans ton dossier `covenant\`) :
-
 | Fichier | Rôle |
 | --- | --- |
-| `linux/install-node.sh` | Le nœud (version du 29/12 plus le réglage « pool »). Appelé par `install-pool.sh` |
-| `linux/install-pool.sh` | Fait du nœud une pool : réglage, front, payeur, pare-feu, contrôles |
-| `linux/check-node.sh` | État du nœud ; pour une pool : front, mineurs, blocs, dû, payeur |
-| `front/xtrapool-covenant-front.py` | Le front |
-| `windows/miner.cmd` | Mineur Windows ; nouveau réglage `PORT` (18083 pour un nœud, 3347 pour la pool) |
+| `covenant/linux/install-node.sh` | Nœud CVN (inchangé pour un nœud seul ; réglage « pool » : minage pour l'adresse de la pool, port de travail local) |
+| `covenant/linux/install-pool.sh` | La pool : clé, nœud, sources de CVN, compilation, service, pare-feu, contrôles. Porte le code de la pool à sa fin |
+| `covenant/linux/check-node.sh` | État du nœud et de la pool |
+| `covenant/pool/` | Code de `xtrapool-covenant` : `main.rs`, `stratum.rs`, `engine.rs`, `ledger.rs`, `pay.rs`, `node.rs` |
+| `covenant/pack-pool.sh` | Recopie `pool/` à la fin de `install-pool.sh` ; à relancer après tout changement sous `pool/` (`--check` : dit si c'est à jour) |
+| `covenant/windows/` | Mineur et portefeuille Windows (inchangés ; `miner.cmd` : ports dans les commentaires) |
 
-Côté VPS, dans le dépôt : `installation/install.sh` (`--covenant-upstream`), `installation/nginx/locations/covenant.conf`, `installation/systemd/xtrapool-relay-covenant.service`, `site-public/app.js`, `xtrapool-api`, `xtrapool-admin`.
+Pour compiler la pool dans le dépôt (essais) : `git clone --depth 1 --branch v5.0.0-rc25 https://github.com/kalashnikovski/cvn_rust installation/covenant/src`, puis `cargo test --release` dans `covenant/pool/`. Le dépôt du projet range ses objets git en SHA-256, que cargo ne sait pas lire seul : d'où une copie prise avec git.
 
-## Installer la pool (conteneur 192.168.0.51)
+## Installer, ou passer de l'ancienne pool à la nouvelle
 
-### 1. Créer le portefeuille de la pool
+`Pas_a_pas_pool_CovenantStandard.md`. En résumé, sur le conteneur, en root, avec `install-pool.sh`, `install-node.sh` et `check-node.sh` dans le même dossier :
 
-Sur ton PC, `wallet.cmd`, choix 5 (« Create a new wallet »). Note les 24 mots sur papier : ils ne sont affichés qu'une fois. Ce portefeuille ne sert qu'à la pool. Ce n'est pas ton adresse de mineur : la pool refuse un mineur qui porte son adresse.
-
-À confirmer par toi : je n'ai pas déroulé le choix 5 du portefeuille (au laboratoire j'ai créé la clé par `cvn_miner --generate-wallet`, qui affiche la même chose : adresse, clé privée, 24 mots).
-
-### 2. Lancer le script
-
-Copie sur le conteneur les dossiers `linux/` et `front/` (les deux, côte à côte), puis, en root, depuis `linux/` :
-
-```bash
-bash install-pool.sh --pool-address CVN_ADRESSE_DE_LA_POOL --allow 192.168.0.38,192.168.0.111
 ```
-
-`--allow` ne sert que si `ufw` est actif (il ne l'est pas aujourd'hui sur ce conteneur) : la passerelle, et ton PC si tu veux miner en direct sur le réseau local.
-
-| Option | Défaut | Effet |
-| --- | --- | --- |
-| `--pool-address CVN_...` | celle déjà réglée | Adresse de la pool |
-| `--miners-port N` | 3347 | Port des mineurs |
-| `--stats-port N` | 8661 | Port des chiffres |
-| `--allow IP,IP` | celles déjà réglées | Machines autorisées par `ufw` sur ces deux ports |
-| `--pay-hours N` | 5 | Paiements automatiques toutes les N heures (1 à 24) |
-| `--no-payer` | | Arrête les paiements automatiques |
-| `--no-pool` | | Refait du nœud un nœud seul (front et payeur retirés, registre et clés gardés) |
-
-Ce que fait le script :
-
-1. Vérifie que le nœud est installé, que Python 3.10 ou plus est là (l'installe sinon).
-2. Écrit le réglage `pool` dans `/etc/cvn-node.conf` et relance `install-node.sh` : le service `cvn-node` redémarre avec `--pool ADRESSE`. Le nœud ne mine plus lui-même.
-3. Installe le front (`/opt/cvn/front/`, service `cvn-front`, compte `cvn-front`).
-4. Écrit `cvn-pool-pay.service` et son minuteur. Sans clé dans `/root/cvn_pool_keys/cvn_testnet`, le minuteur n'est pas mis en route et le script dit quoi faire.
-5. Ouvre les deux ports aux adresses de `--allow` si `ufw` est actif.
-6. Contrôle : le front répond, l'adresse est la bonne, le port des mineurs est ouvert. Il affiche les couples à donner à la passerelle et la commande du VPS.
-
-### 3. Mettre en route les paiements automatiques
-
-Sur le conteneur, en root :
-
-```bash
-cd /root/cvn_pool_keys/cvn_testnet && /opt/cvn/current/cvn_miner --network cvn_testnet --wallet
-```
-
-Choix 6 (« Recovery words and saved key »), puis c (« Save a key on this computer, locked with a password ») : les 24 mots de la pool (ou sa clé privée), puis un mot de passe de 8 caractères au moins, deux fois. Puis :
-
-```bash
-( umask 077; read -rsp 'Mot de passe : ' p; echo; printf '%s\n' "$p" > /root/cvn_pool_keys/cvn_testnet/password )
 bash install-pool.sh
 ```
 
-Le script lance le payeur une fois, affiche ce qu'il dit, puis met le minuteur en route. Avec la clé et son mot de passe sur le conteneur, qui devient root sur le conteneur peut prendre ce que l'adresse de la pool détient : c'est le prix du paiement automatique, et la raison de ne rien y garder d'autre.
+Options : `--fee 1` · `--min-payout 1` · `--pay-minutes 60` · `--confirmations 100` · `--pplns-port 3347` · `--solo-port 3348` (0 : pas de solo) · `--stats-port 8661` · `--allow IP,IP` (si `ufw` est actif) · `--tag vX` (met à jour le nœud et recompile la pool) · `--no-pool` (retour au nœud seul). Les réglages sont gardés dans `/etc/cvn-node.conf` : un nouveau passage sans option ne change rien.
 
-### 4. Miner dessus en réseau local
+Ce que fait le script : paquets (`git`, `curl`, `build-essential`), Rust pour le compte `cvn-build` seul (`/opt/cvn/pool-build`), clé de la pool, arrêt et retrait de l'ancienne pool s'il y en a une (front et payeur ; ses clés et son registre sont gardés), nœud relancé avec le nouveau réglage, sources de CVN à la version du nœud (empreinte git contrôlée pour v5.0.0-rc25), compilation, tests de la pool, contrôle du calcul (`--selftest` : les deux valeurs publiées par le projet), service `cvn-pool`, contrôles.
 
-Dans `miner.cmd` : `NOEUD=192.168.0.51` et `PORT=3347` (au lieu de 18083). Ton adresse de mineur ne change pas.
+Mémoire : le nœud en minage garde environ 2 700 Mo (mesuré au laboratoire : 2 351 Mo, mineur en pause), la pool en prend en plus (256 Mo par clé de calcul, deux au plus). Prévoir 4 Go pour le conteneur. Disque : environ 1,5 Go pour Rust et la compilation.
 
 ## Sur le VPS
 
-1. Passerelle : ajouter les couples `192.168.0.51 . 3347` et `192.168.0.51 . 8661`.
-2. GitHub : fusionner la demande de fusion nº 54 (branche `covenant-pool`). Je ne la fusionne pas sans ta demande.
-3. Sur le VPS :
+1. Passerelle : ajouter le couple `192.168.0.51 . 3348` (3347 et 8661 y sont déjà).
+2. GitHub : fusionner la demande de fusion de la branche `covenant-own-pool`. Je ne la fusionne pas sans ta demande.
+3. Sur le VPS : `cd ~/XtraPool && git pull && installation/install.sh` (l'adresse de la pool est déjà notée dans `/etc/xtrapool/covenant.env`).
 
-```
-cd <dossier du dépôt XtraPool>
-git pull
-sudo installation/install.sh --covenant-upstream 192.168.0.51
-```
-
-L'adresse est gardée dans `/etc/xtrapool/covenant.env`. Le script lit les chiffres de la pool par le tunnel (version du front, réseau, port, frais), installe le relais des mineurs (`xtrapool-relay-covenant.service`, 64 connexions par adresse, réglable par `--covenant-max-per-address`), pose le relais du site, ajoute la monnaie à `external.json`, ouvre le port 3347 dans `ufw`, puis pose la première question d'un mineur à travers le relais. `--no-covenant` retire le tout.
-
-Rien d'autre n'est touché sur le VPS : les autres sites n'ont pas de fichier en commun avec cette partie.
-
-4. Administration, « Réglages de la pool », « Liens des monnaies » : les liens de CVN se tapent là.
+Le script lit les chiffres de la pool par le tunnel (version, réseau, ports, frais), règle le relais des mineurs sur les deux ports, ajoute `pplnsPort` et `soloPort` à `external.json`, ouvre le port 3348 dans `ufw`, puis pose la première question d'un mineur à travers le relais sur chaque port. Rien d'autre n'est touché sur le VPS.
 
 ### Ce que le site montre
 
-- Accueil : une ligne Covenant Standard (PPLNS, frais 0 %).
-- Page de la monnaie : étiquette « test network » et bandeau « the coins mined here have no value » tant que le réseau s'appelle `…testnet…` ; puissance, mineurs, blocs, « Paid by the blocks » et « Paid by the pool » ; la commande XMRig prête à copier ; les blocs et les paiements récents.
-- « My miner » : par adresse `CVN_…` : machines connectées, parts, payé par les blocs, en attente, dû par la pool.
-- API publique : `/api/v1/pool/cvn`, avec `"testnet": true` tant que le réseau est un réseau d'essai.
-- Administration : la pool dans la liste des pools à côté de Miningcore, avec sa page (réseau, port, payeur, montants).
+- Accueil : une ligne Covenant Standard (PPLNS · Solo, frais).
+- Page de la monnaie : étiquette « test network » et bandeau tant que le réseau s'appelle `…testnet…` ; puissance par mode, mineurs, blocs, une commande XMRig par mode ; blocs récents (mode, état, trouvé par) ; paiements récents (montant, part des frais du réseau, état).
+- « My miner » : par adresse `CVN_…` : machines connectées et leur mode, parts, solde dû, en attente de confirmations, total payé, paiements.
+- API publique : `/api/v1/pool/cvn`, deux entrées `connect`, `"testnet": true` tant que le réseau est un réseau d'essai.
+- Administration : page de la pool (modes, frais, travail donné, paiements, « gardé par la pool », paiements à vérifier).
 
 ## Exploiter
 
 | Besoin | Commande (conteneur) |
 | --- | --- |
 | État | `bash check-node.sh` |
-| Journal de la pool | `journalctl -u cvn-node -f` |
-| Journal du front | `journalctl -u cvn-front -f` |
-| Dernier passage du payeur | `journalctl -u cvn-pool-pay -n 30` ; prochain : `systemctl list-timers cvn-pool-pay.timer` |
-| Page de la pool (du projet) | `http://192.168.0.51:18081/pool` |
-| Mise à jour du programme | `bash install-node.sh --tag vX.Y.Z-rcNN` : la pool redémarre sur la nouvelle version, ses réglages sont gardés (essayé au laboratoire avec la même version seulement) |
+| Journal de la pool | `journalctl -u cvn-pool -f` (blocs trouvés, crédits, paiements, pauses) |
+| Journal du nœud | `journalctl -u cvn-node -f` |
+| Chiffres | `curl -s http://127.0.0.1:8661/pool/stats` ; un mineur : `…/pool/miner/CVN_…` |
+| Changer les frais | `bash install-pool.sh --fee 1.5` : la pool redémarre, les mineurs se reconnectent seuls. S'applique aux blocs trouvés ensuite |
+| Mettre à jour CVN | `bash install-pool.sh --tag vX.Y.Z-rcNN` (nœud et pool ensemble ; non essayé avec une autre version que rc25) |
+| Ce que la pool a gardé (frais) | Ligne `kept` de `/pool/stats`. Ces pièces sont à l'adresse de la pool ; les sortir se fait à la main avec `cvn_sign` (pas d'outil pour cela pour l'instant) |
+| Sauvegarde | La clé `/etc/xtrapool-covenant/pool.key` (une ligne de 64 caractères) et le registre `/var/lib/cvn-pool/state.json` |
 
 ## Essayé, non essayé
 
-**Essayé le 29/12/2026, au laboratoire** (bac à sable Ubuntu 24.04, paquet v5.0.0-rc25, chaîne privée `devnet` démarrée seule, systemd remplacé par un programme qui lance les commandes des fichiers de service) :
+**Essayé le 31/12/2026, au laboratoire** (bac à sable Ubuntu 24.04, paquet v5.0.0-rc25, chaîne privée `devnet` démarrée seule, systemd remplacé par un programme qui lance les commandes des fichiers de service, trois XMRig édition CVN en mode léger, confirmations à 2 et payeur chaque minute pour voir le cycle entier) :
 
 | Essai | Résultat |
 | --- | --- |
-| `install-node.sh` (nœud qui donne du travail), puis `install-pool.sh` | Le nœud passe en pool, front démarré, contrôles passés ; second passage : rien n'est redémarré |
-| `install-node.sh --node-only` sur une pool | Refusé, avec la commande à utiliser |
-| Deux XMRig édition CVN par le port 3347 | Blocs trouvés ; les parts comptées par le front sont celles que la pool accepte |
-| `/pool/stats`, `/pool/miner/ADRESSE` | Conformes ; adresse inconnue : compte vide ; adresse mal formée : 404 ; autre méthode que GET : 405 |
-| Clé enregistrée par le portefeuille (choix 6, c), fichier `password`, `install-pool.sh` | Le payeur passe (« Nothing to pay »), le minuteur est mis en route, le front annonce les paiements |
-| Côté VPS (`outils-labo/covenant_lab_up.sh`, `api_install_part.sh --covenant-upstream`) : pool dans un espace réseau séparé, nginx, `xtrapool-relay` | Relais des mineurs, `/covenant/stats`, `/covenant/miner/`, `external.json`, première question d'un mineur par le relais : conformes |
-| Pages du site dans Chrome (`outils-labo/ui_covenant_check.py`) | 30 contrôles, 0 échec, à 1180 px et 390 px |
-| `xtrapool-api` et `xtrapool-admin` | Tests unitaires passés (20 et 132), dont un nouveau pour chaque ; `/api/v1/pool/cvn` lu au laboratoire |
+| Tests de la pool (`cargo test`), `clippy` | 13 tests passés, aucun avertissement |
+| `--selftest` | Les deux valeurs publiées par le projet (`MINING_SOFTWARE.md`) retrouvées, sur `cvn_testnet` et `devnet` ; 8 à 15 parts contrôlées par seconde et par processeur (4 sans le code machine du projet) |
+| `install-pool.sh` sur une machine qui portait l'ancienne pool | Front et payeur retirés, clé créée, nœud relancé, Rust installé, sources prises et contrôlées, compilation, service démarré, contrôles passés. Second passage : rien n'est refait ni redémarré |
+| `--fee 1.5`, `--fee 9`, `--pool-address`, `--no-pool` puis réinstallation | Frais changés ; refus ; refus avec explication ; retour au nœud seul, puis pool remise avec la même clé et le même registre |
+| Parts, blocs | Parts acceptées sur les deux ports ; blocs trouvés en PPLNS et en solo, relus dans la chaîne (50 CVN), crédités après les confirmations, 1 % gardé |
+| Paiements | Transferts réels construits par `cvn_sign`, acceptés par le nœud, retrouvés dans un bloc par la pool ; les mineurs ont bien les pièces (`/utxos`) ; frais du réseau partagés au prorata |
+| Arrêt du nœud, puis relance | Pool en pause, mineurs en attente ; reprise seule |
+| Arrêt et relance de la pool | Registre relu : soldes, blocs et paiements gardés |
+| Côté VPS (`outils-labo/covenant_lab_up.sh`, `api_install_part.sh --covenant-upstream`) : pool dans un espace réseau séparé, nginx, `xtrapool-relay` | Deux ports relayés, `external.json` avec les deux ports, mineurs par le relais sur les deux ports, première question d'un mineur : la pool répond |
+| Pages du site dans Chrome (`outils-labo/ui_covenant_check.py`) | 32 contrôles, 0 échec, à 1180 px et 390 px |
+| `xtrapool-api` et `xtrapool-admin` | Tests unitaires passés (20 et 132) ; `/api/v1/pool/cvn` lu au laboratoire (deux entrées `connect`) |
 
 **Non essayé :**
 
-- Un vrai paiement du payeur : au laboratoire personne n'était dû (un seul mineur reçoit tout dans les blocs). Les colonnes « payé par la pool » et la liste des paiements n'ont donc été vues que vides.
-- Un bloc confirmé (100 confirmations) : tous les blocs vus étaient en attente.
-- Le réseau d'essai public, systemd réel, `ufw` actif, la passerelle, le tunnel, le VPS.
-- Windows : `miner.cmd` modifié (réglage `PORT`) n'a pas été lancé.
+- Le réseau d'essai public, systemd réel (dont les protections du fichier de service de la pool), `ufw` actif, la passerelle, le tunnel, le VPS, tes machines.
+- Windows : aucun mineur Windows sur la nouvelle pool.
+- Plus de trois mineurs ; une charge réelle ; le mode rapide de XMRig (le laboratoire manque de mémoire pour trois).
+- Un bloc orphelin, un paiement « à vérifier », un changement de clé de calcul du réseau (tous les 1 920 blocs) pendant que la pool tourne : le code les traite, je ne les ai pas vus se produire.
+- Une autre version de CVN que v5.0.0-rc25.
 - La page de l'administration dans un navigateur (tests unitaires seulement).
-- Plus de deux mineurs ; une charge réelle.
-- Le choix 5 du portefeuille (création).
+- La partie de `install.sh` qui pose la première question d'un mineur par le relais : jouée à la main au laboratoire (sans systemd, le script ne démarre pas le relais avant ce contrôle).
 
 ## Limites connues
 
-- **Nombre de mineurs.** La pool du projet compte des connexions ; deux machines de la même adresse comptent pour deux « mineurs ».
-- **Puissance d'un mineur sans machine connectée** : estimée d'après sa part des dernières parts de la pool.
-- **Le front redémarre** : ses compteurs par machine repartent de zéro. Ce qui est payé et dû est tenu par la pool, pas par lui.
-- **Frais** : 0 %, sans réglage. Prendre des frais demandera autre chose que la pool du projet telle quelle ; à étudier avant le réseau principal.
+- **Blocs du nœud quand la pool est arrêtée.** Le mineur du nœud (1 thread) mine alors pour l'adresse de la pool. Un bloc trouvé ainsi va à cette adresse sans être inscrit au registre : personne n'en est crédité.
+- **Contrôle des parts** : 8 à 15 par seconde et par processeur au laboratoire. Avec une part toutes les 20 secondes par machine, un processeur suit quelques centaines de machines. Au-delà : plus de processeurs au conteneur, ou des parts plus espacées (option `--share-time` du programme, que `install-pool.sh` ne propose pas encore).
+- **Compteurs par machine** (parts, puissance) : repartent de zéro quand la pool redémarre. Les soldes, non.
+- **L'ancienne pool** : ce que son adresse détient y reste ; les blocs qu'elle a trouvés ont payé les mineurs directement et ne dépendent plus d'elle.
+- **Pas de TLS** sur les ports des mineurs.
 - **Seeds** : les six nœuds de départ sont ceux du mainteneur.
 
 ## Ce qui changera au réseau principal
 
 | Sujet | Aujourd'hui | À faire |
 | --- | --- | --- |
-| Nom du réseau | `cvn_testnet`, en dur dans `install-node.sh`, `install-pool.sh`, `check-node.sh` | Le nom et les ports du réseau principal, quand le programme les connaîtra |
-| Ports du nœud | 18080 à 18084 | Ceux du réseau principal |
-| Dossier des clés | `/root/cvn_pool_keys/cvn_testnet` | Un nouveau portefeuille de pool, un nouveau dossier |
+| Nom du réseau, ports du nœud | `cvn_testnet`, 18080 à 18083, en dur dans les trois scripts | Ceux du réseau principal, quand le programme les connaîtra |
+| Clé de la pool | Créée pour le réseau d'essai | Une nouvelle clé, un nouveau registre |
+| Sources de CVN | Empreinte git connue pour v5.0.0-rc25 seulement | L'empreinte de la version du réseau principal dans `install-pool.sh` |
 | Site, API, administration | Disent « réseau d'essai » d'après le nom du réseau | Rien : le bandeau disparaît quand le nom ne contient plus `testnet` |
-| Frais | 0 % | Décision à prendre |
-| Port des mineurs, relais, nginx | 3347, 8661 | Rien |
+| Frais | 1 % | Ta décision, par `--fee` |

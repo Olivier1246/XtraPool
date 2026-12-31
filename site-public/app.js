@@ -734,14 +734,12 @@
   }
 
 
-  // Covenant Standard (CVN) is mined on the pool built into the CVN program itself, which
-  // runs on another machine with its node; XtraPool's front for it (xtrapool-covenant-front)
-  // publishes the same document as xtrapool-canary: /pool/stats, one mode on one port,
-  // amounts as decimal text (in CVN). What differs: rates are hashes per second (RandomX
-  // with CVN's own settings, on processors: XMRig "CVN edition" only); an address is CVN_
-  // and 48 hexadecimal characters; and most of what a miner earns never goes through the
-  // pool: each block pays the miners of its last shares itself. Only the parts too small
-  // for a block are owed by the pool and paid later.
+  // Covenant Standard (CVN) is mined on XtraPool's own pool program for it (xtrapool-covenant),
+  // which runs on another machine beside its node and publishes the same document as
+  // xtrapool-canary: /pool/stats, two modes on two ports, amounts as decimal text (in CVN).
+  // What differs: rates are hashes per second (RandomX with CVN's own settings, on
+  // processors: XMRig "CVN edition" only); an address is CVN_ and 48 hexadecimal characters;
+  // and the coin has no main network yet, which the page says.
   const COVENANT_ADDRESS = /^CVN_[0-9a-f]{48}$/;
   /** A CVN address as typed: the prefix in capitals, the rest in lower case. */
   const covenantAddress = (typed) => { const t = String(typed).trim(); return /^cvn_/i.test(t) ? 'CVN_' + t.slice(4).toLowerCase() : t; };
@@ -759,29 +757,37 @@
       ...f,
       fmtRate: null,                                   // hashes per second, as everywhere else
       addressPrefix: 'CVN_',
-      // The node's own estimate, when the front passes it on.
+      // The node's own estimate, which the pool passes on.
       networkRate: num(s.network_hashrate) > 0 ? num(s.network_hashrate) : f.networkRate,
-      paidInBlocks: num(s.paid_in_blocks), inBlocksWaiting: num(s.in_blocks_waiting),
-      inBlockFloor: num(s.in_block_floor), paymentFee: num(s.payment_fee),
-      smallestPayment: num(s.smallest_payment), anyAfterHours: num(s.pay_any_amount_after_hours),
-      windowBlocks: num(s.window_blocks),
+      paymentFee: num(s.payment_fee), payoutInterval: num(s.payout_interval), toCheck: num(s.payments_to_check),
       payments: (Array.isArray(s.payments) ? s.payments : []).filter((p) => p && typeof p === 'object').map((p) => ({
         created: new Date(num(p.time) * 1000).toISOString(), address: text(p.address), amount: num(p.amount), fee: num(p.fee),
         txid: text(p.txid), settled: p.settled === true })),
     };
   }
 
-  /** Covenant Standard: figures in hashes per second, the command for XMRig "CVN edition". */
+  /** "every hour", "every 2 hours", "every 20 minutes": how often the pool pays. */
+  function covenantEvery(seconds) {
+    if (!(seconds > 0)) return '';
+    if (seconds % 3600 === 0) return seconds === 3600 ? 'every hour' : 'every ' + fmtNumber(seconds / 3600, 0) + ' hours';
+    const minutes = Math.max(1, Math.round(seconds / 60));
+    return minutes === 1 ? 'every minute' : 'every ' + fmtNumber(minutes, 0) + ' minutes';
+  }
+
+  /** Covenant Standard: figures in hashes per second, one command per mode for XMRig "CVN edition". */
   function renderCovenant(ext) {
     const f = covenantFigures(ext);
     const coin = { coin: ext.id, label: ext.label };
     const symbol = ext.symbol;
     const host = stratumHost();
-    const port = f && f.modes.length ? f.modes[0].port : ext.port;
-    const code = el('code', {});
-    const line = () => 'xmrig -o ' + host + ':' + port + ' -u ' + (covenantAddress(fields.address.value()) || 'CVN_YOUR_ADDRESS')
-      + (fields.worker.value() ? '.' + fields.worker.value() : '') + ' -a rx/0 --keepalive';
-    const refresh = () => { code.textContent = line(); };
+    const ports = canaryPorts(ext, f);
+    const commands = ports.map((p) => {
+      const code = el('code', {});
+      const line = () => 'xmrig -o ' + host + ':' + p.port + ' -u ' + (covenantAddress(fields.address.value()) || 'CVN_YOUR_ADDRESS')
+        + (fields.worker.value() ? '.' + fields.worker.value() : '') + ' -a rx/0 --keepalive';
+      return { ...p, code, line };
+    });
+    const refresh = () => { for (const c of commands) c.code.textContent = c.line(); };
     const fields = identityFields(ext.id, symbol, store('xp-lookup-address-' + ext.id), refresh);
     refresh();
     const last = f && f.recent.length ? f.recent.find((b) => b.status !== 'orphaned') : null;
@@ -789,36 +795,36 @@
     const test = f && covenantTest(f.network);
     const project = nostraProject(ext);
     const outside = (href, label) => el('a', { href, rel: 'noopener noreferrer', target: '_blank' }, label);
+    const every = f ? covenantEvery(f.payoutInterval) : '';
 
     const tiles = f ? el('div', { class: 'tiles' },
-      tile('Pool hashrate', fmtHashrate(f.hashrate), 'estimate from the latest shares' + share),
+      tile('Pool hashrate', fmtHashrate(f.hashrate), 'estimate from the shares of the last minutes' + share),
+      f.modes.length > 1 ? f.modes.map((m) => tile(m.label, fmtHashrate(m.rate),
+        fmtNumber(m.miners, 0) + (m.miners === 1 ? ' miner' : ' miners') + ' · ' + fmtNumber(m.computers, 0) + (m.computers === 1 ? ' computer' : ' computers'))) : null,
       tile('Miners online', fmtNumber(f.miners, 0), fmtNumber(f.computers, 0) + (f.computers === 1 ? ' computer' : ' computers') + ' connected'),
-      tile('Last block found', last ? fmtAgo(last.created) : 'none', last ? fmtDate(last.created) : null),
+      tile('Last block found', last ? fmtAgo(last.created) : 'none', last ? fmtDate(last.created) + (last.mode ? ' · ' + last.mode : '') : null),
       tile('Network hashrate', f.networkRate > 0 ? fmtHashrate(f.networkRate) : '—',
         f.difficulty > 0 ? 'difficulty ' + fmtCompact(f.difficulty) + ', one block every ' + fmtNumber(ext.blockSeconds, 0) + ' s aimed at' : 'difficulty unknown for now'),
       tile('Block height', fmtNumber(f.height, 0), 'the latest block of the chain'),
-      tile('Blocks found', fmtNumber(f.found, 0), fmtNumber(f.orphaned, 0) + ' lost · ' + fmtAmount(f.inBlocksWaiting, symbol) + ' waiting for confirmations'),
-      tile('Paid by the blocks', fmtAmount(f.paidInBlocks, symbol), 'straight to the miners, never through the pool'),
-      tile('Paid by the pool', fmtAmount(f.paid, symbol), fmtAmount(f.owed, symbol) + ' due · the small parts only'))
+      tile('Blocks found', fmtNumber(f.found, 0), fmtNumber(f.orphaned, 0) + ' orphaned · ' + fmtAmount(f.pending, symbol) + ' waiting for confirmations'))
       : el('p', { class: 'banner bad' }, 'The statistics of this pool are unavailable for now.');
 
     const limits = [
       'Only XMRig "CVN edition" can mine here: ' + ext.label + ' uses RandomX with settings of its own. It is in the packages of the ' + ext.label + ' project.',
       'Mined with a processor. In fast mode the miner takes a little over 2 GB of memory.',
       'No encrypted (TLS) port: the miner opens plain connections. It sends your address and its shares, nothing else.',
-      'Each block the pool finds pays the miners of its latest shares itself, in the block: those coins never go through the pool'
-        + (f && f.inBlockFloor ? ', for every part of ' + fmtAmount(f.inBlockFloor, symbol) + ' or more' : '') + '.',
-      f ? 'A part too small for a block stays due by the pool. It is paid automatically' + (f.payoutMin ? ' once ' + fmtAmount(f.payoutMin, symbol) + ' are due' : '')
-        + (f.anyAfterHours && f.smallestPayment ? ', or after ' + fmtNumber(f.anyAfterHours, 0) + ' hours whatever is due (' + fmtAmount(f.smallestPayment, symbol) + ' at least)' : '')
-        + (f.paymentFee ? '. Each of these payments costs ' + fmtAmount(f.paymentFee, symbol) + ' of network fee, taken out of it' : '') + '.' : null,
-      f && f.confirmations ? 'A block counts ' + fmtNumber(f.confirmations, 0) + ' blocks after it was found. A lost block pays nothing.' : null,
-      sitePath(ext.miner) ? '"My miner" shows your computers one by one; their figures start again from zero when the pool restarts. No history charts and no calculator for this coin.'
+      ports.some((p) => p.key === 'solo') ? 'Solo: a block goes to the miner who found it, less the pool fee. PPLNS: each block is shared between miners according to their latest shares.' : null,
+      f && f.confirmations ? 'A block is credited ' + fmtNumber(f.confirmations, 0) + ' blocks after it was found. An orphaned block pays nothing.' : null,
+      f ? 'Payments are automatic' + (every ? ', ' + every : '') + (f.payoutMin ? ', once ' + fmtAmount(f.payoutMin, symbol) + ' are due' : '')
+        + '. The network fee of each payment' + (f.paymentFee ? ' (' + fmtAmount(f.paymentFee, symbol) + ')' : '') + ' is shared between the miners it pays, in proportion, and taken out of the amounts paid.' : null,
+      sitePath(ext.miner) ? '"My miner" shows your computers one by one; their figures start again from zero when the pool program restarts. No history charts and no calculator for this coin.'
         : 'No "My miner" page, no history charts and no calculator for this coin.',
     ].filter(Boolean);
 
-    // The pool lists its latest blocks and payments; the page shows 15 of each.
+    // The pool lists its 50 latest blocks and payments; the page shows 15 of each.
     const blockRows = f ? f.recent.slice(0, 15).map((b) => el('tr', {},
       el('td', { class: 'r num' }, fmtNumber(b.blockHeight, 0)),
+      el('td', {}, b.mode || '—'),
       el('td', {}, statusPill(b)),
       el('td', { class: 'num', title: b.hash }, shorten(b.hash, 12, 10)),
       el('td', { class: 'num', title: b.miner }, shorten(b.miner)),
@@ -839,37 +845,41 @@
           el('h1', {}, ext.label),
           el('span', { class: 'chip' }, symbol),
           ext.algorithm ? el('span', { class: 'chip' }, String(ext.algorithm)) : null,
-          el('span', { class: 'chip' }, 'PPLNS'),
+          ports.map((p) => el('span', { class: 'chip' }, p.label)),
           f ? el('span', { class: 'chip' }, 'fee ' + fmtNumber(f.fee, 2) + '%') : null,
+          f && f.payoutMin ? el('span', { class: 'chip' }, 'minimum payout ' + fmtAmount(f.payoutMin, symbol)) : null,
           test ? el('span', { class: 'chip' }, 'test network') : null),
         coinLinks(ext.id),
-        el('p', { class: 'muted' }, ext.label + ' is mined with a processor, on the pool built into the program of the ' + ext.label + ' project. '
-          + 'It runs beside the others: it shows current figures only, without history charts.'),
+        el('p', { class: 'muted' }, ext.label + ' is mined with a processor. '
+          + 'This pool runs beside the others: it shows current figures only, without history charts.'),
         test ? el('p', { class: 'banner bad' }, 'This pool is on the test network of ' + ext.label + ' (' + f.network + '): this coin has no main network yet, and the coins mined here have no value.') : null,
-        f && !f.payouts ? el('p', { class: 'banner' }, 'The payments of small parts are not running on this pool for now. What the blocks pay themselves is not affected; what the pool owes keeps being counted.') : null,
+        f && f.paused ? el('p', { class: 'banner bad' }, 'This pool hands out no work for now: its node gives none. Miners wait and start again by themselves.') : null,
+        f && !f.payouts ? el('p', { class: 'banner bad' }, 'Payments are paused on this pool for now. Shares and balances keep being counted.') : null,
         tiles),
       el('section', {}, el('div', { class: 'connect' },
         el('h2', {}, 'Connect your miner'),
         fields.node,
-        el('p', { class: 'muted small' }, 'Type your address and a name for the computer: the command below then comes out ready to copy. They stay in this browser.'),
+        el('p', { class: 'muted small' }, 'Type your address and a name for the computer: the commands below then come out ready to copy. They stay in this browser.'),
         el('dl', { class: 'kv' },
-          el('dt', {}, '1. Miner'), el('dd', {},
+          el('dt', {}, 'Miner'), el('dd', {},
             typeof ext.minerUrl === 'string' && /^https:\/\/github\.com\//.test(ext.minerUrl)
               ? outside(ext.minerUrl, 'Download the ' + ext.label + ' package (GitHub)') : 'The package of the ' + ext.label + ' project',
             el('span', { class: 'muted' }, 'XMRig "CVN edition" is in its xmrig-cvn folder' + (f && f.version ? ' · this pool runs xtrapool-covenant ' + f.version : ''))),
-          el('dt', {}, '2. Command'), el('dd', {}, code, copyButton(line),
-            el('span', { class: 'muted' }, 'port ' + port + ' · blocks are shared')),
+          commands.flatMap((c) => [
+            el('dt', {}, c.label), el('dd', {}, c.code, copyButton(c.line),
+              el('span', { class: 'muted' }, 'port ' + c.port + (c.key === 'solo' ? ' · the block you find is yours' : ' · blocks are shared'))),
+          ]),
           el('dt', {}, 'How'), el('dd', {}, 'Type the command in a terminal opened in the xmrig-cvn folder (on Windows: xmrig.exe).'),
           project ? [el('dt', {}, 'Project'), el('dd', {}, outside(project, ext.label), el('span', { class: 'muted' }, 'the wallet is in the same package'))] : null),
         el('p', { class: 'muted' }, 'Your address is your login: no account, no password. It is CVN_ followed by 48 characters. The name of the computer is optional.'),
         el('ul', { class: 'muted limits' }, limits.map((text) => el('li', {}, text))))),
       el('section', {}, el('h2', {}, 'Recent blocks'),
-        table([{ label: 'Height', right: true }, { label: 'Status' }, { label: 'Block' }, { label: 'Found by' }, { label: 'Reward', right: true }, { label: 'Found' }], blockRows,
+        table([{ label: 'Height', right: true }, { label: 'Mode' }, { label: 'Status' }, { label: 'Block' }, { label: 'Found by' }, { label: 'Reward', right: true }, { label: 'Found' }], blockRows,
           f ? 'No block found yet.' : 'Unavailable for now.')),
-      el('section', {}, el('h2', {}, 'Recent payments of the pool'),
+      el('section', {}, el('h2', {}, 'Recent payments'),
         table([{ label: 'Date' }, { label: 'Address' }, { label: 'Amount', right: true }, { label: 'Network fee', right: true }, { label: 'State' }, { label: 'Payment' }], paymentRows,
-          f ? 'No payment yet: so far the blocks paid the miners themselves.' : 'Unavailable for now.'),
-        f ? el('p', { class: 'muted small' }, 'Only the small parts the pool owed are listed here. What a block paid a miner is in the block itself.') : null),
+          f ? 'No payment yet.' : 'Unavailable for now.'),
+        f ? el('p', { class: 'muted small' }, fmtAmount(f.paid, symbol) + ' paid so far, ' + fmtAmount(f.owed, symbol) + ' due to miners. The amount is what the miner received, its part of the network fee already taken out.') : null),
     ];
   }
 
@@ -1031,7 +1041,7 @@
     : ext.kind === 'nostra-pool' ? nostraFigures(ext) : ext.kind === 'covenant-pool' ? covenantFigures(ext)
     : ext.kind === 'shear-pool' ? shearFigures(ext) : ltrFigures(ext));
   /** How such a pool shares what it mines, for the lists of the site. */
-  const extModes = (ext, f) => (ext.kind === 'canary-pool' || ext.kind === 'nostra-pool' ? canaryPorts(ext, f).map((p) => p.label).join(' · ') : ext.kind === 'shear-pool' ? 'Shared' : 'PPLNS');
+  const extModes = (ext, f) => (ext.kind === 'canary-pool' || ext.kind === 'nostra-pool' || ext.kind === 'covenant-pool' ? canaryPorts(ext, f).map((p) => p.label).join(' · ') : ext.kind === 'shear-pool' ? 'Shared' : 'PPLNS');
   /** A rate of such a pool, in the unit its figures come in (hashes per second unless they say otherwise). */
   const extRate = (f, value) => (f && f.fmtRate ? f.fmtRate(value) : fmtHashrate(value));
 
@@ -2015,26 +2025,25 @@
     const symbol = ext.symbol;
     const workers = d && Array.isArray(d.workers) ? d.workers.filter((w) => w && typeof w === 'object') : [];
     const payments = d && Array.isArray(d.payments) ? d.payments.filter((p) => p && typeof p === 'object') : [];
-    if (!d || typeof d !== 'object' || !(workers.length || payments.length || num(d.balance) || num(d.pending) || num(d.paid)
-      || num(d.paid_in_blocks) || num(d.in_blocks_waiting) || num(d.hashrate))) {
+    if (!d || typeof d !== 'object' || !(workers.length || payments.length || num(d.balance) || num(d.pending) || num(d.paid))) {
       return [el('p', { class: 'banner' }, 'No known activity for this address on this pool. Check the address and the pool chosen.')];
     }
     const iso = (seconds) => new Date(num(seconds) * 1000).toISOString();
     const accepted = workers.reduce((sum, w) => sum + num(w.accepted), 0);
     const rejected = workers.reduce((sum, w) => sum + num(w.rejected), 0);
 
+    const every = f ? covenantEvery(f.payoutInterval) : '';
     const tiles = el('div', { class: 'tiles' },
-      tile('Hashrate', fmtHashrate(num(d.hashrate)), workers.length ? 'estimate from the shares of the last minutes, all computers of this address' : 'estimate from the part of this address in the latest shares'),
+      tile('Hashrate', fmtHashrate(num(d.hashrate)), 'estimate from the shares of the last minutes, all computers of this address'),
       tile('Computers connected', fmtNumber(workers.length, 0), workers.length ? 'right now' : 'none right now'),
       tile('Shares', fmtNumber(accepted, 0), fmtNumber(rejected, 0) + ' refused · since these computers connected'),
-      tile('Paid by the blocks', fmtAmount(num(d.paid_in_blocks), symbol), 'straight to this address, in blocks that count'),
-      tile('Waiting for confirmations', fmtAmount(num(d.in_blocks_waiting), symbol), 'your part of blocks that do not count yet'),
-      tile('Due by the pool', fmtAmount(num(d.balance), symbol), 'small parts'
-        + (f && f.payoutMin > 0 ? ' · paid from ' + fmtAmount(f.payoutMin, symbol) + (f.anyAfterHours ? ', or after ' + fmtNumber(f.anyAfterHours, 0) + ' h' : '') : '')),
-      tile('Paid by the pool', fmtAmount(num(d.paid), symbol), fmtAmount(num(d.pending), symbol) + ' in a payment on its way · ' + fmtAmount(num(d.fees), symbol) + ' of network fees'));
+      tile('Balance due', fmtAmount(num(d.balance), symbol), f && f.payoutMin > 0 ? 'paid automatically from ' + fmtAmount(f.payoutMin, symbol) + (every ? ', ' + every : '') : null),
+      tile('Waiting for confirmations', fmtAmount(num(d.pending), symbol), 'your part of blocks not credited yet'),
+      tile('Total paid', fmtAmount(num(d.paid), symbol), 'received by this address · ' + fmtAmount(num(d.fees), symbol) + ' of network fees'));
 
     const workerRows = workers.map((w) => el('tr', {},
       el('td', {}, String(w.worker === undefined ? '' : w.worker).slice(0, 32) || '—'),
+      el('td', {}, canaryMode(w.mode) || '—'),
       el('td', { class: 'r num' }, fmtHashrate(num(w.hashrate))),
       el('td', { class: 'r num' }, fmtCompact(num(w.difficulty))),
       el('td', { class: 'r num' }, fmtNumber(num(w.accepted), 0)),
@@ -2049,14 +2058,15 @@
 
     return [
       f && covenantTest(f.network) ? el('p', { class: 'banner' }, 'Test network (' + f.network + '): these coins have no value.') : null,
+      d.payment_to_check === true ? el('p', { class: 'banner bad' }, 'A payment to this address is being checked by the operator: no new payment is sent to it until then. Nothing is lost.') : null,
       tiles,
       el('h2', {}, 'Computers'),
-      table([{ label: 'Name' }, { label: 'Hashrate', right: true }, { label: 'Share difficulty', right: true },
+      table([{ label: 'Name' }, { label: 'Mode' }, { label: 'Hashrate', right: true }, { label: 'Share difficulty', right: true },
         { label: 'Shares', right: true }, { label: 'Refused', right: true }, { label: 'Last share' }], workerRows, 'No computer connected right now.'),
       el('p', { class: 'muted small' }, 'Only the computers connected right now are listed, with their shares since they connected. A computer that has just started shows a hashrate after a few minutes. What is paid and due is kept by the pool whatever happens.'),
-      el('h2', {}, 'Payments of the pool'),
-      table([{ label: 'Date' }, { label: 'Amount', right: true }, { label: 'Network fee', right: true }, { label: 'On the chain' }, { label: 'Payment' }], paymentRows, 'No payment from the pool yet.'),
-      el('p', { class: 'muted small' }, 'Only the small parts the pool owed are paid this way. What the blocks paid this address themselves is in the blocks, and in the tile above. No history chart for this pool.'),
+      el('h2', {}, 'Payments'),
+      table([{ label: 'Date' }, { label: 'Amount', right: true }, { label: 'Network fee', right: true }, { label: 'On the chain' }, { label: 'Payment' }], paymentRows, 'No payment yet.'),
+      el('p', { class: 'muted small' }, 'The latest payments. The amount is what this address received, its part of the network fee already taken out. No history chart for this pool.'),
     ].filter(Boolean);
   }
 

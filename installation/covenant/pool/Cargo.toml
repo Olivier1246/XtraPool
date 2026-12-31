@@ -1,0 +1,26 @@
+[package]
+name = "xtrapool-covenant"
+version = "0.2.0"
+edition = "2021"
+publish = false
+description = "XtraPool: pool server for Covenant Standard (CVN), PPLNS and solo, beside the node"
+license = "MIT OR Apache-2.0"
+
+# The proof-of-work engine is the Covenant Standard project's own (MIT), read from the copy
+# of its sources that install-pool.sh keeps beside this folder (/opt/cvn/pool-build/src),
+# at the tag of the node the pool runs beside: the pool then judges a share exactly as
+# that node judges a block. (The project's repository keeps its objects under SHA-256,
+# which cargo cannot fetch by itself: hence a copy taken with git, and a path here.)
+[dependencies]
+cvn-randomx = { path = "../src/crates/cvn-randomx" }
+cvn-core = { path = "../src/crates/cvn-core" }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+ctrlc = { version = "3", features = ["termination"] }
+
+[profile.release]
+opt-level = 3
+
+[workspace]
