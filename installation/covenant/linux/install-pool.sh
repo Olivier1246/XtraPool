@@ -30,8 +30,9 @@
 #   2. la cle de la pool : creee ici par cvn_sign, une fois, dans /etc/xtrapool-covenant/pool.key
 #      (lisible par le compte de la pool seulement). Elle ne quitte jamais cette machine :
 #      le VPS n'en a aucune. L'adresse de la pool est celle de cette cle ;
-#   3. le noeud : relance en minage pour l'adresse de la pool, port de travail ouvert a
-#      cette machine seulement (c'est la seule facon d'avoir ce port) ;
+#   3. le noeud : relance avec son port de travail ouvert a cette machine seulement. A
+#      partir de v5.0.0-rc26 il l'ouvre sans miner (--work-server) ; avant, il fallait le
+#      lancer en minage pour l'adresse de la pool ;
 #   4. les sources de Covenant Standard a la version du noeud (git), puis la compilation de
 #      xtrapool-covenant avec elles, ses tests, et un controle de son calcul (--selftest) ;
 #   5. le service cvn-pool (compte cvn-pool), registre dans /var/lib/cvn-pool ;
@@ -41,8 +42,8 @@
 # Le serveur de XtraPool (le VPS) ne fait que relayer les ports des mineurs et lire les
 # chiffres : installation/install.sh --covenant-upstream <adresse de cette machine>.
 #
-# Sources : depot kalashnikovski/cvn_rust (MINING_SOFTWARE.md, EXCHANGE_GUIDE.md), version
-# v5.0.0-rc25.
+# Sources : depot kalashnikovski/cvn_rust (MINING_SOFTWARE.md, EXCHANGE_GUIDE.md), versions
+# v5.0.0-rc25 et v5.0.0-rc26.
 
 set -euo pipefail
 
@@ -78,8 +79,14 @@ OLD_FRONT="cvn-front"
 OLD_PAYER="cvn-pool-pay"
 # The commit of each tag of the project this script was checked against: a copy of the
 # sources that is not that commit is refused. Another tag is taken as GitHub gives it.
-KNOWN_TAG="v5.0.0-rc25"
-KNOWN_COMMIT="b1700f3c08d6cff2621bc5e9123f4e1462dad6bfe34dc49e36b7365629a4c549"
+KNOWN_TAG="v5.0.0-rc26"
+known_commit() {
+  case "$1" in
+    v5.0.0-rc25) echo "b1700f3c08d6cff2621bc5e9123f4e1462dad6bfe34dc49e36b7365629a4c549" ;;
+    v5.0.0-rc26) echo "a0284f1d470f7348e4f939c3147f3c257c1b9c9a3a7de34492fe5b66dbc749ee" ;;
+    *) echo "" ;;
+  esac
+}
 ARCHIVE_MARK='#__XTRAPOOL_COVENANT_POOL_SOURCE__'
 POOL_FILES="Cargo.lock Cargo.toml rust-toolchain.toml src/engine.rs src/ledger.rs src/main.rs src/node.rs src/pay.rs src/stratum.rs"
 
@@ -133,7 +140,7 @@ command -v systemctl >/dev/null 2>&1 || die "systemctl introuvable."
   || die "le noeud n'est pas installe sur cette machine : lance d'abord install-node.sh."
 [ -x "$CVN_SIGN" ] || die "${CVN_SIGN} est absent : le paquet du noeud est incomplet. Relance install-node.sh."
 [ -f "${HERE}/install-node.sh" ] || die "install-node.sh doit etre dans le meme dossier que ce script."
-grep -q 'mining-listen 127.0.0.1' "${HERE}/install-node.sh" \
+grep -q 'has_work_server' "${HERE}/install-node.sh" \
   || die "le install-node.sh de ce dossier est celui d'avant : copie aussi le nouveau install-node.sh a cote de ce script."
 [ "$(uname -m)" = "x86_64" ] || die "machine $(uname -m) : ce script est fait pour x86_64 (le paquet du noeud aussi)."
 OLD_MODE="$(conf_get MODE)"
@@ -343,9 +350,6 @@ for old_key in MINERS_PORT PAY_HOURS; do
 done
 ok "PPLNS ${PPLNS_PORT}, solo ${SOLO_PORT} (0 = ferme), chiffres ${STATS_PORT}"
 ok "frais ${FEE} %, paiement des ${MIN_PAYOUT} CVN, toutes les ${PAY_MINUTES} minutes, ${CONFIRMATIONS} confirmations"
-if [ "$MEM_MB" -lt 3500 ]; then
-  warn "${MEM_MB} Mo de memoire : le noeud en minage en garde environ 2 700 (mesure au laboratoire), et la pool en prend en plus (256 Mo par cle de calcul, deux au plus). Prevois 4 Go."
-fi
 
 NODE_ARGS=()
 [ "$TAG" = "$OLD_TAG" ] || NODE_ARGS+=(--tag "$TAG")
@@ -367,11 +371,12 @@ else
   as_build "$BUILD_HOME" sh -c "printf '%s\n' '$TAG' > '$BUILD_HOME/src-tag'"
   ok "prises sur GitHub : $(printf '%s' "$have_commit" | cut -c1-12)"
 fi
-if [ "$TAG" = "$KNOWN_TAG" ] && [ -z "${CVN_REPO_URL:-}" ]; then
-  [ "$have_commit" = "$KNOWN_COMMIT" ] || die "les sources de ${TAG} ne sont pas celles attendues (lu ${have_commit}, attendu ${KNOWN_COMMIT}). Rien n'est compile."
-  ok "ce sont bien les sources de ${KNOWN_TAG} (empreinte git controlee)"
-elif [ "$TAG" != "$KNOWN_TAG" ]; then
-  note "version ${TAG} : ce script a ete ecrit et essaye avec ${KNOWN_TAG}. Les sources sont prises telles que GitHub les donne ;"
+WANTED_COMMIT="$(known_commit "$TAG")"
+if [ -n "$WANTED_COMMIT" ] && [ -z "${CVN_REPO_URL:-}" ]; then
+  [ "$have_commit" = "$WANTED_COMMIT" ] || die "les sources de ${TAG} ne sont pas celles attendues (lu ${have_commit}, attendu ${WANTED_COMMIT}). Rien n'est compile."
+  ok "ce sont bien les sources de ${TAG} (empreinte git controlee)"
+elif [ -z "$WANTED_COMMIT" ]; then
+  note "version ${TAG} : ce script a ete ecrit et essaye avec v5.0.0-rc25 et ${KNOWN_TAG}. Les sources sont prises telles que GitHub les donne ;"
   note "la compilation, les tests et le controle du calcul ci-dessous disent si la pool va avec cette version."
 fi
 [ -f "$CVN_SRC/crates/cvn-randomx/Cargo.toml" ] && [ -f "$CVN_SRC/crates/cvn-core/Cargo.toml" ] \

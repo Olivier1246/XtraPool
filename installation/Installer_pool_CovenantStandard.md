@@ -1,6 +1,6 @@
 # Covenant Standard (CVN) : la pool XtraPool, sur le réseau d'essai
 
-Rédigé le 29/12/2026, refait le 31/12/2026 : la pool est maintenant un programme de XtraPool, `xtrapool-covenant`. Suite de `Etude_CovenantStandard.md` et de `Installer_CovenantStandard.md` (nœud et mineur d'essai). Le détail commande par commande est dans `Pas_a_pas_pool_CovenantStandard.md`.
+Rédigé le 29/12/2026, refait le 31/12/2026 : la pool est maintenant un programme de XtraPool, `xtrapool-covenant`. Suite de `Etude_CovenantStandard.md` et de `Installer_CovenantStandard.md` (nœud et mineur d'essai). Le détail commande par commande est dans `Pas_a_pas_pool_CovenantStandard.md`. Mis à jour le 31/12/2026 au soir pour la version v5.0.0-rc26 du nœud (`--work-server`).
 
 **Le réseau est un réseau d'essai (`cvn_testnet`) : ses pièces n'ont aucune valeur.** Le programme CVN ne connaît pas encore de réseau principal (version v5.0.0-rc25).
 
@@ -37,7 +37,7 @@ site, API, administration
    --> tunnel --> passerelle --> conteneur 192.168.0.51:8661 (xtrapool-covenant, lecture seule)
 ```
 
-- **Le nœud** est lancé en minage pour l'adresse de la pool, port de travail ouvert à la machine seule (`--mining-listen 127.0.0.1`). C'est la seule façon d'avoir ce port. Son propre mineur (1 thread) se met en pause dès qu'un programme est connecté au port : la pool l'est en permanence.
+- **Le nœud** ouvre son port de travail à la machine seule (`--work-server --mining-listen 127.0.0.1`, depuis la version v5.0.0-rc26) : il ne mine pas lui-même et ne réserve pas la mémoire de minage. Chaque bloc paie l'adresse avec laquelle la pool s'y connecte, la sienne. Avec la rc25, ce port n'existait que sur un nœud lancé en minage pour l'adresse de la pool : `install-node.sh` choisit d'après la version.
 - **La pool** ouvre, pour chaque mineur, une connexion au port de travail du nœud, au nom de l'adresse de la pool. Le nœud donne à chaque connexion un travail distinct ; la pool le passe au mineur avec une difficulté de part à elle (une part toutes les 20 secondes environ par machine, ajustée seule).
 - **Une part** est recalculée par la pool avec le calcul du projet lui-même (`cvn-randomx`, `cvn-core`, pris dans les sources de la version du nœud). Une part qui vaut un bloc est remise au nœud ; la pool relit ensuite le bloc dans la chaîne et n'inscrit que ce que le bloc a vraiment payé à son adresse.
 - **Les comptes** (parts, blocs, soldes, paiements) sont dans un registre, `/var/lib/cvn-pool/state.json`, écrit avant tout envoi.
@@ -69,7 +69,7 @@ Options : `--fee 1` · `--min-payout 1` · `--pay-minutes 60` · `--confirmation
 
 Ce que fait le script : paquets (`git`, `curl`, `build-essential`), Rust pour le compte `cvn-build` seul (`/opt/cvn/pool-build`), clé de la pool, arrêt et retrait de l'ancienne pool s'il y en a une (front et payeur ; ses clés et son registre sont gardés), nœud relancé avec le nouveau réglage, sources de CVN à la version du nœud (empreinte git contrôlée pour v5.0.0-rc25), compilation, tests de la pool, contrôle du calcul (`--selftest` : les deux valeurs publiées par le projet), service `cvn-pool`, contrôles.
 
-Mémoire : le nœud en minage garde environ 2 700 Mo (mesuré au laboratoire : 2 351 Mo, mineur en pause), la pool en prend en plus (256 Mo par clé de calcul, deux au plus). Prévoir 4 Go pour le conteneur. Disque : environ 1,5 Go pour Rust et la compilation.
+Mémoire, avec la rc26 : 271 Mo pour le nœud et 265 Mo pour la pool, mesurés au laboratoire (chaîne privée courte, trois mineurs). Avec la rc25 le nœud en gardait environ 2 400 à 2 700. Disque : environ 1,5 Go pour Rust et la compilation.
 
 ## Sur le VPS
 
@@ -96,7 +96,7 @@ Le script lit les chiffres de la pool par le tunnel (version, réseau, ports, fr
 | Journal du nœud | `journalctl -u cvn-node -f` |
 | Chiffres | `curl -s http://127.0.0.1:8661/pool/stats` ; un mineur : `…/pool/miner/CVN_…` |
 | Changer les frais | `bash install-pool.sh --fee 1.5` : la pool redémarre, les mineurs se reconnectent seuls. S'applique aux blocs trouvés ensuite |
-| Mettre à jour CVN | `bash install-pool.sh --tag vX.Y.Z-rcNN` (nœud et pool ensemble ; non essayé avec une autre version que rc25) |
+| Mettre à jour CVN | `bash install-pool.sh --tag vX.Y.Z-rcNN` (nœud et pool ensemble). Essayé de la rc25 à la rc26 ; l'empreinte des sources est connue du script pour ces deux versions |
 | Ce que la pool a gardé (frais) | Ligne `kept` de `/pool/stats`. Ces pièces sont à l'adresse de la pool ; les sortir se fait à la main avec `cvn_sign` (pas d'outil pour cela pour l'instant) |
 | Sauvegarde | La clé `/etc/xtrapool-covenant/pool.key` (une ligne de 64 caractères) et le registre `/var/lib/cvn-pool/state.json` |
 
@@ -118,19 +118,30 @@ Le script lit les chiffres de la pool par le tunnel (version, réseau, ports, fr
 | Pages du site dans Chrome (`outils-labo/ui_covenant_check.py`) | 32 contrôles, 0 échec, à 1180 px et 390 px |
 | `xtrapool-api` et `xtrapool-admin` | Tests unitaires passés (20 et 132) ; `/api/v1/pool/cvn` lu au laboratoire (deux entrées `connect`) |
 
+**Essayé le 31/12/2026 au soir, au laboratoire, pour la rc26** (même montage) :
+
+| Essai | Résultat |
+| --- | --- |
+| `install-pool.sh --tag v5.0.0-rc26` sur la pool en rc25 | Paquet rc26 pris et contrôlé, nœud relancé avec `--work-server`, sources rc26 prises (empreinte contrôlée), pool recompilée, 13 tests passés, contrôle du calcul passé, registre repris |
+| Cycle complet avec le nœud rc26 | Blocs trouvés en PPLNS et en solo, crédités, paiement réel retrouvé dans un bloc |
+| Pool arrêtée 150 secondes | Le nœud ne mine pas : hauteur inchangée |
+| Mémoire | Nœud 271 Mo, pool 265 Mo |
+
+**Vu chez Olivier le 31/12/2026, avec la rc25** (réseau d'essai public, vrai systemd, passerelle, VPS, mineur Windows) : installation, 69 blocs trouvés dont 1 orphelin, crédits après 100 blocs, cinq paiements confirmés, PPLNS puis solo, changement de réglages avec redémarrage. Détail dans `Pas_a_pas_pool_CovenantStandard.md`.
+
+
 **Non essayé :**
 
-- Le réseau d'essai public, systemd réel (dont les protections du fichier de service de la pool), `ufw` actif, la passerelle, le tunnel, le VPS, tes machines.
-- Windows : aucun mineur Windows sur la nouvelle pool.
-- Plus de trois mineurs ; une charge réelle ; le mode rapide de XMRig (le laboratoire manque de mémoire pour trois).
-- Un bloc orphelin, un paiement « à vérifier », un changement de clé de calcul du réseau (tous les 1 920 blocs) pendant que la pool tourne : le code les traite, je ne les ai pas vus se produire.
-- Une autre version de CVN que v5.0.0-rc25.
+- La rc26 chez Olivier : le nœud avec `--work-server` sur le réseau d'essai public et sous le vrai systemd. Les notes de la rc26 disent elles-mêmes que ce réglage n'a pas été essayé en vrai par le projet.
+- `ufw` actif sur le conteneur.
+- Plus de trois mineurs à la fois (chez Olivier : un seul) ; une charge réelle ; le mode rapide de XMRig au laboratoire.
+- Un paiement « à vérifier », un changement de clé de calcul du réseau (tous les 1 920 blocs) pendant que la pool tourne : le code les traite, je ne les ai pas vus se produire.
+- Une autre version de CVN que v5.0.0-rc25 et v5.0.0-rc26.
 - La page de l'administration dans un navigateur (tests unitaires seulement).
-- La partie de `install.sh` qui pose la première question d'un mineur par le relais : jouée à la main au laboratoire (sans systemd, le script ne démarre pas le relais avant ce contrôle).
 
 ## Limites connues
 
-- **Blocs du nœud quand la pool est arrêtée.** Le mineur du nœud (1 thread) mine alors pour l'adresse de la pool. Un bloc trouvé ainsi va à cette adresse sans être inscrit au registre : personne n'en est crédité.
+- **Blocs du nœud quand la pool est arrêtée** : seulement avec la rc25, où le mineur du nœud (1 thread) mine alors pour l'adresse de la pool sans que personne soit crédité. Avec la rc26 le nœud ne mine pas (vu au laboratoire : hauteur inchangée, pool arrêtée).
 - **Contrôle des parts** : 8 à 15 par seconde et par processeur au laboratoire. Avec une part toutes les 20 secondes par machine, un processeur suit quelques centaines de machines. Au-delà : plus de processeurs au conteneur, ou des parts plus espacées (option `--share-time` du programme, que `install-pool.sh` ne propose pas encore).
 - **Compteurs par machine** (parts, puissance) : repartent de zéro quand la pool redémarre. Les soldes, non.
 - **L'ancienne pool** : ce que son adresse détient y reste ; les blocs qu'elle a trouvés ont payé les mineurs directement et ne dépendent plus d'elle.
@@ -143,6 +154,6 @@ Le script lit les chiffres de la pool par le tunnel (version, réseau, ports, fr
 | --- | --- | --- |
 | Nom du réseau, ports du nœud | `cvn_testnet`, 18080 à 18083, en dur dans les trois scripts | Ceux du réseau principal, quand le programme les connaîtra |
 | Clé de la pool | Créée pour le réseau d'essai | Une nouvelle clé, un nouveau registre |
-| Sources de CVN | Empreinte git connue pour v5.0.0-rc25 seulement | L'empreinte de la version du réseau principal dans `install-pool.sh` |
+| Sources de CVN | Empreinte git connue pour v5.0.0-rc25 et v5.0.0-rc26 | L'empreinte de la version du réseau principal dans `install-pool.sh` |
 | Site, API, administration | Disent « réseau d'essai » d'après le nom du réseau | Rien : le bandeau disparaît quand le nom ne contient plus `testnet` |
 | Frais | 1 % | Ta décision, par `--fee` |
