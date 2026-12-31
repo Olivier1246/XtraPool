@@ -8,7 +8,7 @@
 # des noeuds de depart, si le noeud est sur la meme chaine qu'eux, la puissance
 # du reseau ; pour un noeud qui donne du travail, le mineur connecte, les blocs
 # payes a son adresse (lus dans la chaine) et son solde ; pour une pool, le
-# front, les mineurs, les blocs trouves, ce qu'elle doit et le payeur.
+# programme de la pool, les mineurs, les blocs trouves, ce qu'elle doit et paie.
 
 set -uo pipefail
 
@@ -50,7 +50,7 @@ else
   problems=$((problems + 1))
 fi
 if [ "$MODE" = "pool" ]; then
-  note "mode : pool (les mineurs passent par le front)"
+  note "mode : noeud d'une pool (les mineurs passent par xtrapool-covenant, service cvn-pool)"
 elif [ "$MODE" = "work" ]; then
   note "mode : donne du travail sur le port ${WORK_PORT} a ${WORK_FOR}"
 else
@@ -161,33 +161,56 @@ if [ "$MODE" = "work" ]; then
 fi
 
 if [ "$MODE" = "pool" ]; then
-  MINERS_PORT="$(sed -n 's/^MINERS_PORT=//p' "$CONF_FILE" | head -n 1)"
+  PPLNS_PORT="$(sed -n 's/^PPLNS_PORT=//p' "$CONF_FILE" | head -n 1)"
+  SOLO_PORT="$(sed -n 's/^SOLO_PORT=//p' "$CONF_FILE" | head -n 1)"
   STATS_PORT="$(sed -n 's/^STATS_PORT=//p' "$CONF_FILE" | head -n 1)"
-  say "Pool (mineurs ${MINERS_PORT}, chiffres ${STATS_PORT})"
-  if systemctl is-active --quiet cvn-front; then
-    ok "front en marche"
-  else
-    warn "le service cvn-front ne tourne pas : les mineurs ne peuvent pas se connecter. Journal : journalctl -u cvn-front -n 30"
-    problems=$((problems + 1))
-  fi
-  stats="$(curl -fsS -m 5 --noproxy '*' "http://127.0.0.1:${STATS_PORT}/pool/stats" 2>/dev/null)"
-  if [ -z "$stats" ]; then
-    warn "le front ne donne pas les chiffres de la pool (http://127.0.0.1:${STATS_PORT}/pool/stats)"
+  say "Pool (PPLNS ${PPLNS_PORT:-?}, solo ${SOLO_PORT:-?}, chiffres ${STATS_PORT:-?})"
+  if [ -z "$PPLNS_PORT" ] || [ -z "$STATS_PORT" ]; then
+    warn "reglages de la pool absents de ${CONF_FILE} : ce noeud est encore regle pour l'ancienne pool. Lance install-pool.sh."
     problems=$((problems + 1))
   else
-    pool="$(node_get /pool.json)"
-    ok "adresse de la pool : $(printf '%s' "$stats" | json_text pool_address)"
-    note "mineurs connectes : $(printf '%s' "$pool" | json_number miners_connected) ; puissance de la pool : $(printf '%s' "$pool" | json_text speed)"
-    note "blocs trouves : $(printf '%s' "$pool" | json_number blocks_found) (en attente $(printf '%s' "$pool" | json_number blocks_waiting), confirmes $(printf '%s' "$pool" | json_number blocks_confirmed), perdus $(printf '%s' "$pool" | json_number blocks_lost))"
-    note "paye par les blocs eux-memes : $(printf '%s' "$stats" | json_text paid_in_blocks) CVN (+ $(printf '%s' "$stats" | json_text in_blocks_waiting) dans des blocs en attente)"
-    note "du par la pool : $(printf '%s' "$stats" | json_text owed) CVN ; en cours de paiement : $(printf '%s' "$stats" | json_text pending) ; deja paye : $(printf '%s' "$stats" | json_text paid)"
-  fi
-  if tcp_open 127.0.0.1 "$MINERS_PORT" 3; then ok "port des mineurs ${MINERS_PORT} ouvert"; else warn "port des mineurs ${MINERS_PORT} ferme"; problems=$((problems + 1)); fi
-  if systemctl is-enabled --quiet cvn-pool-pay.timer 2>/dev/null; then
-    ok "paiements automatiques en route"
-    systemctl list-timers cvn-pool-pay.timer --no-pager 2>/dev/null | sed -n '2p' | sed 's/^/    --  prochain passage : /' || true
-  else
-    note "paiements automatiques pas en route : voir la fin de install-pool.sh"
+    if systemctl is-active --quiet cvn-pool; then
+      ok "service cvn-pool en marche"
+    else
+      warn "le service cvn-pool ne tourne pas : les mineurs ne peuvent pas se connecter. Journal : journalctl -u cvn-pool -n 30"
+      problems=$((problems + 1))
+    fi
+    if tcp_open 127.0.0.1 "$WORK_PORT" 3; then ok "port de travail du noeud ${WORK_PORT} ouvert a cette machine"; else warn "port de travail du noeud ${WORK_PORT} ferme : la pool n'a pas de travail a donner"; problems=$((problems + 1)); fi
+    stats="$(curl -fsS -m 5 --noproxy '*' "http://127.0.0.1:${STATS_PORT}/pool/stats" 2>/dev/null)"
+    if [ -z "$stats" ]; then
+      warn "la pool ne donne pas ses chiffres (http://127.0.0.1:${STATS_PORT}/pool/stats)"
+      problems=$((problems + 1))
+    else
+      mode_of() { printf '%s' "$stats" | sed -n 's/.*"'"$1"'":{\([^}]*\)}.*/\1/p'; }
+      mode_line() {   # $1 : pplns ou solo ; $2 : nom affiche
+        local m; m="$(mode_of "$1")"
+        [ -n "$m" ] || return 0
+        note "$2 : port $(printf '%s' "$m" | json_number port), $(printf '%s' "$m" | json_number miners) mineur(s), $(printf '%s' "$m" | json_number workers) machine(s), $(printf '%s' "$m" | sed -n 's/.*"hashrate":\([0-9]*\).*/\1/p') H/s"
+      }
+      ok "xtrapool-covenant $(printf '%s' "$stats" | json_text version), reseau $(printf '%s' "$stats" | json_text network), frais $(printf '%s' "$stats" | sed -n 's/.*"fee_percent":\([0-9.]*\).*/\1/p') %"
+      ok "adresse de la pool : $(printf '%s' "$stats" | json_text pool_address)"
+      mode_line pplns "PPLNS"
+      mode_line solo "Solo "
+      note "blocs : $(printf '%s' "$stats" | json_number blocks_pending) en attente, $(printf '%s' "$stats" | json_number blocks_confirmed) confirmes, $(printf '%s' "$stats" | json_number blocks_orphaned) orphelins"
+      note "du aux mineurs : $(printf '%s' "$stats" | json_text owed) CVN ; en attente de confirmations : $(printf '%s' "$stats" | json_text pending) ; deja paye : $(printf '%s' "$stats" | json_text paid) ; garde par la pool (frais) : $(printf '%s' "$stats" | json_text kept)"
+      paused="$(printf '%s' "$stats" | json_text paused)"
+      if [ -n "$paused" ]; then warn "pool en pause : ${paused}"; problems=$((problems + 1)); fi
+      if printf '%s' "$stats" | grep -q '"payouts":true'; then
+        ok "paiements en route (des $(printf '%s' "$stats" | json_text min_payout) CVN, toutes les $(( $(printf '%s' "$stats" | json_number payout_interval) / 60 )) minutes)"
+      else
+        warn "paiements PAS en route : la pool a demarre sans sa cle. Relance install-pool.sh."
+        problems=$((problems + 1))
+      fi
+      to_check="$(printf '%s' "$stats" | json_number payments_to_check)"
+      if [ -n "$to_check" ] && [ "$to_check" -gt 0 ]; then
+        warn "${to_check} paiement(s) a verifier : journalctl -u cvn-pool | grep 'PAYMENT TO CHECK'"
+        problems=$((problems + 1))
+      fi
+    fi
+    for port in "$PPLNS_PORT" "$SOLO_PORT"; do
+      [ -n "$port" ] && [ "$port" != 0 ] || continue
+      if tcp_open 127.0.0.1 "$port" 3; then ok "port des mineurs ${port} ouvert"; else warn "port des mineurs ${port} ferme"; problems=$((problems + 1)); fi
+    done
   fi
 fi
 

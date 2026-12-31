@@ -1,0 +1,5 @@
+# The compiler of the Covenant Standard project (its rust-toolchain.toml): its
+# proof-of-work engine is built here with the compiler it is built with there.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

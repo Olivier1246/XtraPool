@@ -769,13 +769,11 @@ pub fn nostra_entry(ext: &Value, stats: &Value, ctx: &Context) -> Option<Entry> 
     )
 }
 
-/// Covenant Standard (CVN), from the `/pool/stats` of XtraPool's front for the pool built
-/// into the CVN program (xtrapool-covenant-front), which publishes the same document as
-/// xtrapool-canary with one mode on one port. Rates are hashes per second; the miner is
-/// XMRig "CVN edition" (RandomX with CVN's own settings). The network rate is the node's
-/// own estimate where the front passes it on. Most of what miners earn is paid by the
-/// blocks themselves, never through the pool: `min_payout` is the least the pool pays of
-/// the small parts it owes. A pool on a test network says so (`testnet`).
+/// Covenant Standard (CVN), from the `/pool/stats` of XtraPool's own pool program for it
+/// (xtrapool-covenant), which publishes the same document as xtrapool-canary. Rates are
+/// hashes per second; the miner is XMRig "CVN edition" (RandomX with CVN's own settings).
+/// The network rate is the node's own estimate, which the pool passes on. A pool on a test
+/// network says so (`testnet`).
 pub fn covenant_entry(ext: &Value, stats: &Value, ctx: &Context) -> Option<Entry> {
     let mut entry = two_mode_entry(ext, stats, ctx, None, "stratum", "xmrig-cvn")?;
     let rate = number(stats.get("network_hashrate"));
@@ -1441,23 +1439,24 @@ mod tests {
     }
 
     #[test]
-    fn covenant_gets_one_document_one_port_and_says_test_network() {
+    fn covenant_gets_one_document_two_ports_and_says_test_network() {
         let ext = json!({ "id": "covenant", "kind": "covenant-pool", "label": "Covenant Standard", "symbol": "CVN",
-            "algorithm": "RandomX (CVN)", "stats": "/covenant/stats", "miner": "/covenant/miner/", "port": 3347, "blockSeconds": 45,
+            "algorithm": "RandomX (CVN)", "stats": "/covenant/stats", "miner": "/covenant/miner/", "port": 3347, "pplnsPort": 3347, "soloPort": 3348, "blockSeconds": 45,
             "minerUrl": "https://github.com/kalashnikovski/cvn_rust/releases", "network": "cvn_testnet" });
-        // As xtrapool-covenant-front 0.1.0 answers.
-        let stats = json!({ "pool": "xtrapool-covenant", "version": "0.1.0", "coin": "CVN", "network": "cvn_testnet",
-            "algorithm": "randomx-cvn", "paused": "", "payouts": false, "proxy_protocol": false, "fee_percent": 0,
-            "min_payout": "1", "confirmations": 100, "block_reward": "50",
-            "modes": { "pplns": { "port": 3347, "hashrate": 5200.5, "miners": 2, "workers": 3 } },
+        // As xtrapool-covenant 0.2.0 answers.
+        let stats = json!({ "pool": "xtrapool-covenant", "version": "0.2.0", "coin": "CVN", "network": "cvn_testnet",
+            "algorithm": "randomx-cvn", "paused": null, "payouts": true, "proxy_protocol": false, "fee_percent": 1.0,
+            "min_payout": "1.00000000", "confirmations": 100, "block_reward": "50.00000000",
+            "modes": { "pplns": { "port": 3347, "hashrate": 5200.5, "miners": 2, "workers": 3 },
+                       "solo": { "port": 3348, "hashrate": 800.0, "miners": 1, "workers": 1 } },
             "network_height": 2300, "network_difficulty": 1_200_000, "network_hashrate": 27_000,
             "blocks": [
                 { "height": 2290, "hash": "aa", "time": NOW - 400, "finder": "CVN_miner", "reward": "50", "mode": "pplns", "status": "pending", "parts": 2 },
                 { "height": 2100, "hash": "bb", "time": NOW - 9000, "finder": "CVN_miner", "reward": "50", "mode": "pplns", "status": "orphaned", "parts": 1 }
             ],
             "blocks_pending": 1, "blocks_confirmed": 0, "blocks_orphaned": 1,
-            "owed": "0.004", "pending": "0", "paid": "0", "paid_in_blocks": "0", "in_blocks_waiting": "50",
-            "kept": "0", "payments_to_check": 0, "payments": [], "pool_address": "CVN_pool" });
+            "owed": "0.004", "pending": "49.5", "paid": "0", "kept": "0.5", "payment_fee": "0.00100000",
+            "payout_interval": 3600, "payments_to_check": 0, "payments": [], "pool_address": "CVN_pool" });
         let entry = covenant_entry(&ext, &stats, &ctx(NOW)).unwrap();
         let doc = &entry.doc;
         assert_eq!(entry.id, "cvn");
@@ -1465,26 +1464,28 @@ mod tests {
         assert_eq!(doc["name"], "Covenant Standard");
         assert_eq!(doc["algorithm"], "RandomX (CVN)");
         assert_eq!(doc["testnet"], true);
-        assert_eq!(doc["pool"]["hashrate"], 5200.5);
+        assert_eq!(doc["pool"]["hashrate"], 6000.5);
         assert!(doc["pool"].get("hashrate_unit").is_none());
-        assert_eq!(doc["pool"]["miners"], 2);
-        assert_eq!(doc["pool"]["workers"], 3);
+        assert_eq!(doc["pool"]["miners"], 3);
+        assert_eq!(doc["pool"]["workers"], 4);
         assert_eq!(doc["pool"]["blocks_24h"], 1);
         assert_eq!(doc["pool"]["last_block_at"], iso(NOW - 400));
-        assert_eq!(doc["pool"]["fee_percent"], 0);
+        assert_eq!(doc["pool"]["fee_percent"], 1.0);
         assert_eq!(doc["pool"]["min_payout"], 1);
-        assert_eq!(doc["pool"]["payout_scheme"], "PPLNS");
+        assert_eq!(doc["pool"]["payout_scheme"], "PPLNS+SOLO");
         // The node's own estimate, not the difficulty divided by the block time.
         assert_eq!(doc["network"]["hashrate"], 27_000);
         assert_eq!(doc["network"]["difficulty"], 1_200_000);
         assert_eq!(doc["network"]["height"], 2300);
         assert_eq!(doc["network"]["block_time"], 45);
         assert_eq!(doc["network"]["block_reward"], 50);
-        assert_eq!(doc["connect"].as_array().unwrap().len(), 1);
+        assert_eq!(doc["connect"].as_array().unwrap().len(), 2);
         assert_eq!(doc["connect"][0]["url"], "xtrapool.net:3347");
         assert_eq!(doc["connect"][0]["protocol"], "stratum");
         assert_eq!(doc["connect"][0]["miner"], "xmrig-cvn");
         assert_eq!(doc["connect"][0]["payout_scheme"], "PPLNS");
+        assert_eq!(doc["connect"][1]["url"], "xtrapool.net:3348");
+        assert_eq!(doc["connect"][1]["payout_scheme"], "SOLO");
         assert_eq!(
             doc["miner_url"],
             "https://xtrapool.net/covenant/miner/{address}"

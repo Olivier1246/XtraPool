@@ -269,20 +269,22 @@ Canary est servie par la pool écrite pour XtraPool (`xtrapool-canary`), qui tou
 
 Essais du 24/12/2026 (laboratoire, cette partie du script jouée seule par `outils-labo/fzy_install_part.sh --canary-upstream`, la pool sur une chaîne privée dans un espace réseau séparé, `outils-labo/canary_lab_up.sh`) : `Installer_Canary.md`, « Essais du serveur de la pool ». **Non essayé : le script entier, systemd, `ufw` actif, IPv6, le serveur d'Olivier, Caddy devant nginx.**
 
-### Covenant Standard (CVN) : relais des mineurs et affichage sur le site (29/12/2026)
+### Covenant Standard (CVN) : relais des mineurs et affichage sur le site (29/12/2026, pool de XtraPool le 31/12/2026)
 
-Covenant Standard est servie par la pool du programme CVN lui-même, qui tourne avec son nœud sur une machine du réseau local, derrière le front de XtraPool (`Installer_pool_CovenantStandard.md`). **Réseau d'essai pour l'instant : le site, l'API et l'administration le disent d'après le nom du réseau que la pool annonce.**
+Covenant Standard est servie par la pool de XtraPool, `xtrapool-covenant` (`covenant/pool/`, Rust), qui tourne à côté du nœud CVN sur une machine du réseau local (`Installer_pool_CovenantStandard.md`). Deux modes, PPLNS et solo, un port chacun ; frais réglables sur la machine de la pool. **Réseau d'essai pour l'instant : le site, l'API et l'administration le disent d'après le nom du réseau que la pool annonce.**
+
+Jusqu'au 31/12/2026 c'était la pool du programme CVN lui-même, derrière un front de XtraPool : un seul port, pas de frais possibles, les blocs payaient les mineurs. `install.sh` lit encore sa réponse (port solo à 0), le temps de la bascule.
 
 | Option | Effet |
 | --- | --- |
-| `--covenant-upstream IP` (la machine de la pool), une fois | Lit `http://IP:8661/pool/stats` par le tunnel (version du front, réseau, port des mineurs, frais) ; installe `xtrapool-relay-covenant.service` (port de la pool, 3347 par défaut) ; pose `locations/covenant.conf` ; ajoute la monnaie à `external.json` et à `api.json` ; ouvre le port dans `ufw` ; pose la première question d'un mineur par le relais. Gardé dans `/etc/xtrapool/covenant.env` |
+| `--covenant-upstream IP` (la machine de la pool), une fois | Lit `http://IP:8661/pool/stats` par le tunnel (version, réseau, ports des mineurs, frais) ; installe `xtrapool-relay-covenant.service` (ports de la pool, 3347 PPLNS et 3348 solo par défaut) ; pose `locations/covenant.conf` ; ajoute la monnaie à `external.json` (`pplnsPort`, `soloPort`) et à `api.json` ; ouvre les ports dans `ufw` ; pose la première question d'un mineur sur chaque port, par le relais |
 | `--covenant-stats-port PORT`, `--covenant-max-per-address N` | Port des chiffres (8661) ; connexions par adresse de mineur (64) |
-| `--no-covenant` | Arrête et retire le service, le relais du site, `covenant.env` et l'entrée de `external.json`. La règle `ufw` reste à retirer à la main |
+| `--no-covenant` | Arrête et retire le service, le relais du site, `covenant.env` et l'entrée de `external.json`. Les règles `ufw` restent à retirer à la main |
 | Jamais d'option `--covenant-upstream` sur la machine | Rien |
 
-Pas de ligne PROXY : le front ne la lit pas. La première question posée par le relais porte un nom qui n'est pas une adresse CVN : la pool répond par son refus, et ne compte rien.
+Pas de ligne PROXY demandée à la pool : les limites par adresse sont celles de `xtrapool-relay`. La première question posée par le relais porte un nom qui n'est pas une adresse CVN : la pool répond par son refus, et ne compte rien.
 
-Essais du 29/12/2026 (laboratoire, `outils-labo/covenant_lab_up.sh` et `api_install_part.sh --covenant-upstream`, chaîne privée) : voir `Installer_pool_CovenantStandard.md`, « Essayé, non essayé ».
+Essais (laboratoire, `outils-labo/covenant_lab_up.sh` et `api_install_part.sh --covenant-upstream`, chaîne privée) : voir `Installer_pool_CovenantStandard.md`, « Essayé, non essayé ».
 
 ### Shear : relais des mineurs (xtrapool-relay) et affichage sur le site (26/12/2026)
 
@@ -709,7 +711,7 @@ La configuration nginx traite ce point : une seule copie de `/api/pools` pour to
 | `nginx/locations/shear.conf` | Relais de `/shear/stats` et `/shear/miner/` ; posé seulement avec `--shear-upstream` |
 | `nginx/locations/covenant.conf` | Relais de `/covenant/stats` et `/covenant/miner/` ; posé seulement avec `--covenant-upstream` |
 | `systemd/xtrapool-relay-covenant.service` | Unité du relais des mineurs Covenant Standard (`../xtrapool-relay/`) |
-| `covenant/linux/`, `covenant/front/`, `covenant/windows/` | Pour la machine du nœud CVN et pour le PC du mineur, pas pour ce serveur : `Installer_pool_CovenantStandard.md` |
+| `covenant/linux/`, `covenant/pool/`, `covenant/pack-pool.sh`, `covenant/windows/` | Pour la machine du nœud CVN et pour le PC du mineur, pas pour ce serveur : `Installer_pool_CovenantStandard.md`. `pool/` est le code de `xtrapool-covenant` ; `pack-pool.sh` le recopie à la fin de `linux/install-pool.sh`, à relancer après tout changement sous `pool/` |
 | `../outils-labo/covenant_lab_up.sh`, `../outils-labo/ui_covenant_check.py` | Laboratoire Covenant Standard côté serveur, et ses pages du site dans Chrome |
 | `systemd/xtrapool-relay-shear.service` | Unité du relais des mineurs Shear (`../xtrapool-relay/`) |
 | `shear/install-node.sh`, `shear/install-pool.sh`, `shear/front/`, `shear/labo/` | Pour la machine du nœud Shear, pas pour ce serveur : `Installer_Shear.md` |
