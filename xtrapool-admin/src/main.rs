@@ -778,6 +778,10 @@ async fn dashboard(
             external::Kind::Covenant => {
                 ("La pool répond", "xtrapool-covenant, sur une autre machine")
             }
+            external::Kind::Imoney => (
+                "La pool répond",
+                "pool du projet et xtrapool-imoney-front, sur une autre machine",
+            ),
             external::Kind::Shear => (
                 "La pool répond",
                 "pool du projet Shear, sur une autre machine",
@@ -1779,6 +1783,7 @@ async fn external_ports_section(settings: &Settings) -> String {
             external::Kind::Shear => ("chiffres de la pool", "second document"),
             external::Kind::Nostra => ("chiffres de la pool", "second document"),
             external::Kind::Covenant => ("chiffres de la pool", "second document"),
+            external::Kind::Imoney => ("chiffres de la pool", "second document"),
         };
         let mut read_on = answer(&reading.stats_from, stats_word, reading.stats.is_ok());
         if let Some(service) = &reading.service {
@@ -1905,6 +1910,7 @@ async fn external_page(
         external::Kind::Shear => "Machines connectées",
         external::Kind::Nostra => "Mineurs connectés",
         external::Kind::Covenant => "Mineurs connectés",
+        external::Kind::Imoney => "Mineurs connectés",
     };
 
     let mut cards = String::new();

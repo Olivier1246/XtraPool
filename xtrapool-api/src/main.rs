@@ -217,6 +217,7 @@ async fn external_group(
         Some("covenant-pool") => model::covenant_entry(ext, &stats, ctx)
             .into_iter()
             .collect(),
+        Some("imoney-pool") => model::imoney_entry(ext, &stats, ctx).into_iter().collect(),
         Some("shear-pool") => model::shear_entry(ext, &stats, ctx).into_iter().collect(),
         _ => Vec::new(),
     })

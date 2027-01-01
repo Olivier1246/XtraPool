@@ -536,3 +536,19 @@ Ce que le site en fait :
 
 Essais du 31/12/2026 (laboratoire, `outils-labo/ui_covenant_check.py`, pool sur une chaîne privée avec trois machines, blocs confirmés et paiements réels) : 32 contrôles sur 32 dans Chrome, à 1180 px et 390 px.
 
+## Internet Money : la pool du projet, lue par un adaptateur (01/01/2027)
+
+Internet Money (IMN) se mine à la carte graphique, avec le seul mineur du projet (`imoney-gpu-miner`). La pool est le programme du projet (`imoney-stratum`), sur une autre machine ; `xtrapool-imoney-front` en publie les chiffres dans la forme de Canary (`imoney-pool` dans `external.json`).
+
+| Adresse | Contenu |
+| --- | --- |
+| `/imoney/stats` | Ports des deux modes ; puissance et mineurs du port partagé ; frais ; réseau, hauteur, difficulté, puissance du réseau (estimation du nœud) ; 50 dernières récompenses reçues par la pool ; 50 derniers paiements ; dû et payé |
+| `/imoney/miner/ADRESSE` | Puissance de l'adresse, solde dû, paiement en cours, total payé, ses derniers paiements |
+
+- **Accueil** : une ligne Internet Money (PPLNS · Solo).
+- **Page `#imoney`** : six indicateurs ; une commande `imoney-gpu-miner --stratum … --address …` par port ; récompenses récentes (hauteur déduite des confirmations, identifiant de la récompense) ; paiements récents.
+- **« My miner »** : quatre indicateurs et les paiements de l'adresse. Le nom de machine tapé après l'adresse est écarté.
+
+Ce que la pool du projet ne publie pas, et que le site dit : les machines et les parts d'une adresse ; tout chiffre du port solo ; le mineur qui a trouvé un bloc ; le détail des blocs « rouges » (seulement leur nombre).
+
+Essais du 01/01/2027 (laboratoire, `outils-labo/ui_imoney_check.py`, pool 1.0.0 sur une chaîne privée, un mineur sur chaque port, récompenses et paiements) : 28 contrôles sur 28, à 1180 px et 390 px. Non essayé : le serveur réel, le réseau principal, une vraie carte graphique.

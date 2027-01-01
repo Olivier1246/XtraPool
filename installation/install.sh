@@ -15,7 +15,8 @@
 # --canary-upstream was given (likewise: installation/canary/), Shear where --shear-upstream
 # was given (likewise: installation/shear/), Nostra where --nostra-upstream was given
 # (likewise: installation/nostra/), Covenant Standard where --covenant-upstream was given
-# (likewise: installation/covenant/).
+# (likewise: installation/covenant/), Internet Money where --imoney-upstream was given
+# (likewise: installation/imoney/).
 #
 # Usage (as root, from a copy of the repository):
 #   sudo installation/install.sh --host pool.lan --self-signed --admin-allow 192.168.1.0/24
@@ -67,6 +68,10 @@ COVENANT_UPSTREAM=""
 COVENANT_STATS_PORT=""
 COVENANT_MAX_PER_ADDRESS=""
 NO_COVENANT=0
+IMONEY_UPSTREAM=""
+IMONEY_STATS_PORT=""
+IMONEY_MAX_PER_ADDRESS=""
+NO_IMONEY=0
 # XtraPool's own copy of the NINJAK1DD fork: its "xtrapool" branch starts from the fork's
 # v0.4.0-rc.3 and carries the pool's additions (hash algorithms). Each version is a branch
 # named xtrapool-N that is never moved once published.
@@ -188,6 +193,23 @@ Usage: install.sh --host NAME [options]     first installation
                        (default 64: one per mining computer)
   --no-covenant        Close the CVN miners' ports, remove the relays and forget
                        --covenant-upstream. The firewall rule is left to remove by hand
+  --imoney-upstream IP
+                       Open the Internet Money (IMN) miners' ports on this machine (PPLNS
+                       and solo: the pool's own port numbers, 3351 and 3352 unless changed
+                       there) and list the coin on the website. IP is the machine that runs
+                       the IMN node, the project's pool (imoney-stratum) and the figures
+                       for the site, xtrapool-imoney-front
+                       (installation/imoney/install-pool.sh), reached through the tunnel.
+                       The miners' ports are served by xtrapool-relay, not by nginx.
+                       Kept in /etc/xtrapool/imoney.env: later runs need no option
+  --imoney-stats-port PORT
+                       Port of the read-only figures on that machine (default 8662)
+  --imoney-max-per-address N
+                       Connections one miner address may hold open at the same time
+                       (default 64: one per graphics card, the project's miner drives one
+                       card per process)
+  --no-imoney          Close the IMN miners' ports, remove the relays and forget
+                       --imoney-upstream. The firewall rule is left to remove by hand
   -h, --help           This help
 
 The administrator password is asked on the terminal (12 characters minimum), or read
@@ -235,6 +257,10 @@ while [ $# -gt 0 ]; do
         --covenant-stats-port) COVENANT_STATS_PORT="${2:-}"; shift 2 ;;
         --covenant-max-per-address) COVENANT_MAX_PER_ADDRESS="${2:-}"; shift 2 ;;
         --no-covenant)  NO_COVENANT=1; shift ;;
+        --imoney-upstream) IMONEY_UPSTREAM="${2:-}"; shift 2 ;;
+        --imoney-stats-port) IMONEY_STATS_PORT="${2:-}"; shift 2 ;;
+        --imoney-max-per-address) IMONEY_MAX_PER_ADDRESS="${2:-}"; shift 2 ;;
+        --no-imoney)    NO_IMONEY=1; shift ;;
         -h|--help)      usage; exit 0 ;;
         *)              usage >&2; die "option inconnue : $1" ;;
     esac
@@ -315,6 +341,18 @@ if [ -n "$COVENANT_STATS_PORT" ]; then
 fi
 if [ -n "$COVENANT_MAX_PER_ADDRESS" ]; then
     [[ "$COVENANT_MAX_PER_ADDRESS" =~ ^[0-9]{1,4}$ ]] && [ "$COVENANT_MAX_PER_ADDRESS" -ge 1 ] || die "--covenant-max-per-address : un nombre de 1 à 9999."
+fi
+if [ -n "$IMONEY_UPSTREAM" ]; then
+    [ "$NO_IMONEY" -eq 0 ] || die "--imoney-upstream et --no-imoney ne vont pas ensemble."
+    [[ "$IMONEY_UPSTREAM" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "--imoney-upstream : une adresse IPv4, sans port, par exemple 192.168.0.52."
+    case "$IMONEY_UPSTREAM" in 127.*|0.*) die "--imoney-upstream : l'adresse de la machine de la pool sur le réseau local, pas $IMONEY_UPSTREAM." ;; esac
+fi
+if [ -n "$IMONEY_STATS_PORT" ]; then
+    [[ "$IMONEY_STATS_PORT" =~ ^[0-9]{4,5}$ ]] && [ "$IMONEY_STATS_PORT" -ge 1024 ] && [ "$IMONEY_STATS_PORT" -le 65535 ] \
+        || die "--imoney-stats-port : un numéro de port entre 1024 et 65535."
+fi
+if [ -n "$IMONEY_MAX_PER_ADDRESS" ]; then
+    [[ "$IMONEY_MAX_PER_ADDRESS" =~ ^[0-9]{1,4}$ ]] && [ "$IMONEY_MAX_PER_ADDRESS" -ge 1 ] || die "--imoney-max-per-address : un nombre de 1 à 9999."
 fi
 if [ -n "$FIZZY_PORT" ]; then
     [[ "$FIZZY_PORT" =~ ^[0-9]{4,5}$ ]] && [ "$FIZZY_PORT" -ge 1024 ] && [ "$FIZZY_PORT" -le 65535 ] \
@@ -1314,12 +1352,43 @@ else
         WANT_COVENANT=1
     fi
 fi
+# Internet Money (IMN), served by the project's own pool on a machine of the local
+# network (installation/imoney/): nothing is done for it unless --imoney-upstream was given, now or
+# at an earlier run.
+IMONEY_ENV=/etc/xtrapool/imoney.env
+IMONEY_SITE="$LOCATIONS/imoney.conf"
+IMONEY_UNIT=/etc/systemd/system/xtrapool-relay-imoney.service
+IMONEY_KEPT_PORT=""
+IMONEY_KEPT_SOLO=""
+IMONEY_SOLO=0
+WANT_IMONEY=0
+IMONEY_NO_SITE=0       # set where nginx cannot take the relays of the site: the miners are served all the same
+if [ "$NO_IMONEY" -eq 1 ]; then
+    rm -f "$IMONEY_ENV"
+    info "Internet Money : non servie (--no-imoney)"
+else
+    if [ -r "$IMONEY_ENV" ]; then
+        [ -n "$IMONEY_UPSTREAM" ] || IMONEY_UPSTREAM="$(sed -n 's/^IMONEY_UPSTREAM=\([0-9.]\{7,15\}\)[[:space:]]*$/\1/p' "$IMONEY_ENV" | tail -n 1)"
+        [ -n "$IMONEY_STATS_PORT" ] || IMONEY_STATS_PORT="$(sed -n 's/^IMONEY_STATS_PORT=\([0-9]\{4,5\}\)[[:space:]]*$/\1/p' "$IMONEY_ENV" | tail -n 1)"
+        [ -n "$IMONEY_MAX_PER_ADDRESS" ] || IMONEY_MAX_PER_ADDRESS="$(sed -n 's/^IMONEY_MAX_PER_ADDRESS=\([0-9]\{1,4\}\)[[:space:]]*$/\1/p' "$IMONEY_ENV" | tail -n 1)"
+        # What the pool said at the last run that reached it.
+        IMONEY_KEPT_PORT="$(sed -n 's/^IMONEY_PORT=\([0-9]\{4,5\}\)[[:space:]]*$/\1/p' "$IMONEY_ENV" | tail -n 1)"
+        IMONEY_KEPT_SOLO="$(sed -n 's/^IMONEY_SOLO_PORT=\([0-9]\{1,5\}\)[[:space:]]*$/\1/p' "$IMONEY_ENV" | tail -n 1)"
+    fi
+    [ -n "$IMONEY_STATS_PORT" ] || IMONEY_STATS_PORT=8662
+    [ -n "$IMONEY_MAX_PER_ADDRESS" ] || IMONEY_MAX_PER_ADDRESS=64
+    if [ -z "$IMONEY_UPSTREAM" ]; then
+        info "Internet Money : --imoney-upstream jamais donné sur cette machine ; rien à faire"
+    else
+        WANT_IMONEY=1
+    fi
+fi
 
 # The one line that makes xtrapool.conf read the files of $LOCATIONS. A configuration
 # written before this version does not have it: it is added once, the previous file is
 # kept beside it, and put back if nginx refuses the result.
 WANT_API=$((1 - NO_PUBLIC_API))
-if { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_SHEAR" -eq 1 ] || [ "$WANT_NOSTRA" -eq 1 ] || [ "$WANT_COVENANT" -eq 1 ] || [ "$WANT_API" -eq 1 ]; } && ! grep -qF "$INCLUDE_LINE" "$SITE"; then
+if { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_SHEAR" -eq 1 ] || [ "$WANT_NOSTRA" -eq 1 ] || [ "$WANT_COVENANT" -eq 1 ] || [ "$WANT_IMONEY" -eq 1 ] || [ "$WANT_API" -eq 1 ]; } && ! grep -qF "$INCLUDE_LINE" "$SITE"; then
     cp -p "$SITE" "$SITE.before-lataris"
     if XP_INCLUDE="$INCLUDE_LINE" python3 - "$SITE" <<'PY'
 import os, sys
@@ -1346,6 +1415,7 @@ PY
             SHEAR_NO_SITE=1
             NOSTRA_NO_SITE=1
             COVENANT_NO_SITE=1
+            IMONEY_NO_SITE=1
             WANT_API=0
         fi
     else
@@ -1357,11 +1427,12 @@ PY
         SHEAR_NO_SITE=1
         NOSTRA_NO_SITE=1
         COVENANT_NO_SITE=1
+        IMONEY_NO_SITE=1
         WANT_API=0
     fi
 fi
 
-if [ ! -s "$PUBLIC_HEADERS" ] && { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_SHEAR" -eq 1 ] || [ "$WANT_NOSTRA" -eq 1 ] || [ "$WANT_COVENANT" -eq 1 ] || [ "$WANT_API" -eq 1 ]; }; then
+if [ ! -s "$PUBLIC_HEADERS" ] && { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" -eq 1 ] || [ "$WANT_CANARY" -eq 1 ] || [ "$WANT_SHEAR" -eq 1 ] || [ "$WANT_NOSTRA" -eq 1 ] || [ "$WANT_COVENANT" -eq 1 ] || [ "$WANT_IMONEY" -eq 1 ] || [ "$WANT_API" -eq 1 ]; }; then
     info "ATTENTION : $PUBLIC_HEADERS absent ; Lataris et FIZZY non affichées, API publique non servie."
     WANT_LATARIS=0
     WANT_FIZZY=0
@@ -1369,6 +1440,7 @@ if [ ! -s "$PUBLIC_HEADERS" ] && { [ "$WANT_LATARIS" -eq 1 ] || [ "$WANT_FIZZY" 
     SHEAR_NO_SITE=1
     NOSTRA_NO_SITE=1
     COVENANT_NO_SITE=1
+    IMONEY_NO_SITE=1
     WANT_API=0
 fi
 if [ "$WANT_LATARIS" -eq 1 ]; then
@@ -2606,6 +2678,245 @@ else
     [ "$NO_COVENANT" -eq 0 ] || info "Covenant Standard : la règle du pare-feu, s'il y en a une, reste à retirer (ufw status numbered, puis ufw delete NUMÉRO)"
 fi
 
+# Internet Money (IMN): the miners' ports (xtrapool-relay), the relays of the site, the
+# entry of the website. The pool is the Internet Money project's own (imoney-stratum); the
+# figures come from xtrapool-imoney-front beside it, which says which ports the pool serves
+# (read-only, through the tunnel): nothing of that is typed twice. Without an answer, the
+# ports of the last run that got one are kept; with none, nothing is served. The pool is
+# asked for no PROXY line: the limits per miner address are those of xtrapool-relay, on this
+# machine (all miners reach the pool from one address, the gateway's).
+IMONEY_RELAY_BIN=/usr/local/bin/xtrapool-relay
+imoney_list() {   # $1: PPLNS port, $2: solo port (0: mode not offered), $3: network the pool is on; leaves the entry for external.json
+    XP_PORT="$1" XP_SOLO="$2" XP_NETWORK="$3" python3 - "$EXT_PARTS/7-imoney.json" <<'PY'
+import json, os, sys
+pool = {
+    "id": "imoney", "kind": "imoney-pool", "label": "Internet Money", "symbol": "IMN",
+    "algorithm": "Hallmark (FishHash)",
+    # The front's own document (the pool's figures inside it), and one miner address.
+    "stats": "/imoney/stats", "miner": "/imoney/miner/",
+    # The miners' ports on this machine: the pool's own numbers.
+    "port": int(os.environ["XP_PORT"]), "pplnsPort": int(os.environ["XP_PORT"]), "soloPort": int(os.environ["XP_SOLO"]),
+    # IMN aims at one block every 5 seconds.
+    "blockSeconds": 5,
+    # The project's releases: its miner for graphics cards, imoney-gpu-miner, is there.
+    "minerUrl": "https://gitlab.com/internet-money-network/imoney/-/releases",
+    "projectUrl": "https://internetmoneynetwork.org/",
+}
+network = os.environ["XP_NETWORK"]
+if network and network != "-":
+    pool["network"] = network
+with open(sys.argv[1], "w") as out:
+    json.dump(pool, out)
+PY
+}
+imoney_off() {       # the miners' port closes, the relay of the site goes
+    if [ "$HAVE_SYSTEMD" -eq 1 ] && [ -e "$IMONEY_UNIT" ]; then
+        systemctl disable --now --quiet xtrapool-relay-imoney 2>/dev/null || true
+    fi
+    for file in "$IMONEY_UNIT" "$IMONEY_SITE"; do
+        if [ -e "$file" ]; then rm -f "$file"; info "Internet Money : retiré $file"; fi
+    done
+    [ "$HAVE_SYSTEMD" -eq 0 ] || systemctl daemon-reload
+}
+if [ "$WANT_IMONEY" -eq 1 ]; then
+    say "Internet Money (pool sur $IMONEY_UPSTREAM)"
+    IMONEY_ANSWER="$(curl -s -m 5 "http://$IMONEY_UPSTREAM:$IMONEY_STATS_PORT/pool/stats" 2>/dev/null || true)"
+    IMONEY_SAID="$(printf '%s' "$IMONEY_ANSWER" | python3 -c '
+import json, sys
+try:
+    s = json.load(sys.stdin)
+    assert s["pool"] == "xtrapool-imoney-front"
+    port = s["modes"]["pplns"]["port"]
+    assert isinstance(port, int) and 1024 <= port <= 65535
+    solo = (s["modes"].get("solo") or {}).get("port", 0)
+    assert isinstance(solo, int) and (solo == 0 or 1024 <= solo <= 65535) and solo != port
+    assert s["proxy_protocol"] is False
+    fee = s["fee_percent"]
+    assert isinstance(fee, (int, float)) and not isinstance(fee, bool) and 0 <= fee <= 5
+    version = s["version"]
+    assert isinstance(version, str) and version.replace(".", "").isalnum() and len(version) <= 16
+    network = s["network"]
+    assert isinstance(network, str) and network.replace("_", "").isalnum() and 1 <= len(network) <= 24
+    print(port, solo, fee, network, version, 1 if s["payouts"] is True else 0)
+except Exception:
+    pass
+' 2>/dev/null || true)"
+    IMONEY_NOTE=""
+    if [ -n "$IMONEY_SAID" ]; then
+        read -r IMONEY_PORT IMONEY_SOLO IMONEY_FEE IMONEY_NETWORK IMONEY_VERSION IMONEY_PAYS <<< "$IMONEY_SAID"
+        info "Internet Money : la machine $IMONEY_UPSTREAM répond (xtrapool-imoney-front $IMONEY_VERSION, réseau $IMONEY_NETWORK) : PPLNS $IMONEY_PORT, solo $IMONEY_SOLO (0 = fermé), frais $IMONEY_FEE %"
+        [ "$IMONEY_PAYS" -eq 1 ] || info "ATTENTION : Internet Money : les paiements ne sont pas en route là-bas ; les soldes sont comptés et attendent."
+        case "$IMONEY_NETWORK" in
+            *testnet*|devnet) info "ATTENTION : Internet Money : cette pool est sur un réseau d'essai ($IMONEY_NETWORK) : ses pièces n'ont aucune valeur. Le site le dit." ;;
+        esac
+    elif [ -n "$IMONEY_KEPT_PORT" ]; then
+        IMONEY_PORT="$IMONEY_KEPT_PORT"
+        IMONEY_SOLO="${IMONEY_KEPT_SOLO:-0}"
+        IMONEY_NOTE="unreachable"
+        info "ATTENTION : Internet Money : la pool $IMONEY_UPSTREAM:$IMONEY_STATS_PORT ne répond pas depuis cette machine ;"
+        info "            les ports du dernier passage sont gardés (PPLNS $IMONEY_PORT, solo $IMONEY_SOLO)."
+    else
+        WANT_IMONEY=0
+        info "ATTENTION : Internet Money : la pool $IMONEY_UPSTREAM:$IMONEY_STATS_PORT ne répond pas depuis cette machine ; rien n'est servi."
+        info "            Vérifier les couples « $IMONEY_UPSTREAM . PORT » dans la liste de la passerelle (ports des"
+        info "            mineurs et $IMONEY_STATS_PORT), le pare-feu de la machine de la pool, et le service imoney-front ;"
+        info "            puis relancer ce script (l'adresse est notée : plus besoin de l'option)."
+        install -d -m 0755 -o root -g root /etc/xtrapool
+        printf '# Written by install.sh (--imoney-upstream). No secret here.\nIMONEY_UPSTREAM=%s\nIMONEY_STATS_PORT=%s\nIMONEY_MAX_PER_ADDRESS=%s\n' \
+            "$IMONEY_UPSTREAM" "$IMONEY_STATS_PORT" "$IMONEY_MAX_PER_ADDRESS" > "$IMONEY_ENV"
+        chmod 0644 "$IMONEY_ENV"
+    fi
+fi
+if [ "$WANT_IMONEY" -eq 1 ]; then
+    # First time on this machine: a miners' port already taken by another program than the
+    # relay, and nothing is done. Later runs leave that to the service, whose journal says it.
+    IMONEY_TAKEN=""
+    for port in "$IMONEY_PORT" "$IMONEY_SOLO"; do
+        [ "$port" != 0 ] || continue
+        # A solo port added later there is looked at even where the relay is already installed.
+        if { [ ! -e "$IMONEY_UNIT" ] || [ "$port" != "$IMONEY_KEPT_PORT" ]; } && command -v ss >/dev/null \
+            && [ -n "$(ss -H -ltnp "sport = :$port" 2>/dev/null | grep -v '"xtrapool-relay"')" ]; then IMONEY_TAKEN="$port"; fi
+    done
+    if [ -n "$IMONEY_TAKEN" ]; then
+        WANT_IMONEY=0
+        info "ATTENTION : Internet Money : port $IMONEY_TAKEN déjà utilisé sur cette machine par un autre programme (ss -ltnp) ; rien n'est fait."
+        info "            Changer le port de la pool (install-pool.sh --pplns-port, --solo-port), puis relancer ce script."
+    elif ! command -v cargo >/dev/null; then
+        WANT_IMONEY=0
+        info "ATTENTION : Internet Money : cargo absent (installation faite avec --binary) : xtrapool-relay ne peut pas être compilé ; rien n'est servi."
+    elif ! (cd "$REPO/xtrapool-relay" && cargo build --release --locked --quiet); then
+        WANT_IMONEY=0
+        info "ATTENTION : Internet Money : compilation de xtrapool-relay en échec ; rien n'est servi."
+    fi
+fi
+if [ "$WANT_IMONEY" -eq 1 ]; then
+    if cmp -s "$REPO/xtrapool-relay/target/release/xtrapool-relay" "$IMONEY_RELAY_BIN"; then
+        info "Internet Money : déjà à jour : $IMONEY_RELAY_BIN"
+    else
+        install -m 0755 -o root -g root "$REPO/xtrapool-relay/target/release/xtrapool-relay" "$IMONEY_RELAY_BIN.new"
+        mv -f "$IMONEY_RELAY_BIN.new" "$IMONEY_RELAY_BIN"
+        info "Internet Money : installé : $IMONEY_RELAY_BIN"
+    fi
+    id xtrapool-relay >/dev/null 2>&1 || { useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin xtrapool-relay; info "compte xtrapool-relay créé"; }
+    # One socket serves IPv4 and IPv6 where this machine has IPv6 and lets it (the default).
+    IMONEY_LISTEN="0.0.0.0"
+    if [ -s /proc/net/if_inet6 ] && [ "$(cat /proc/sys/net/ipv6/bindv6only 2>/dev/null || echo 1)" = 0 ]; then IMONEY_LISTEN="[::]"; fi
+    # The project's miner asks for each job on a new connection (one a minute at least, one
+    # more at each new block), and closes the one before once it has it: the count of new
+    # connections a minute follows the count of connections held.
+    IMONEY_NEW_PER_MINUTE=$((IMONEY_MAX_PER_ADDRESS * 4))
+    [ "$IMONEY_NEW_PER_MINUTE" -ge 120 ] || IMONEY_NEW_PER_MINUTE=120
+    IMONEY_ROUTES="--route $IMONEY_LISTEN:$IMONEY_PORT=$IMONEY_UPSTREAM:$IMONEY_PORT"
+    [ "$IMONEY_SOLO" = 0 ] || IMONEY_ROUTES="$IMONEY_ROUTES --route $IMONEY_LISTEN:$IMONEY_SOLO=$IMONEY_UPSTREAM:$IMONEY_SOLO"
+    IMONEY_OPTIONS="$IMONEY_ROUTES --max-per-address $IMONEY_MAX_PER_ADDRESS --new-per-minute $IMONEY_NEW_PER_MINUTE"
+    # shellcheck disable=SC2086
+    "$IMONEY_RELAY_BIN" --check $IMONEY_OPTIONS >/dev/null || die "Internet Money : options du relais refusées par xtrapool-relay : $IMONEY_OPTIONS"
+    install -d -m 0755 -o root -g root /etc/xtrapool
+    {
+        printf '# Written by install.sh (--imoney-upstream, --imoney-stats-port, --imoney-max-per-address). No secret here.\n'
+        printf 'IMONEY_UPSTREAM=%s\nIMONEY_STATS_PORT=%s\nIMONEY_MAX_PER_ADDRESS=%s\n' "$IMONEY_UPSTREAM" "$IMONEY_STATS_PORT" "$IMONEY_MAX_PER_ADDRESS"
+        printf '# What the pool itself said at the last run that reached it: the ports of its miners (solo: 0 = not offered).\n'
+        printf 'IMONEY_PORT=%s\nIMONEY_SOLO_PORT=%s\n' "$IMONEY_PORT" "$IMONEY_SOLO"
+        printf '# Read by xtrapool-relay-imoney.service.\n'
+        printf 'IMONEY_RELAY_OPTIONS="%s"\n' "$IMONEY_OPTIONS"
+    } > "$IMONEY_ENV.tmp"
+    chmod 0644 "$IMONEY_ENV.tmp"; mv -f "$IMONEY_ENV.tmp" "$IMONEY_ENV"
+    install -m 0644 -o root -g root "$HERE/systemd/xtrapool-relay-imoney.service" "$IMONEY_UNIT"
+    if [ "$HAVE_SYSTEMD" -eq 1 ]; then
+        systemctl daemon-reload
+        systemctl enable --quiet xtrapool-relay-imoney
+        systemctl restart xtrapool-relay-imoney || true
+        sleep 1
+        if systemctl is-active --quiet xtrapool-relay-imoney; then
+            info "Internet Money : service xtrapool-relay-imoney démarré : port $IMONEY_PORT$([ "$IMONEY_SOLO" = 0 ] || printf ' et %s' "$IMONEY_SOLO") relayé vers $IMONEY_UPSTREAM, $IMONEY_MAX_PER_ADDRESS connexions au plus par adresse"
+        else
+            info "ATTENTION : Internet Money : le service xtrapool-relay-imoney ne démarre pas. Dernières lignes de son journal :"
+            journalctl -u xtrapool-relay-imoney -n 10 --no-pager 2>&1 | sed 's/^/      /'
+        fi
+    else
+        info "Internet Money : systemd inactif : relais des mineurs non démarré ($IMONEY_UNIT)"
+    fi
+
+    # The relay of the site, kept only if nginx accepts it.
+    install -d -m 0755 -o root -g root "$LOCATIONS"
+    if [ "$IMONEY_NO_SITE" -eq 1 ]; then
+        rm -f "$IMONEY_SITE"
+        info "ATTENTION : Internet Money : les mineurs sont servis, mais le site n'affiche pas Internet Money (voir plus haut, nginx)."
+    else
+    [ ! -e "$IMONEY_SITE" ] || cp -p "$IMONEY_SITE" "$IMONEY_SITE.previous~"
+    XP_UPSTREAM="$IMONEY_UPSTREAM:$IMONEY_STATS_PORT" python3 - "$HERE/nginx/locations/imoney.conf" "$IMONEY_SITE" <<'PY'
+import os, sys
+site = open(sys.argv[1]).read()
+assert site.count("http://192.0.2.1:8662") == 2, "upstream lines of locations/imoney.conf"
+with open(sys.argv[2], "w") as out:
+    out.write(site.replace("http://192.0.2.1:8662", "http://%s" % os.environ["XP_UPSTREAM"]))
+os.chmod(sys.argv[2], 0o644)
+PY
+    if nginx -t 2>/tmp/xtrapool-nginx-test.log; then
+        rm -f "$IMONEY_SITE.previous~"
+        imoney_list "$IMONEY_PORT" "$IMONEY_SOLO" "${IMONEY_NETWORK:--}"
+        info "Internet Money : affichée sur le site (/imoney/stats, /imoney/miner/ADRESSE)"
+    else
+        cat /tmp/xtrapool-nginx-test.log >&2
+        fizzy_restore "$IMONEY_SITE"
+        if [ -e "$IMONEY_SITE" ]; then
+            imoney_list "$IMONEY_PORT" "$IMONEY_SOLO" "${IMONEY_NETWORK:--}"
+            info "ATTENTION : nginx refuse le nouveau relais du site pour Internet Money ; celui d'avant est remis."
+        else
+            info "ATTENTION : nginx refuse le relais du site pour Internet Money ; il est retiré. Les mineurs sont servis, le site n'affiche pas Internet Money."
+        fi
+    fi
+    fi
+    # The firewall of this machine refuses what is not opened. Opening a TCP port changes
+    # nothing for the other services; an existing rule is left as it is.
+    for port in "$IMONEY_PORT" "$IMONEY_SOLO"; do
+        [ "$port" != 0 ] || continue
+        if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+            if ufw allow "$port/tcp" comment 'XtraPool Internet Money' >/dev/null 2>&1; then
+                info "Internet Money : port $port/tcp ouvert dans ufw"
+            else
+                info "ATTENTION : ufw a refusé la règle ; à passer à la main : ufw allow $port/tcp comment 'XtraPool Internet Money'"
+            fi
+        else
+            info "Internet Money : ufw absent ou inactif ; si un autre pare-feu protège cette machine, y ouvrir le port $port (tcp)"
+        fi
+    done
+    # One miner's first line, through the relay of this machine, the tunnel and the gateway,
+    # to the pool: the whole path a miner takes from here on. It only subscribes, without
+    # an address: the pool answers with its network, and counts nothing.
+    for port in "$IMONEY_PORT" "$IMONEY_SOLO"; do
+        [ "$port" != 0 ] && [ "$IMONEY_NOTE" != unreachable ] || continue
+        if command -v ss >/dev/null && [ -z "$(ss -H -ltn "sport = :$port" 2>/dev/null)" ]; then
+            [ "$HAVE_SYSTEMD" -eq 0 ] || info "ATTENTION : Internet Money : port $port : rien n'écoute sur cette machine ; mineurs non servis."
+        else
+            IMONEY_FIRST="$(python3 - "$port" <<'PY' 2>/dev/null || true
+import socket, sys
+with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5) as s:
+    s.settimeout(8)
+    s.sendall(b'{"id":1,"method":"mining.subscribe","params":["xtrapool-check"]}\n')
+    answer = b""
+    while b"\n" not in answer and len(answer) < 65536:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        answer += chunk
+line = answer.split(b"\n")[0]
+print("pool" if b"mining.notify" in line and b"genesis_hash" in line else "other" if line else "")
+PY
+)"
+            case "$IMONEY_FIRST" in
+                pool)  info "Internet Money : port $port : la pool répond à un mineur par le relais" ;;
+                other) info "ATTENTION : Internet Money : port $port : réponse inattendue de la pool par le relais (là-bas : imnctl log pool 30)." ;;
+                *)     info "ATTENTION : Internet Money : port $port : pas de réponse de la pool par le relais (journalctl -u xtrapool-relay-imoney)."
+                       info "            Vérifier le couple « $IMONEY_UPSTREAM . $port » dans la liste de la passerelle." ;;
+            esac
+        fi
+    done
+else
+    imoney_off
+    [ "$NO_IMONEY" -eq 0 ] || info "Internet Money : la règle du pare-feu, s'il y en a une, reste à retirer (ufw status numbered, puis ufw delete NUMÉRO)"
+fi
+
 # One list for the website, from the pools that ended up served; empty where there is none.
 python3 - /var/www/xtrapool/external.json "$EXT_PARTS" <<'PY'
 import json, os, sys
@@ -2647,6 +2958,7 @@ XP_CANARY="$([ "$WANT_CANARY" -eq 1 ] && [ -e "$CANARY_SITE" ] && echo "$CANARY_
 XP_SHEAR="$([ "$WANT_SHEAR" -eq 1 ] && [ -e "$SHEAR_SITE" ] && echo "$SHEAR_UPSTREAM:$SHEAR_STATS_PORT" || true)" \
 XP_NOSTRA="$([ "$WANT_NOSTRA" -eq 1 ] && [ -e "$NOSTRA_SITE" ] && echo "$NOSTRA_UPSTREAM:$NOSTRA_STATS_PORT" || true)" \
 XP_COVENANT="$([ "$WANT_COVENANT" -eq 1 ] && [ -e "$COVENANT_SITE" ] && echo "$COVENANT_UPSTREAM:$COVENANT_STATS_PORT" || true)" \
+XP_IMONEY="$([ "$WANT_IMONEY" -eq 1 ] && [ -e "$IMONEY_SITE" ] && echo "$IMONEY_UPSTREAM:$IMONEY_STATS_PORT" || true)" \
 python3 - "$API_SETTINGS" <<'PY'
 import json, os, sys
 sources = {}
@@ -2654,6 +2966,9 @@ ltr, fizzy, canary = os.environ["XP_LTR_STATS"], os.environ["XP_FIZZY"], os.envi
 shear, nostra, covenant = os.environ["XP_SHEAR"], os.environ["XP_NOSTRA"], os.environ["XP_COVENANT"]
 if covenant:
     sources["/covenant/stats"] = {"url": "http://%s/pool/stats" % covenant}
+imoney = os.environ["XP_IMONEY"]
+if imoney:
+    sources["/imoney/stats"] = {"url": "http://%s/pool/stats" % imoney}
 if nostra:
     sources["/nostra/stats"] = {"url": "http://%s/pool/stats" % nostra}
 if canary:
