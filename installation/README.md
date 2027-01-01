@@ -286,6 +286,21 @@ Pas de ligne PROXY demandée à la pool : les limites par adresse sont celles de
 
 Essais (laboratoire, `outils-labo/covenant_lab_up.sh` et `api_install_part.sh --covenant-upstream`, chaîne privée) : voir `Installer_pool_CovenantStandard.md`, « Essayé, non essayé ».
 
+### Internet Money (IMN) : relais des mineurs et affichage sur le site (01/01/2027)
+
+Internet Money est servie par la pool du projet lui-même, `imoney-stratum --pool`, qui tourne à côté du nœud sur une machine du réseau local (`imoney/`). À côté d'elle, `xtrapool-imoney-front` (Python, lecture seule) publie ses chiffres dans la forme que le site lit déjà pour Canary et Covenant Standard. La clé de la pool n'est jamais sur ce serveur. Procédure complète : `Installer_InternetMoney.md`.
+
+| Option de `install.sh` | Effet |
+| --- | --- |
+| `--imoney-upstream IP` (la machine de la pool), une fois | Lit `http://IP:8662/pool/stats` par le tunnel (réseau, ports des mineurs, frais) ; installe `xtrapool-relay` pour ces ports (`xtrapool-relay-imoney.service`), ouvre les ports dans `ufw`, pose les relais `/imoney/stats` et `/imoney/miner/`, inscrit la monnaie dans `external.json` et dans les sources de l'API publique. Noté dans `/etc/xtrapool/imoney.env` |
+| `--imoney-stats-port PORT`, `--imoney-max-per-address N` | Port des chiffres (8662) ; connexions par adresse de mineur (64) |
+| `--no-imoney` | Arrête et retire le service, le relais du site, `imoney.env` et l'entrée de `external.json`. Les règles `ufw` restent à retirer à la main |
+| Jamais d'option `--imoney-upstream` sur la machine | Rien |
+
+Ports par défaut : 3351 (PPLNS), 3352 (solo, même programme sans `--pool` : chaque mineur mine vers sa propre adresse, sans frais et sans chiffres), 8662 (chiffres).
+
+Essais (laboratoire, `outils-labo/imoney_lab_up.sh` et `api_install_part.sh --imoney-upstream`, chaîne privée, version 1.0.0 du projet) : voir `Installer_InternetMoney.md`.
+
 ### Shear : relais des mineurs (xtrapool-relay) et affichage sur le site (26/12/2026)
 
 Shear est servie par le serveur de pool du projet Shear lui-même, qui tourne avec son nœud sur une machine du réseau local (`Installer_Shear.md`). Cette pool ne détient aucun fonds et ne paie personne : la chaîne répartit chaque bloc entre les parts récentes de tout le réseau, et chaque mineur réclame avec son propre portefeuille. Un seul port de mineurs, tenu ici par `xtrapool-relay`.
@@ -711,6 +726,10 @@ La configuration nginx traite ce point : une seule copie de `/api/pools` pour to
 | `nginx/locations/shear.conf` | Relais de `/shear/stats` et `/shear/miner/` ; posé seulement avec `--shear-upstream` |
 | `nginx/locations/covenant.conf` | Relais de `/covenant/stats` et `/covenant/miner/` ; posé seulement avec `--covenant-upstream` |
 | `systemd/xtrapool-relay-covenant.service` | Unité du relais des mineurs Covenant Standard (`../xtrapool-relay/`) |
+| `nginx/locations/imoney.conf` | Relais de `/imoney/stats` et `/imoney/miner/` ; posé seulement avec `--imoney-upstream` |
+| `systemd/xtrapool-relay-imoney.service` | Unité du relais des mineurs Internet Money (`../xtrapool-relay/`) |
+| `imoney/install-node.sh`, `imoney/install-pool.sh`, `imoney/front/`, `imoney/labo/` | Pour la machine du nœud Internet Money, pas pour ce serveur (`Installer_InternetMoney.md`). `install-pool.sh` est assemblé par `imoney/labo/pack.sh` |
+| `../outils-labo/imoney_lab_up.sh`, `../outils-labo/ui_imoney_check.py` | Laboratoire Internet Money côté serveur, et ses pages du site dans Chrome |
 | `covenant/linux/`, `covenant/pool/`, `covenant/pack-pool.sh`, `covenant/windows/` | Pour la machine du nœud CVN et pour le PC du mineur, pas pour ce serveur : `Installer_pool_CovenantStandard.md`. `pool/` est le code de `xtrapool-covenant` ; `pack-pool.sh` le recopie à la fin de `linux/install-pool.sh`, à relancer après tout changement sous `pool/` |
 | `../outils-labo/covenant_lab_up.sh`, `../outils-labo/ui_covenant_check.py` | Laboratoire Covenant Standard côté serveur, et ses pages du site dans Chrome |
 | `systemd/xtrapool-relay-shear.service` | Unité du relais des mineurs Shear (`../xtrapool-relay/`) |

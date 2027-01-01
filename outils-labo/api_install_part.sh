@@ -10,6 +10,7 @@
 #                             [--shear-upstream IP] [--no-shear]
 #                             [--nostra-upstream IP] [--no-nostra]
 #                             [--covenant-upstream IP] [--no-covenant]
+#                             [--imoney-upstream IP] [--no-imoney]
 # xtrapool.conf must be in place. Without systemd, as on the lab, the service is started
 # here once its settings are written; nginx is reloaded at the end.
 set -euo pipefail
@@ -22,6 +23,7 @@ CANARY_UPSTREAM=""; CANARY_STATS_PORT=""; CANARY_MAX_PER_ADDRESS=""; NO_CANARY=0
 SHEAR_UPSTREAM=""; SHEAR_STATS_PORT=""; SHEAR_MAX_PER_ADDRESS=""; NO_SHEAR=0
 NOSTRA_UPSTREAM=""; NOSTRA_STATS_PORT=""; NOSTRA_MAX_PER_ADDRESS=""; NO_NOSTRA=0
 COVENANT_UPSTREAM=""; COVENANT_STATS_PORT=""; COVENANT_MAX_PER_ADDRESS=""; NO_COVENANT=0
+IMONEY_UPSTREAM=""; IMONEY_STATS_PORT=""; IMONEY_MAX_PER_ADDRESS=""; NO_IMONEY=0
 # The name of the site, which install.sh has by then: Nostra's miner archive is written for it.
 HOST=pool.lan
 HAVE_SYSTEMD=0; [ -d /run/systemd/system ] && HAVE_SYSTEMD=1
@@ -49,6 +51,10 @@ while [ $# -gt 0 ]; do
         --covenant-stats-port) COVENANT_STATS_PORT="$2"; shift 2 ;;
         --covenant-max-per-address) COVENANT_MAX_PER_ADDRESS="$2"; shift 2 ;;
         --no-covenant)    NO_COVENANT=1; shift ;;
+        --imoney-upstream) IMONEY_UPSTREAM="$2"; shift 2 ;;
+        --imoney-stats-port) IMONEY_STATS_PORT="$2"; shift 2 ;;
+        --imoney-max-per-address) IMONEY_MAX_PER_ADDRESS="$2"; shift 2 ;;
+        --no-imoney)      NO_IMONEY=1; shift ;;
         *) die "option inconnue : $1" ;;
     esac
 done

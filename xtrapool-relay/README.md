@@ -49,3 +49,4 @@ Ce n'est pas le PROXY protocol de nginx (écarté lui aussi) : seulement cette l
 | `../installation/systemd/xtrapool-relay-canary.service` | L'unité, pour Canary |
 | `../installation/systemd/xtrapool-relay-shear.service` | L'unité, pour Shear (26/12/2026) : une route, sans `,proxy`, et `--new-per-minute` relevé (`installation/README.md`, « Shear ») |
 | `../installation/systemd/xtrapool-relay-nostra.service` | L'unité, pour Nostra (28/12/2026) : deux routes, `,proxy` si la pool l'attend. Les mineurs y parlent HTTP et tiennent trois connexions par machine : `--max-per-address` 192 et `--new-per-minute` 384 par défaut (`installation/README.md`, « Nostra »). Le programme n'a pas changé |
+| `../installation/systemd/xtrapool-relay-imoney.service` | L'unité, pour Internet Money (01/01/2027) : deux routes, sans `,proxy` (la pool est le programme du projet) |

@@ -791,6 +791,29 @@ pub fn covenant_entry(ext: &Value, stats: &Value, ctx: &Context) -> Option<Entry
     Some(entry)
 }
 
+/// Internet Money (IMN): the pool is the project's own program (imoney-stratum); its
+/// figures come from xtrapool-imoney-front beside it, which publishes the same document as
+/// xtrapool-canary. Rates are hashes per second; the miner is the project's, for graphics
+/// cards (imoney-gpu-miner). The network rate is the node's own estimate. The solo port is
+/// the same program without its pool accounting: it publishes no figure, so the rate and
+/// the miners are those of the PPLNS port only.
+pub fn imoney_entry(ext: &Value, stats: &Value, ctx: &Context) -> Option<Entry> {
+    let mut entry = two_mode_entry(ext, stats, ctx, None, "stratum", "imoney-gpu-miner")?;
+    let rate = number(stats.get("network_hashrate"));
+    if rate > 0.0 {
+        if let Some(network) = entry.doc.get_mut("network").and_then(Value::as_object_mut) {
+            network.insert("hashrate".into(), num(rate));
+        }
+    }
+    let on = text(stats.get("network"));
+    if on.contains("testnet") || on.contains("devnet") {
+        if let Some(doc) = entry.doc.as_object_mut() {
+            doc.insert("testnet".into(), json!(true));
+        }
+    }
+    Some(entry)
+}
+
 /// One document for a pool program of XtraPool's own with a port per mode. `unit`: the unit
 /// of its rates where they are not hashes per second.
 fn two_mode_entry(
@@ -1502,6 +1525,61 @@ mod tests {
         let doc = covenant_entry(&ext, &main, &ctx(NOW)).unwrap().doc;
         assert!(doc.get("testnet").is_none());
         assert_eq!(doc["network"]["hashrate"], 1_200_000.0 / 45.0);
+    }
+
+    #[test]
+    fn imoney_gets_one_document_two_ports() {
+        let ext = json!({ "id": "imoney", "kind": "imoney-pool", "label": "Internet Money", "symbol": "IMN",
+            "algorithm": "Hallmark (FishHash)", "stats": "/imoney/stats", "miner": "/imoney/miner/", "port": 3351, "pplnsPort": 3351, "soloPort": 3352, "blockSeconds": 5,
+            "minerUrl": "https://gitlab.com/internet-money-network/imoney/-/releases", "network": "mainnet" });
+        // As xtrapool-imoney-front 0.1.0 answers.
+        let stats = json!({ "pool": "xtrapool-imoney-front", "version": "0.1.0", "coin": "IMN", "network": "mainnet",
+            "algorithm": "hallmark", "paused": null, "payouts": true, "proxy_protocol": false, "fee_percent": 1.0,
+            "min_payout": "1.00000000", "confirmations": 30, "block_reward": "4.75000000",
+            "modes": { "pplns": { "port": 3351, "hashrate": 74_000_000.5, "miners": 2, "workers": 2 },
+                       "solo": { "port": 3352, "hashrate": 0, "miners": 0, "workers": 0 } },
+            "solo_figures": false,
+            "network_height": 9000, "network_difficulty": 1_500_000_000.0, "network_hashrate": 300_000_000.0, "node_peers": 6,
+            "blocks": [
+                { "height": 8990, "hash": "aa", "time": NOW - 50, "finder": "", "reward": "4.75000000", "mode": "pplns", "status": "pending", "parts": 0 },
+                { "height": 8000, "hash": "bb", "time": NOW - 5000, "finder": "", "reward": "4.75000000", "mode": "pplns", "status": "confirmed", "parts": 0 }
+            ],
+            "blocks_pending": 1, "blocks_confirmed": 1, "blocks_orphaned": 0, "blocks_found": 2,
+            "owed": "1.5", "pending": "0.00000000", "paid": "3", "payment_fee": "0.00000000",
+            "payout_interval": 0, "payments_to_check": 0, "payments": [], "pool_address": "imn:qpool" });
+        let entry = imoney_entry(&ext, &stats, &ctx(NOW)).unwrap();
+        let doc = &entry.doc;
+        assert_eq!(entry.id, "imn");
+        assert_eq!(doc["coin"], "IMN");
+        assert_eq!(doc["name"], "Internet Money");
+        assert_eq!(doc["algorithm"], "Hallmark (FishHash)");
+        assert!(doc.get("testnet").is_none());
+        assert_eq!(doc["pool"]["hashrate"], 74_000_000.5);
+        assert_eq!(doc["pool"]["miners"], 2);
+        assert_eq!(doc["pool"]["blocks_24h"], 2);
+        assert_eq!(doc["pool"]["fee_percent"], 1.0);
+        assert_eq!(doc["pool"]["payout_scheme"], "PPLNS+SOLO");
+        assert_eq!(doc["network"]["hashrate"], 300_000_000.0);
+        assert_eq!(doc["network"]["height"], 9000);
+        assert_eq!(doc["network"]["block_time"], 5);
+        assert_eq!(doc["network"]["block_reward"], 4.75);
+        assert_eq!(doc["connect"][0]["url"], "xtrapool.net:3351");
+        assert_eq!(doc["connect"][0]["protocol"], "stratum");
+        assert_eq!(doc["connect"][0]["miner"], "imoney-gpu-miner");
+        assert_eq!(doc["connect"][1]["url"], "xtrapool.net:3352");
+        assert_eq!(doc["connect"][1]["payout_scheme"], "SOLO");
+        assert_eq!(
+            doc["miner_url"],
+            "https://xtrapool.net/imoney/miner/{address}"
+        );
+        assert!(!doc.to_string().contains("imn:qpool"));
+
+        let mut test = stats.clone();
+        test["network"] = json!("testnet");
+        assert_eq!(
+            imoney_entry(&ext, &test, &ctx(NOW)).unwrap().doc["testnet"],
+            true
+        );
     }
 
     #[test]

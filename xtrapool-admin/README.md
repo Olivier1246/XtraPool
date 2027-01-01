@@ -1059,3 +1059,14 @@ Covenant Standard (`covenant-pool` dans `external.json`) est lue comme la pool d
 - **Unité** : `xtrapool-relay-covenant.service`.
 
 Essais : tests unitaires seulement (`covenant_is_read_as_its_pool_answers`). La page n'a pas été vue dans un navigateur.
+
+### Internet Money (01/01/2027)
+
+Internet Money (`imoney-pool` dans `external.json`) est la pool du projet (`imoney-stratum`), lue par `xtrapool-imoney-front` : le document a la forme de celui de Canary.
+
+- **Tableau de bord** : « La pool répond », « pool du projet et xtrapool-imoney-front, sur une autre machine », hauteur, mineurs, puissance en H/s.
+- **Page de la pool** : programme, réseau, un mode par port (le solo reste à 0 : il ne publie rien), frais, blocs, adresse de la pool ; paiements : activés tant que la pool répond, paiement minimum, dû, payé. Les frais du réseau des paiements sont payés par la pool.
+- **Où cela se règle** : `installation/imoney/install-pool.sh` sur la machine de la pool ; `installation/install.sh --imoney-upstream` ici.
+- **Unité** : `xtrapool-relay-imoney.service`.
+
+Essais : tests unitaires seulement (`imoney_is_read_as_its_front_answers`). La page n'a pas été vue dans un navigateur.

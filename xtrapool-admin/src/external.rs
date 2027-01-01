@@ -32,6 +32,10 @@ pub enum Kind {
     /// another machine, which publishes the same document as Canary's; its miners' ports
     /// are served here by xtrapool-relay. The coin has no main network yet.
     Covenant,
+    /// Internet Money (IMN): the project's own pool program (imoney-stratum), on another
+    /// machine; xtrapool-imoney-front beside it publishes the same document as Canary's.
+    /// Its miners' ports are served here by xtrapool-relay. The solo port publishes no figure.
+    Imoney,
 }
 
 /// One pool as the installer declared it in `external.json`.
@@ -94,6 +98,7 @@ pub fn pools_from(doc: &Value) -> Vec<Pool> {
             "shear-pool" => Kind::Shear,
             "nostra-pool" => Kind::Nostra,
             "covenant-pool" => Kind::Covenant,
+            "imoney-pool" => Kind::Imoney,
             _ => continue,
         };
         let id = text("id");
@@ -487,7 +492,7 @@ pub fn summary(pool: &Pool, reading: &Reading) -> Summary {
                 due: None,
             }
         }
-        Kind::Canary | Kind::Nostra | Kind::Covenant => {
+        Kind::Canary | Kind::Nostra | Kind::Covenant | Kind::Imoney => {
             let both = |field: &str| -> f64 {
                 ["pplns", "solo"]
                     .iter()
@@ -1006,6 +1011,171 @@ pub fn sections(pool: &Pool, reading: &Reading) -> Vec<Section> {
                 },
             ]
         }
+        Kind::Imoney => {
+            let text =
+                |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or_default().to_string();
+            // Amounts come as decimal text, in the coin.
+            let amount = |key: &str| {
+                format!(
+                    "{} {}",
+                    live::amount_text(text(stats.get(key)).parse::<f64>().unwrap_or(0.0)),
+                    pool.symbol
+                )
+            };
+            let network_name = text(stats.get("network"));
+            let test = network_name.contains("testnet") || network_name.contains("devnet");
+            let mut first = vec![
+                row(
+                    "Programme",
+                    format!(
+                        "imoney-stratum (pool du projet) ; chiffres : xtrapool-imoney-front {}",
+                        text(stats.get("version"))
+                    ),
+                ),
+                Row {
+                    tone: if test { Tone::Warn } else { Tone::Plain },
+                    ..remarked(
+                        "Réseau",
+                        network_name,
+                        if test {
+                            "réseau d'essai : ces pièces n'ont aucune valeur".into()
+                        } else {
+                            String::new()
+                        },
+                    )
+                },
+            ];
+            for (key, name) in [("pplns", "PPLNS"), ("solo", "Solo")] {
+                let mode = at(stats, &["modes", key]);
+                let port = whole(mode.and_then(|m| m.get("port")));
+                if port == 0 {
+                    first.push(row(&format!("Mode {name}"), "fermé".into()));
+                    continue;
+                }
+                first.push(remarked(
+                    &format!("Mode {name}"),
+                    format!(
+                        "port {port} · {}",
+                        live::hashrate_text(number(mode.and_then(|m| m.get("hashrate"))), "H/s")
+                    ),
+                    format!(
+                        "{} mineur(s), {} machine(s)",
+                        count(mode.and_then(|m| m.get("miners"))),
+                        count(mode.and_then(|m| m.get("workers")))
+                    ),
+                ));
+            }
+            first.push(row(
+                "Frais de la pool",
+                percent(number(stats.get("fee_percent"))),
+            ));
+            first.push(row(
+                "Blocs en attente / confirmés / orphelins",
+                format!(
+                    "{} / {} / {}",
+                    count(stats.get("blocks_pending")),
+                    count(stats.get("blocks_confirmed")),
+                    count(stats.get("blocks_orphaned"))
+                ),
+            ));
+            let paused = text(stats.get("paused"));
+            first.push(Row {
+                remark: paused.clone(),
+                ..yes_no(
+                    "Travail donné aux mineurs",
+                    paused.is_empty(),
+                    "oui",
+                    "non : pool en pause",
+                )
+            });
+            first.push(row("Adresse de la pool", text(stats.get("pool_address"))));
+            let network = vec![
+                row("Hauteur", count(stats.get("network_height"))),
+                row(
+                    "Difficulté",
+                    live::count_text(number(stats.get("network_difficulty")) as u64),
+                ),
+                row(
+                    "Puissance du réseau",
+                    live::hashrate_text(number(stats.get("network_hashrate")), "H/s"),
+                ),
+                row("Récompense d'un bloc", amount("block_reward")),
+            ];
+            let on = stats
+                .get("payouts")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let to_check = whole(stats.get("payments_to_check"));
+            let every = whole(stats.get("payout_interval"));
+            let payments = vec![
+                Row {
+                    remark: if on {
+                        String::new()
+                    } else {
+                        "la pool ne répond pas : sur sa machine, imnctl status".into()
+                    },
+                    ..yes_no("Paiements", on, "activés", "suspendus")
+                },
+                row("Paiement minimum", amount("min_payout")),
+                row(
+                    "Passage du payeur",
+                    if every == 0 {
+                        "—".to_string()
+                    } else {
+                        format!(
+                            "toutes les {} minutes",
+                            live::count_text(every.div_ceil(60))
+                        )
+                    },
+                ),
+                remarked(
+                    "Frais du réseau par paiement",
+                    amount("payment_fee"),
+                    "payés par la pool : le programme du projet ne les retient pas aux mineurs"
+                        .into(),
+                ),
+                row(
+                    "Confirmations avant crédit",
+                    count(stats.get("confirmations")),
+                ),
+                row("Dû aux mineurs", amount("owed")),
+                row("Déjà payé", amount("paid")),
+                Row {
+                    tone: if to_check == 0 {
+                        Tone::Plain
+                    } else {
+                        Tone::Bad
+                    },
+                    ..remarked(
+                        "Paiements à vérifier",
+                        to_check.to_string(),
+                        if to_check == 0 {
+                            String::new()
+                        } else {
+                            "réponse du nœud perdue pendant un envoi : voir le journal de la pool (PAYMENT TO CHECK)".into()
+                        },
+                    )
+                },
+            ];
+            vec![
+                Section {
+                    title: "Pool".into(),
+                    rows: first,
+                    note: "La pool est le programme du projet Internet Money (imoney-stratum), à côté de son nœud ; xtrapool-imoney-front en publie les chiffres. Le port solo ne publie aucun chiffre : il reste à 0. Les mineurs utilisent imoney-gpu-miner (cartes graphiques)."
+                        .into(),
+                },
+                Section {
+                    title: "Réseau".into(),
+                    rows: network,
+                    note: String::new(),
+                },
+                Section {
+                    title: "Paiements".into(),
+                    rows: payments,
+                    note: "Lecture seule : ces chiffres sont ceux que la pool publie. Elle paie seule, au-dessus du paiement minimum. Ses frais restent sur son adresse.".into(),
+                },
+            ]
+        }
         Kind::Canary | Kind::Nostra => {
             let nostra = pool.kind == Kind::Nostra;
             let rate = |value: f64| {
@@ -1368,6 +1538,11 @@ pub fn elsewhere(pool: &Pool) -> Vec<(&'static str, &'static str)> {
             ("Relais des mineurs, limite par adresse", "installation/install.sh : --covenant-upstream, --covenant-max-per-address. Son option --no-covenant ferme les ports des mineurs."),
             ("Clé de la pool", "Sur la machine de la pool seulement (/etc/xtrapool-covenant/pool.key) : jamais sur ce serveur."),
         ],
+        Kind::Imoney => vec![
+            ("Frais, paiement minimum, ports, port solo", "Sur la machine de la pool : installation/imoney/install-pool.sh (--fee, --min-payout, --port, --solo-port), puis installation/install.sh sur ce serveur, qui relit les ports."),
+            ("Relais des mineurs, limite par adresse", "installation/install.sh : --imoney-upstream, --imoney-max-per-address. Son option --no-imoney ferme les ports des mineurs."),
+            ("Clé de la pool", "Sur la machine de la pool seulement (/var/lib/imoney-pool/pool-key.hex, non chiffrée) : jamais sur ce serveur. Copie : imnctl backup."),
+        ],
         Kind::Shear => vec![
             ("Frais, étiquette des frais, port", "Sur la machine de la pool : installation/shear/install-pool.sh (--fee, --fee-tag, --port), puis installation/install.sh sur ce serveur, qui relit le port."),
             ("Réclamer les frais", "Sur la machine de la pool : shearctl fees export ; puis, dans le portefeuille Continuum, onglet Flux, « Import mined shares » et « Claim »."),
@@ -1397,6 +1572,10 @@ pub fn place(pool: &Pool) -> (&'static str, &'static str) {
             "Autre machine",
             "nœud, pool et clé de la pool ; ici, le relais des mineurs",
         ),
+        Kind::Imoney => (
+            "Autre machine",
+            "nœud, pool du projet et clé de la pool ; ici, le relais des mineurs",
+        ),
     }
 }
 
@@ -1409,6 +1588,7 @@ pub fn set_by(pool: &Pool) -> &'static str {
         Kind::Shear => "la pool elle-même (install-pool.sh), relue par installation/install.sh : --shear-upstream",
         Kind::Nostra => "la pool elle-même (install-pool.sh), relue par installation/install.sh : --nostra-upstream",
         Kind::Covenant => "la pool elle-même (install-pool.sh), relue par installation/install.sh : --covenant-upstream",
+        Kind::Imoney => "la pool elle-même (install-pool.sh), relue par installation/install.sh : --imoney-upstream",
     }
 }
 
@@ -1431,6 +1611,7 @@ pub fn units(pool: &Pool) -> &'static [&'static str] {
         Kind::Shear => &["xtrapool-relay-shear.service"],
         Kind::Nostra => &["xtrapool-relay-nostra.service"],
         Kind::Covenant => &["xtrapool-relay-covenant.service"],
+        Kind::Imoney => &["xtrapool-relay-imoney.service"],
     }
 }
 
@@ -1818,6 +1999,63 @@ mod tests {
         assert!(value_of(&page, "Paiements", "Gardé par la pool (frais)")
             .value
             .ends_with("CVN"));
+        assert!(!elsewhere(&pools[0]).is_empty());
+    }
+
+    #[test]
+    fn imoney_is_read_as_its_front_answers() {
+        let declared = json!({ "pools": [
+            { "id": "imoney", "kind": "imoney-pool", "label": "Internet Money", "symbol": "IMN",
+              "algorithm": "Hallmark (FishHash)", "stats": "/imoney/stats", "miner": "/imoney/miner/", "port": 3351,
+              "pplnsPort": 3351, "soloPort": 3352, "blockSeconds": 5, "network": "mainnet" }
+        ] });
+        let pools = pools_from(&declared);
+        assert_eq!(pools.len(), 1);
+        assert_eq!(
+            (pools[0].kind, pools[0].port, pools[0].second_port),
+            (Kind::Imoney, 3351, Some(3352))
+        );
+        assert_eq!(units(&pools[0]), ["xtrapool-relay-imoney.service"]);
+
+        // As xtrapool-imoney-front 0.1.0 answers.
+        let stats = json!({ "pool": "xtrapool-imoney-front", "version": "0.1.0", "coin": "IMN", "network": "mainnet",
+            "algorithm": "hallmark", "paused": null, "payouts": true, "proxy_protocol": false, "fee_percent": 1.0,
+            "min_payout": "1.00000000", "confirmations": 30, "block_reward": "4.75000000",
+            "modes": { "pplns": { "port": 3351, "hashrate": 74000000.0, "miners": 2, "workers": 2 },
+                       "solo": { "port": 3352, "hashrate": 0, "miners": 0, "workers": 0 } },
+            "solo_figures": false,
+            "network_height": 9000, "network_difficulty": 1500000000.0, "network_hashrate": 300000000.0,
+            "blocks": [], "blocks_pending": 4, "blocks_confirmed": 12, "blocks_orphaned": 1,
+            "owed": "3.50000000", "pending": "0.00000000", "paid": "49.00000000",
+            "payments_to_check": 0, "payments": [], "payment_fee": "0.00000000", "payout_interval": 0,
+            "pool_address": "imn:qptqwdekzxdnd226twexdtvl0n7zf40p8cf4l309fdfvnflqcmr8y90lhae" });
+        let reading = Reading {
+            stats: Ok(stats),
+            service: None,
+            stats_from: Some("http://192.168.0.52:8662/pool/stats".into()),
+            service_from: None,
+        };
+        let line = summary(&pools[0], &reading);
+        assert!(line.answers);
+        assert_eq!((line.height, line.miners), (9000, 2));
+        assert_eq!(line.power, live::hashrate_text(74000000.0, "H/s"));
+        let page = sections(&pools[0], &reading);
+        assert!(value_of(&page, "Pool", "Programme")
+            .value
+            .contains("xtrapool-imoney-front 0.1.0"));
+        let network = value_of(&page, "Pool", "Réseau");
+        assert_eq!(network.value, "mainnet");
+        assert_eq!(network.tone, Tone::Plain);
+        assert!(value_of(&page, "Pool", "Mode PPLNS")
+            .value
+            .starts_with("port 3351"));
+        assert!(value_of(&page, "Pool", "Mode Solo")
+            .value
+            .starts_with("port 3352"));
+        assert_eq!(value_of(&page, "Paiements", "Paiements").value, "activés");
+        assert!(value_of(&page, "Paiements", "Dû aux mineurs")
+            .value
+            .ends_with("IMN"));
         assert!(!elsewhere(&pools[0]).is_empty());
     }
 
