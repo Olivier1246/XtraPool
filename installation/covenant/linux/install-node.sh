@@ -31,9 +31,10 @@
 # mineur du noeud se met en pause.
 #
 # Le noeud d'une pool (install-pool.sh) le reste : ce script garde alors son reglage.
-# Il est lance en minage pour l'adresse de la pool, port de travail ouvert a cette
-# machine seulement (127.0.0.1) : c'est la pool de XtraPool (xtrapool-covenant) qui
-# s'y connecte et donne le travail aux mineurs. Pour changer de version, passer par
+# Son port de travail est ouvert a cette machine seulement (127.0.0.1) : c'est la pool
+# de XtraPool (xtrapool-covenant) qui s'y connecte et donne le travail aux mineurs.
+# A partir de la version v5.0.0-rc26 le noeud ouvre ce port sans miner (--work-server) ;
+# avant, il fallait le lancer en minage pour l'adresse de la pool. Pour changer de version, passer par
 # install-pool.sh --tag (la pool est compilee avec les sources de la meme version).
 # Pour en refaire un noeud seul : install-pool.sh --no-pool.
 #
@@ -163,6 +164,18 @@ else
 fi
 
 [[ "$TAG" =~ ^v[0-9A-Za-z._-]+$ ]] || die "etiquette de version inattendue : ${TAG} (exemple : ${DEFAULT_TAG})."
+# --work-server (le port de travail sans le mineur du noeud) existe depuis v5.0.0-rc26.
+# Vrai pour v5.0.0-rc26 et les suivantes, v5.0.0 comprise (qui n'a pas de suffixe).
+has_work_server() {
+  local version="${1#v}" base rc
+  base="${version%%-*}"
+  if [ "$base" != "5.0.0" ]; then version_ge "$base" "5.0.0"; return; fi
+  [ "$version" != "$base" ] || return 0
+  rc="$(printf '%s' "$version" | sed -n 's/^5\.0\.0-rc\([0-9][0-9]*\).*$/\1/p')"
+  [ -n "$rc" ] && [ "$rc" -ge 26 ]
+}
+WORK_SERVER_ONLY=0
+if has_work_server "$TAG"; then WORK_SERVER_ONLY=1; fi
 case "$MODE" in node|work|pool) ;; *) die "reglage MODE inattendu dans ${CONF_FILE} : ${MODE}." ;; esac
 if [ "$MODE" = "pool" ]; then
   [[ "$POOL_ADDRESS" =~ ^CVN_[0-9a-f]{48}$ ]] \
@@ -195,6 +208,12 @@ MEM_MB="$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)"
 if [ "$MODE" = "work" ]; then
   if [ "$MEM_MB" -lt 3500 ]; then
     warn "${MEM_MB} Mo de memoire : en minage le noeud en garde environ 2 700 (mesure sur le laboratoire). Prevois 4 Go."
+  else
+    ok "${MEM_MB} Mo de memoire"
+  fi
+elif [ "$MODE" = "pool" ] && [ "$WORK_SERVER_ONLY" -eq 1 ]; then
+  if [ "$MEM_MB" -lt 1900 ]; then
+    warn "${MEM_MB} Mo de memoire : prevois 2 Go pour le noeud et la pool ensemble."
   else
     ok "${MEM_MB} Mo de memoire"
   fi
@@ -323,6 +342,7 @@ install -m 644 "$conf_new" "$CONF_FILE"; rm -f "$conf_new"
 if [ "$MODE" = "pool" ]; then
   ok "noeud d'une pool : les blocs trouves vont a l'adresse de la pool, ${POOL_ADDRESS}"
   note "port de travail ${WORK_PORT} ouvert a cette machine seulement (127.0.0.1), pour xtrapool-covenant"
+  if [ "$WORK_SERVER_ONLY" -eq 1 ]; then note "le noeud ne mine pas lui-meme (--work-server, version ${TAG})"; else note "version ${TAG} : le noeud est lance en minage pour avoir ce port (plus besoin a partir de v5.0.0-rc26)"; fi
 elif [ "$MODE" = "work" ]; then
   ok "noeud qui donne du travail sur le port ${WORK_PORT} a : ${WORK_FOR}"
   ok "adresse de minage du noeud : ${MINER_ADDRESS}"
@@ -345,9 +365,14 @@ fi
 say "Service systemd ${SERVICE_NAME}"
 EXEC_START="${INSTALL_ROOT}/current/cvn_miner --network ${NETWORK_NAME} --private"
 [ -z "$LAB_ARGS" ] || EXEC_START="${EXEC_START} ${LAB_ARGS}"
-if [ "$MODE" = "pool" ]; then
-  # Le port de travail n'existe que sur un noeud lance en minage. Son mineur (1 thread)
-  # se met en pause des qu'un programme y est connecte : la pool l'est en permanence.
+if [ "$MODE" = "pool" ] && [ "$WORK_SERVER_ONLY" -eq 1 ]; then
+  # Le port de travail seul : pas de mineur dans le noeud, pas de memoire de minage.
+  # Chaque bloc paie l'adresse avec laquelle la pool s'y connecte : la sienne.
+  EXEC_START="${EXEC_START} --work-server --mining-listen 127.0.0.1"
+elif [ "$MODE" = "pool" ]; then
+  # Avant la rc26, le port de travail n'existe que sur un noeud lance en minage. Son
+  # mineur (1 thread) se met en pause des qu'un programme y est connecte : la pool
+  # l'est en permanence.
   EXEC_START="${EXEC_START} --miner builtin --threads 1 --miner-address ${POOL_ADDRESS} --mining-listen 127.0.0.1"
 elif [ "$MODE" = "work" ]; then
   EXEC_START="${EXEC_START} --miner builtin --threads 1 --miner-address ${MINER_ADDRESS} --mining-listen 0.0.0.0"
