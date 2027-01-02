@@ -22,7 +22,7 @@ Le réseau principal a démarré le 01/01/2027 à 00:00 UTC, avec la version 1.0
 | Port des chiffres | 8662 | valeur par défaut, libre d'après ses listes |
 | Frais de la pool | 1 % | 01/01/2027 |
 | Paiement minimum | 1 IMN | 01/01/2027 |
-| Frais de transaction des paiements | payés par la pool (programme du projet, non modifié) | **pas de réponse : gardé tel quel pour démarrer** |
+| Frais de transaction des paiements | payés par la pool (programme du projet, non modifié sur ce point) | **pas de réponse : gardé tel quel pour démarrer** |
 | Passerelle | 192.168.0.38 | |
 
 ## 1. Le conteneur
@@ -73,6 +73,20 @@ imnctl status
 ```
 
 Le script vérifie que l'étiquette désigne bien ce commit, arrête la pool et le nœud, remplace les programmes (les précédents restent dans `/opt/imoney/bin.previous`), puis relance tout. Les parts de la pool pas encore rattachées à un bloc sont perdues à chaque arrêt.
+
+### La correction du programme de pool (02/01/2027)
+
+`install-node.sh` change **une ligne** de la source du projet avant de compiler, dans le programme de pool seulement (`imoney-stratum`, fichier `crates/imoney-stratum/src/runtime.rs`). Le nœud n'est pas touché.
+
+- **Le défaut** : quand un paiement doit rendre à la pool une monnaie inférieure à 100 000 unités (0,001 IMN), le programme crée quand même cette sortie. Les nœuds refusent une telle transaction (« An output of … atoms is below the 100000-atom minimum »). La pool la renvoie à l'identique toutes les 10 à 30 secondes, et comme elle n'envoie qu'un paiement à la fois, **plus personne n'est payé**.
+- **Vu en vrai** : sur la pool d'Olivier, du 01/01/2027 vers 15 h UTC au 02/01/2027 07:16 (heure du conteneur), version 1.0.1. Monnaie de 51 810 unités ; 1 207 IMN dus et non versés. Le défaut est encore dans la version 1.0.2.
+- **La correction** : une monnaie sous ce minimum est laissée aux frais de la transaction, comme le font le portefeuille et les autres programmes du projet. Coût pour la pool : moins de 0,001 IMN par paiement concerné.
+- **Un paiement déjà coincé repart seul** au démarrage du programme corrigé : il est reconstruit sans la petite sortie, sous un nouvel identifiant. Ne pas toucher à `pool-state.json`.
+- Le journal du script dit « Correction du programme de pool : faite (dust-change) », et `install-node.sh` relancé affiche « correction de la pool : dust-change ».
+- Si le projet corrige lui-même sa source, le script le voit (« inutile ») et ne change rien. Si la ligne a changé sans que rien montre une correction, il s'arrête : à relire. `--no-pool-fix` compile la source telle quelle.
+- La pool n'est donc plus « le programme du projet non modifié » : à dire tel quel dans les annonces.
+
+Reconnaître le blocage : `imnctl log pool` répète `Payout … is not in the ledger; sending it again as …` avec **le même identifiant des deux côtés**, suivi de `Payout not accepted by the node`. Et « dû aux mineurs » monte sans que « déjà payé » bouge.
 
 ## 3. Le portefeuille
 
@@ -203,6 +217,11 @@ Ubuntu 24.04, 2 cœurs, sans systemd, sans carte graphique. Réseau privé (`--d
 | Relance avec `--fee 0 --no-solo` | Clé gardée, avertissement, port solo retiré |
 | Port solo égal au port des mineurs | Refusé |
 | Unités systemd | `systemd-analyze verify` sans remarque |
+| Correction de la pool (02/01/2027, version 1.0.1) : relance sur des programmes compilés sans elle | Recompilés avec la correction, notée dans le fichier de suivi ; relance suivante : rien n'est refait |
+| `--no-pool-fix`, puis relance sans l'option | Source du projet telle quelle, avec l'avertissement ; puis correction remise |
+| Fichier source modifié à la main avant la relance | Remis à l'état du projet, puis corrigé |
+| Ligne à corriger introuvable (simulé) | Arrêt avec une erreur, rien n'est compilé ni installé |
+| Essais du programme de pool (`cargo test -p imoney-stratum`) avec la correction | Les 27 du projet passent, plus un essai ajouté au laboratoire (monnaie de 51 810 unités) qui échoue sans la correction |
 
 ### Côté VPS (01/01/2027, `outils-labo/imoney_lab_up.sh`, `api_install_part.sh --imoney-upstream 10.99.0.2`)
 
@@ -222,6 +241,7 @@ Défauts trouvés et corrigés pendant ces essais : le contrôle de version du p
 ## Non essayé
 
 - **Le réseau principal avec des pairs** : synchronisation, mémoire, disque, durée.
+- **La correction de la pool posée par le script sur une vraie pool** : chez Olivier elle a été faite à la main le 02/01/2027 (même ligne), et les paiements sont repartis. Le script, lui, ne l'a appliquée qu'au laboratoire, sans nœud du réseau principal.
 - **Les services sous systemd** : le laboratoire n'en a pas. Démarrages, arrêts et relances automatiques ne sont vérifiés que par lecture des unités.
 - Un conteneur Proxmox ; les paquets sur un système neuf.
 - `ufw`, la passerelle, le tunnel, le VPS réel et ses autres sites.

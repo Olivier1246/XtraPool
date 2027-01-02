@@ -27,8 +27,16 @@
 # 1.0.0 of 2026-12-31, which is what this script builds when no option says otherwise. A
 # source without that block (an older one) is refused for the main network.
 #
+# ONE CORRECTION is made to the project's source before it is compiled, in the pool program
+# only (imoney-stratum, crates/imoney-stratum/src/runtime.rs, one line): when a payout would
+# return to the pool a change smaller than the network relays (100000 atoms), that change is
+# left to the transaction's fee, as the project's wallet does. Without it, such a payout is
+# refused by every node and sent again unchanged for ever, and since the pool sends one
+# payout at a time, nobody is paid any more. Seen on the main network on 2027-01-01 (release
+# 1.0.1), still in the release 1.0.2. --no-pool-fix builds the source as it is.
+#
 # It can be run again: what is there is kept, the programs are built again only when the
-# commit asked for changes, and the chain folder is never touched.
+# commit asked for changes (or that correction), and the chain folder is never touched.
 #
 # Usage (as root):   ./install-node.sh
 #                    ./install-node.sh --tag vX.Y.Z --commit <40 hexadecimal characters>   (a later release)
@@ -36,6 +44,8 @@
 # Tried on the lab (Ubuntu 24.04, no systemd) on 2026-12-26 and, with the release 1.0.0, on
 # 2026-12-31 and 2027-01-01, on a private network (--devnet). Starting the services through
 # systemd, a Proxmox container and joining the main network could not be tried there.
+# The correction of the pool program: tried on the lab on 2027-01-02 (the project's tests
+# and one more that fails without it), and by hand on the main network the same day.
 
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -51,6 +61,11 @@ BUILD_HOME="$BASE/build"
 SRC="$BUILD_HOME/src"
 BIN="$BASE/bin"
 STAMP="$BIN/.xtrapool-build"
+# The correction made to the pool program before it is compiled (see the top of this file).
+POOL_FIX_NAME=dust-change
+POOL_SOURCE="crates/imoney-stratum/src/runtime.rs"
+POOL_FIX_OLD='if gathered > total + fee {'
+POOL_FIX_NEW='if gathered - total - fee >= imoney_core::constants::MIN_OUTPUT_ATOMS {'
 ETC=/etc/imoney
 NODE_ENV="$ETC/node.env"
 BUILD_USER=imoney-build
@@ -66,6 +81,7 @@ PEERS=""; PEERS_GIVEN=0
 P2P_PORT=""
 JOBS=""
 SKIP_PACKAGES=0
+POOL_FIX=1
 
 usage() {
     cat <<'EOF'
@@ -85,6 +101,9 @@ Usage: install-node.sh [options]          (as root)
   --no-peers           Call nobody
   --p2p-port PORT      Port other nodes reach this one on (default 18555)
   --jobs N             Compile with N processes (default: cargo's own choice)
+  --no-pool-fix        Build the pool program exactly as the project wrote it, without
+                       the correction of the small change (a payout can then block
+                       all the following ones). For this run only
   --skip-packages      Do not install system packages (they must already be there)
   -h, --help           This help
 EOF
@@ -105,6 +124,7 @@ while [ $# -gt 0 ]; do
         --p2p-port)       P2P_PORT="${2:-}"; shift 2 ;;
         --jobs)           JOBS="${2:-}"; shift 2 ;;
         --skip-packages)  SKIP_PACKAGES=1; shift ;;
+        --no-pool-fix)    POOL_FIX=0; shift ;;
         -h|--help)        usage; exit 0 ;;
         *)                usage >&2; die "option inconnue : $1" ;;
     esac
@@ -186,10 +206,19 @@ as_build() { runuser -u "$BUILD_USER" -- env HOME="$BUILD_HOME" PATH="$BUILD_HOM
 say "Source du projet"
 BUILT=""; [ -r "$STAMP" ] && BUILT="$(sed -n '1p' "$STAMP")"
 BUILT_TAG=""; [ -r "$STAMP" ] && BUILT_TAG="$(sed -n '3p' "$STAMP")"
+# Fourth line: the correction the pool program in place was built with (nothing before 2027-01-02).
+BUILT_FIX=""; [ -r "$STAMP" ] && BUILT_FIX="$(sed -n '4p' "$STAMP")"
+WANTED_FIX="$POOL_FIX_NAME"; [ "$POOL_FIX" -eq 1 ] || WANTED_FIX="aucune"
 NEW_BUILD=1
 if [ "$BUILT" = "$COMMIT" ] && [ -x "$BIN/imoney-node" ] && [ -x "$BIN/imoney-stratum" ]; then NEW_BUILD=0; fi
+# Same commit but not the same correction: built again. A source that already has the
+# correction ("source") needs nothing more.
+if [ "$NEW_BUILD" -eq 0 ] && [ "$BUILT_FIX" != "$WANTED_FIX" ] && [ "$BUILT_FIX" != source ]; then
+    NEW_BUILD=1
+    info "programmes en place : correction de la pool « ${BUILT_FIX:-aucune} », demandée « $WANTED_FIX » : ils sont compilés à nouveau"
+fi
 if [ "$NEW_BUILD" -eq 0 ] && [ "${TAG:-sans étiquette}" = "$BUILT_TAG" ]; then
-    info "déjà compilé : commit $COMMIT (version $(sed -n '2p' "$STAMP"), $BUILT_TAG)"
+    info "déjà compilé : commit $COMMIT (version $(sed -n '2p' "$STAMP"), $BUILT_TAG, correction de la pool : $BUILT_FIX)"
 else
     # The repository is read again whenever the commit or the tag asked for is not the one
     # of the programs in place: a tag is never taken on trust.
@@ -212,7 +241,7 @@ else
         [ "$(as_build git -C "$SRC" rev-parse HEAD)" = "$COMMIT" ] || die "la source n'est pas au commit demandé."
         info "source au commit $COMMIT"
     else
-        printf '%s\n%s\n%s\n' "$COMMIT" "$(sed -n '2p' "$STAMP")" "${TAG:-sans étiquette}" > "$STAMP"
+        printf '%s\n%s\n%s\n%s\n' "$COMMIT" "$(sed -n '2p' "$STAMP")" "${TAG:-sans étiquette}" "$BUILT_FIX" > "$STAMP"
         info "déjà compilé : commit $COMMIT (version $(sed -n '2p' "$STAMP"))"
     fi
 fi
@@ -233,6 +262,31 @@ if [ "$NETWORK" = mainnet ]; then
 fi
 
 if [ "$NEW_BUILD" -eq 1 ]; then
+    say "Correction du programme de pool"
+    # Always from the project's own file: a correction left by an earlier run or made by hand goes.
+    as_build git -C "$SRC" checkout --quiet --force "$COMMIT" -- "$POOL_SOURCE" || die "fichier $POOL_SOURCE illisible au commit $COMMIT."
+    HAS_OLD="$(grep -cF "$POOL_FIX_OLD" "$SRC/$POOL_SOURCE" || true)"
+    IN_SOURCE=0; [ "$HAS_OLD" -ne 0 ] || ! grep -q 'MIN_OUTPUT_ATOMS' "$SRC/$POOL_SOURCE" || IN_SOURCE=1
+    if [ "$IN_SOURCE" -eq 1 ]; then
+        APPLIED_FIX=source
+        info "inutile : cette source tient déjà compte du minimum d'une sortie (MIN_OUTPUT_ATOMS dans $POOL_SOURCE)"
+    elif [ "$POOL_FIX" -eq 0 ]; then
+        APPLIED_FIX=aucune
+        info "ATTENTION : --no-pool-fix, le programme de pool est compilé tel que le projet l'a écrit."
+        [ "$HAS_OLD" -eq 0 ] || info "Un paiement dont la monnaie rendue est sous 100000 unités bloquera tous les suivants."
+    elif [ "$HAS_OLD" -eq 1 ]; then
+        grep -q '^pub const MIN_OUTPUT_ATOMS: u64' "$SRC/crates/imoney-core/src/constants.rs" \
+            || die "MIN_OUTPUT_ATOMS absent de crates/imoney-core/src/constants.rs : le code a changé, la correction est à relire (ou --no-pool-fix)."
+        as_build sed -i "s/$POOL_FIX_OLD/$POOL_FIX_NEW/" "$SRC/$POOL_SOURCE"
+        [ "$(grep -cF "$POOL_FIX_NEW" "$SRC/$POOL_SOURCE" || true)" -eq 1 ] && [ "$(grep -cF "$POOL_FIX_OLD" "$SRC/$POOL_SOURCE" || true)" -eq 0 ] \
+            || die "la correction n'a pas pris dans $POOL_SOURCE. Rien n'est compilé."
+        APPLIED_FIX="$POOL_FIX_NAME"
+        info "faite ($POOL_FIX_NAME) : une monnaie rendue sous 100000 unités est laissée aux frais de la transaction"
+        info "$(as_build git -C "$SRC" diff --stat -- "$POOL_SOURCE" | tail -n 1 | sed 's/^ *//')"
+    else
+        die "la ligne à corriger est introuvable dans $POOL_SOURCE et rien n'y montre que le projet l'a corrigée : le code a changé, à relire. Pour compiler quand même la source telle quelle : --no-pool-fix."
+    fi
+
     say "Rust"
     if [ ! -x "$BUILD_HOME/.cargo/bin/rustup" ]; then
         info "installation de rustup pour le compte $BUILD_USER (sh.rustup.rs)"
@@ -267,7 +321,7 @@ if [ "$NEW_BUILD" -eq 1 ]; then
     if [ -d "$BIN" ]; then rm -rf "$BIN.previous"; mv "$BIN" "$BIN.previous"; info "programmes précédents gardés : $BIN.previous"; fi
     install -d -m 0755 -o root -g root "$BIN"
     install -m 0755 -o root -g root "$SRC/target/release/imoney-node" "$SRC/target/release/imoney-stratum" "$BIN/"
-    printf '%s\n%s\n%s\n' "$COMMIT" "$VERSION" "${TAG:-sans étiquette}" > "$STAMP"; chmod 0644 "$STAMP"
+    printf '%s\n%s\n%s\n%s\n' "$COMMIT" "$VERSION" "${TAG:-sans étiquette}" "$APPLIED_FIX" > "$STAMP"; chmod 0644 "$STAMP"
     info "installés : $BIN/imoney-node, $BIN/imoney-stratum"
     info "empreintes SHA-256 : $(cd "$BIN" && sha256sum imoney-node imoney-stratum | awk '{ printf "%s %s  ", $2, substr($1, 1, 16) }')"
 else
